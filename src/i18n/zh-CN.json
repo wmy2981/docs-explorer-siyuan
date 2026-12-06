@@ -229,7 +229,7 @@
   "settingShowStatusBarTitle": "显示底部状态栏",
   "settingShowStatusBarDesc": "在窗口底部显示项目计数与快速视图切换按钮",
   "settingShowRowActionsTitle": "显示行内悬停快捷操作",
-  "settingShowRowActionsDesc": "鼠标悬停文档行时显示右侧分屏打开与文档树定位图标",
+  "settingShowRowActionsDesc": "鼠标悬停文档行时显示便捷打开（页签模式分屏/浮窗模式独立窗口）与文档树定位图标",
   "settingDoubleClickTitle": "有子文档时的双击行为",
   "settingDoubleClickDesc": "控制双击包含子文档的条目时是进入下级列表还是直接打开编辑",
   "settingDoubleClickEnter": "进入下级列表",

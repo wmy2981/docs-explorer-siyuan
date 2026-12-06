@@ -46,10 +46,12 @@ vi.mock("siyuan", () => {
 });
 
 import {
+    bindMenuHoverCleanup,
     showBlankContextMenu,
     showEntryContextMenu,
     type ContextMenuActions,
 } from "../src/ui/contextMenu";
+import type {Menu} from "siyuan";
 
 function createFakeDocument(): Document {
     const makeEl = () => ({
@@ -114,6 +116,7 @@ function makeActions(overrides: Partial<ContextMenuActions> = {}): ContextMenuAc
         canUndo: () => false,
         canOpenWindow: () => true,
         canChangeIcon: () => true,
+        getSecondaryOpenMode: () => "split-right",
         isHelpNotebook: () => false,
         getNotebookSortMode: () => 0,
         getUndoLabel: () => "undo",
@@ -373,5 +376,104 @@ describe("contextMenu builders", () => {
         const labels = entries.filter((e) => e.type === "item").map((e) => e.label);
         expect(labels).toContain("Undo: Rename Doc");
         expect(labels.indexOf("Undo: Rename Doc")).toBeLessThan(labels.indexOf("refresh"));
+    });
+
+    it("adapts secondary open mode between tab (split-right) and dialog (new-window) without duplication", () => {
+        const fakeDoc = createFakeDocument();
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc()],
+            makeActions({getSecondaryOpenMode: () => "split-right"}),
+        );
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc()],
+            makeActions({getSecondaryOpenMode: () => "new-window", canOpenWindow: () => true}),
+        );
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc({id: "d1"}), makeDoc({id: "d2"})],
+            makeActions({getSecondaryOpenMode: () => "new-window", canOpenWindow: () => true}),
+        );
+
+        const tabItems = menuInstances[0].entries.filter((e) => e.type === "item");
+        const tabLabels = tabItems.map((e) => e.label);
+        expect(tabLabels[tabLabels.indexOf("openDoc") + 1]).toBe("openRightSplit");
+        const tabOpenSub = tabItems.find((i) => i.label === "openByMenu")?.submenu?.map((s) => s.label) ?? [];
+        expect(tabOpenSub).not.toContain("openRightSplit");
+        expect(tabOpenSub).toContain("openInNewWindow");
+
+        const dialogItems = menuInstances[1].entries.filter((e) => e.type === "item");
+        const dialogLabels = dialogItems.map((e) => e.label);
+        expect(dialogLabels[dialogLabels.indexOf("openDoc") + 1]).toBe("openInNewWindow");
+        const dialogOpenSub = dialogItems.find((i) => i.label === "openByMenu")?.submenu?.map((s) => s.label) ?? [];
+        expect(dialogOpenSub).not.toContain("openInNewWindow");
+        expect(dialogOpenSub).toContain("openRightSplit");
+
+        const multiDialogItems = menuInstances[2].entries.filter((e) => e.type === "item");
+        const multiOpenSub = multiDialogItems.find((i) => i.label === "openByMenu")?.submenu?.map((s) => s.label) ?? [];
+        expect(multiOpenSub[0]).toBe("openInNewWindow");
+    });
+
+    it("clears stuck b3-menu__item--current on mouseleave or hovering non-actionable targets", () => {
+        const createNode = (classes: string[] = [], attrs: Record<string, string> = {}) => {
+            const listeners = new Map<string, Array<(ev: unknown) => void>>();
+            const classSet = new Set(classes);
+            const node = {
+                classList: {
+                    add: (c: string) => classSet.add(c),
+                    remove: (c: string) => classSet.delete(c),
+                    contains: (c: string) => classSet.has(c),
+                },
+                getAttribute: (k: string) => attrs[k] ?? null,
+                hasAttribute: (k: string) => Object.prototype.hasOwnProperty.call(attrs, k),
+                querySelector: () => null,
+                closest: (sel: string) => (sel === ".b3-menu__item" && classSet.has("b3-menu__item") ? node : null),
+                addEventListener: (type: string, cb: (ev: unknown) => void) => {
+                    const list = listeners.get(type) ?? [];
+                    list.push(cb);
+                    listeners.set(type, list);
+                },
+                removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+                    const list = (listeners.get(type) ?? []).filter((fn) => fn !== cb);
+                    listeners.set(type, list);
+                },
+                emit: (type: string, ev: unknown) => {
+                    for (const cb of listeners.get(type) ?? []) {
+                        cb(ev);
+                    }
+                },
+                querySelectorAll: () => [] as unknown[],
+            };
+            return node;
+        };
+
+        const activeItem = createNode(["b3-menu__item", "b3-menu__item--current"]);
+        const readonlyQuickBar = createNode(["b3-menu__item", "b3-menu__item--readonly"], {"data-type": "nobg"});
+        const separator = createNode(["b3-menu__separator"]);
+        const menuEl = createNode(["b3-menu"]);
+        menuEl.querySelectorAll = () =>
+            activeItem.classList.contains("b3-menu__item--current") ? [activeItem] : [];
+
+        const cleanup = bindMenuHoverCleanup({element: menuEl} as unknown as Menu);
+
+        menuEl.emit("mouseleave", {});
+        expect(activeItem.classList.contains("b3-menu__item--current")).toBe(false);
+
+        activeItem.classList.add("b3-menu__item--current");
+        menuEl.emit("mouseover", {target: separator});
+        expect(activeItem.classList.contains("b3-menu__item--current")).toBe(false);
+
+        activeItem.classList.add("b3-menu__item--current");
+        menuEl.emit("mouseover", {target: readonlyQuickBar});
+        expect(activeItem.classList.contains("b3-menu__item--current")).toBe(false);
+
+        cleanup();
+        activeItem.classList.add("b3-menu__item--current");
+        menuEl.emit("mouseleave", {});
+        expect(activeItem.classList.contains("b3-menu__item--current")).toBe(true);
     });
 });

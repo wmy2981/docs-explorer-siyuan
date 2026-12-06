@@ -229,7 +229,7 @@
   "settingShowStatusBarTitle": "Show bottom status bar",
   "settingShowStatusBarDesc": "Display item counts and quick view switch buttons at the bottom",
   "settingShowRowActionsTitle": "Show inline row quick actions",
-  "settingShowRowActionsDesc": "Show split-open and reveal-in-tree buttons when hovering a document row",
+  "settingShowRowActionsDesc": "Show quick secondary open (split right in tab mode, new window in dialog) and reveal buttons when hovering a document row",
   "settingDoubleClickTitle": "Double-click on parent document",
   "settingDoubleClickDesc": "Choose whether double-clicking a document with child docs opens its folder view or editor",
   "settingDoubleClickEnter": "Open child list",

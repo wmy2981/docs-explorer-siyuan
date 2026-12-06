@@ -18,6 +18,7 @@ import type {
     TopBarPosition,
 } from "./types";
 import {ExplorerWindow} from "./ui/explorerWindow";
+import {bindMenuHoverCleanup} from "./ui/contextMenu";
 import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
 import {resolveAvailableIconId} from "./utils/format";
 import {logger} from "./utils/logger";
@@ -594,6 +595,7 @@ export default class DocsExplorerPlugin extends Plugin {
                 this.openByMode(this.store.get().defaultContainer);
             },
             contextMenu: (menu) => {
+                bindMenuHoverCleanup(menu);
                 menu.addItem({
                     icon: resolveAvailableIconId(document, "iconTabItem"),
                     label: i18n.openExplorerTab || "Open in Workspace Tab",

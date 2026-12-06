@@ -50,6 +50,7 @@ export interface ContextMenuActions {
     canUndo(): boolean;
     canOpenWindow(): boolean;
     canChangeIcon(): boolean;
+    getSecondaryOpenMode(): "split-right" | "new-window";
     isHelpNotebook(notebookId: string): boolean;
     getNotebookSortMode(notebookId: string): number;
     getUndoLabel(): string;
@@ -98,6 +99,78 @@ interface QuickActionDef {
     danger?: boolean;
     disabled?: boolean;
     run: () => void;
+}
+
+const activeMenuCleanups = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * 修正思源原生菜单在鼠标移出条目、悬停到分隔线/只读快捷栏或离开菜单后
+ * `.b3-menu__item--current` 高亮状态残留的问题。
+ */
+export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | object): () => void {
+    const rawEl = (menu as {element?: HTMLElement} | null | undefined)?.element;
+    const menuEl = rawEl ?? (typeof document !== "undefined" ? document.getElementById("commonMenu") : null);
+    if (!menuEl || typeof menuEl.addEventListener !== "function") {
+        return () => {};
+    }
+    activeMenuCleanups.get(menuEl)?.();
+
+    const clearCurrentHighlight = (): void => {
+        menuEl.querySelectorAll(".b3-menu__item--current").forEach((el) => {
+            el.classList.remove("b3-menu__item--current");
+        });
+    };
+
+    const onMouseLeave = (): void => {
+        clearCurrentHighlight();
+    };
+
+    const onMouseOver = (ev: Event): void => {
+        const target = ev.target as Element | null;
+        const item = target?.closest?.(".b3-menu__item") as HTMLElement | null;
+        if (!item) {
+            clearCurrentHighlight();
+            return;
+        }
+        if (
+            item.classList.contains("b3-menu__item--readonly")
+            || item.getAttribute("data-type") === "nobg"
+            || item.classList.contains("b3-menu__item--disabled")
+            || item.hasAttribute("disabled")
+        ) {
+            clearCurrentHighlight();
+            return;
+        }
+        const subMenuEl = item.querySelector?.(":scope > .b3-menu__submenu");
+        if (subMenuEl && target && subMenuEl.contains(target)) {
+            subMenuEl.querySelectorAll(".b3-menu__item--current").forEach((el) => {
+                el.classList.remove("b3-menu__item--current");
+            });
+        }
+    };
+
+    menuEl.addEventListener("mouseleave", onMouseLeave);
+    menuEl.addEventListener("mouseover", onMouseOver);
+
+    const cleanup = (): void => {
+        menuEl.removeEventListener("mouseleave", onMouseLeave);
+        menuEl.removeEventListener("mouseover", onMouseOver);
+        if (activeMenuCleanups.get(menuEl) === cleanup) {
+            activeMenuCleanups.delete(menuEl);
+        }
+    };
+    activeMenuCleanups.set(menuEl, cleanup);
+    return cleanup;
+}
+
+function createTrackedMenu(menuId: string): Menu {
+    let cleanupHover: (() => void) | null = null;
+    const menu = new Menu(menuId, () => {
+        cleanupHover?.();
+        cleanupHover = null;
+    });
+    cleanupHover = bindMenuHoverCleanup(menu);
+    return menu;
 }
 
 function getSafeDoc(doc?: Document): Document | null {
@@ -192,9 +265,33 @@ function buildQuickActionBar(doc: Document, menu: Menu, items: QuickActionDef[])
     return bar;
 }
 
+function buildSecondaryOpenOption(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu {
+    const mode = actions.getSecondaryOpenMode();
+    if (mode === "new-window" && actions.canOpenWindow()) {
+        return {
+            icon: "iconOpenWindow",
+            label: actions.t("openInNewWindow"),
+            click: () => actions.onOpenDoc(entries, "new-window"),
+        };
+    }
+    return {
+        icon: "iconSplitLR",
+        label: actions.t("openRightSplit"),
+        click: () => actions.onOpenDoc(entries, "split-right"),
+    };
+}
+
 function buildOpenModeSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
     const single = entries.length === 1;
+    const secondary = actions.getSecondaryOpenMode();
+    const excludeSecondarySplit = single && secondary === "split-right";
+    const excludeSecondaryNewWindow = single && secondary === "new-window" && actions.canOpenWindow();
     const items: IMenu[] = [];
+
+    if (!single) {
+        items.push(buildSecondaryOpenOption(entries, actions));
+    }
+
     if (single) {
         items.push({
             icon: "iconTabItem",
@@ -202,19 +299,19 @@ function buildOpenModeSubmenu(entries: ExplorerEntry[], actions: ContextMenuActi
             click: () => actions.onOpenDoc(entries, "new-tab"),
         });
     }
-    items.push(
-        {
+    if (!excludeSecondarySplit && (single || secondary !== "split-right")) {
+        items.push({
             icon: "iconSplitLR",
             label: actions.t("openRightSplit"),
             click: () => actions.onOpenDoc(entries, "split-right"),
-        },
-        {
-            icon: "iconLayoutBottom",
-            label: actions.t("openBottomSplit"),
-            click: () => actions.onOpenDoc(entries, "split-bottom"),
-        },
-    );
-    if (actions.canOpenWindow()) {
+        });
+    }
+    items.push({
+        icon: "iconLayoutBottom",
+        label: actions.t("openBottomSplit"),
+        click: () => actions.onOpenDoc(entries, "split-bottom"),
+    });
+    if (!excludeSecondaryNewWindow && actions.canOpenWindow() && (single || secondary !== "new-window")) {
         items.push({
             icon: "iconOpenWindow",
             label: actions.t("openInNewWindow"),
@@ -586,6 +683,7 @@ function populateSingleDocMenu(
         accelerator: "Enter",
         click: () => actions.onOpenDoc([single], "default"),
     });
+    builder.addItem(buildSecondaryOpenOption([single], actions));
     builder.addItem({
         icon: "iconOpen",
         label: actions.t("openByMenu"),
@@ -716,7 +814,7 @@ export function showEntryContextMenu(
         return;
     }
 
-    const menu = new Menu("docs-explorer-entry-menu");
+    const menu = createTrackedMenu("docs-explorer-entry-menu");
     const builder = new SafeMenuBuilder(menu, doc);
     const single = selectedEntries.length === 1 ? selectedEntries[0] : null;
     const allDocs = selectedEntries.every((e) => e.kind === "doc");
@@ -820,7 +918,7 @@ export function showBlankContextMenu(
     actions: ContextMenuActions,
 ): void {
     const doc = getSafeDoc();
-    const menu = new Menu("docs-explorer-blank-menu");
+    const menu = createTrackedMenu("docs-explorer-blank-menu");
     const builder = new SafeMenuBuilder(menu, doc);
 
     if (actions.canCreateDoc()) {
@@ -976,7 +1074,7 @@ export function openPopupMenuAtElement(
 ): void {
     const doc = getSafeDoc(anchor.ownerDocument);
     const rect = anchor.getBoundingClientRect();
-    const menu = new Menu(menuId);
+    const menu = createTrackedMenu(menuId);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();
@@ -994,7 +1092,7 @@ export function openPopupMenuAtElement(
 
 export function createSimpleMenu(menuId: string, items: IMenu[], position: {x: number; y: number}): void {
     const doc = getSafeDoc();
-    const menu = new Menu(menuId);
+    const menu = createTrackedMenu(menuId);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();

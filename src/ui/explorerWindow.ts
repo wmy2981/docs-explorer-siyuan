@@ -2504,15 +2504,16 @@ export class ExplorerWindow {
                 this.openDocById(loc.docId, "default");
             });
 
-            const openSplitBtn = this.doc.createElement("button");
-            openSplitBtn.type = "button";
-            openSplitBtn.className = "b3-button b3-button--text b3-button--focus-visible de-parent-bar__btn";
-            openSplitBtn.textContent = this.t("openRightSplit");
-            openSplitBtn.addEventListener("click", () => {
-                this.openDocById(loc.docId, "split-right");
+            const secondaryOpen = this.getSecondaryOpenMeta();
+            const openSecondaryBtn = this.doc.createElement("button");
+            openSecondaryBtn.type = "button";
+            openSecondaryBtn.className = "b3-button b3-button--text b3-button--focus-visible de-parent-bar__btn";
+            openSecondaryBtn.textContent = secondaryOpen.label;
+            openSecondaryBtn.addEventListener("click", () => {
+                this.openDocById(loc.docId, secondaryOpen.mode);
             });
 
-            btns.append(openCurrentBtn, openSplitBtn);
+            btns.append(openCurrentBtn, openSecondaryBtn);
             parentBar.append(info, btns);
             this.mainEl.appendChild(parentBar);
         } else {
@@ -2985,14 +2986,15 @@ export class ExplorerWindow {
         const actions = this.doc.createElement("div");
         actions.className = "de-row-actions";
 
-        const splitBtn = this.doc.createElement("button");
-        splitBtn.type = "button";
-        splitBtn.className = "de-row-actions__btn";
-        splitBtn.title = this.t("openRightSplit");
-        splitBtn.appendChild(createSvgIcon(this.doc, "iconSplitLR", "de-row-actions__icon"));
-        splitBtn.addEventListener("click", (ev) => {
+        const secondaryOpen = this.getSecondaryOpenMeta();
+        const secondaryBtn = this.doc.createElement("button");
+        secondaryBtn.type = "button";
+        secondaryBtn.className = "de-row-actions__btn";
+        secondaryBtn.title = secondaryOpen.label;
+        secondaryBtn.appendChild(createSvgIcon(this.doc, secondaryOpen.icon, "de-row-actions__icon"));
+        secondaryBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            this.openDocInSiYuan(entry, "split-right");
+            this.openDocInSiYuan(entry, secondaryOpen.mode);
         });
 
         const revealBtn = this.doc.createElement("button");
@@ -3005,7 +3007,7 @@ export class ExplorerWindow {
             void expandDocTree({id: entry.id, isSetCurrent: true});
         });
 
-        actions.append(splitBtn, revealBtn);
+        actions.append(secondaryBtn, revealBtn);
         return actions;
     }
 
@@ -3959,6 +3961,14 @@ export class ExplorerWindow {
             openBtn.addEventListener("click", () => this.openDocInSiYuan(entry, "default"));
             actions.appendChild(openBtn);
 
+            const secondaryOpen = this.getSecondaryOpenMeta();
+            const secondaryOpenBtn = this.doc.createElement("button");
+            secondaryOpenBtn.type = "button";
+            secondaryOpenBtn.className = "b3-button b3-button--text b3-button--focus-visible de-details__action-btn";
+            secondaryOpenBtn.textContent = secondaryOpen.label;
+            secondaryOpenBtn.addEventListener("click", () => this.openDocInSiYuan(entry, secondaryOpen.mode));
+            actions.appendChild(secondaryOpenBtn);
+
             if (entry.subFileCount > 0) {
                 const enterBtn = this.doc.createElement("button");
                 enterBtn.type = "button";
@@ -4230,6 +4240,33 @@ export class ExplorerWindow {
         void this.refreshDetailsForSelection();
     }
 
+    private canOpenWindow(): boolean {
+        return (
+            typeof openWindow === "function"
+            && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
+        );
+    }
+
+    private getSecondaryOpenMode(): "split-right" | "new-window" {
+        return this.mode === "dialog" && this.canOpenWindow() ? "new-window" : "split-right";
+    }
+
+    private getSecondaryOpenMeta(): {mode: "split-right" | "new-window"; icon: string; label: string} {
+        const mode = this.getSecondaryOpenMode();
+        if (mode === "new-window") {
+            return {
+                mode,
+                icon: "iconOpenWindow",
+                label: this.t("openInNewWindow"),
+            };
+        }
+        return {
+            mode,
+            icon: "iconSplitLR",
+            label: this.t("openRightSplit"),
+        };
+    }
+
     private openDocInSiYuan(entry: ExplorerEntry, mode: DocOpenMode): void {
         this.openDocById(entry.id, mode);
     }
@@ -4257,15 +4294,14 @@ export class ExplorerWindow {
                 openWindow({doc: {id: docId}});
             }
         } else if (mode === "preview") {
-            void openTab({app: this.plugin.app, doc: {id: docId, mode: "preview"}});
+            void openTab({app: this.plugin.app, doc: {id: docId, mode: "preview"}, removeCurrentTab: false});
         } else if (mode === "split-right") {
             void openTab({app: this.plugin.app, doc: {id: docId}, position: "right"});
         } else if (mode === "split-bottom") {
             void openTab({app: this.plugin.app, doc: {id: docId}, position: "bottom"});
-        } else if (mode === "new-tab") {
-            void openTab({app: this.plugin.app, doc: {id: docId}, openNewTab: true});
         } else {
-            void openTab({app: this.plugin.app, doc: {id: docId}});
+            // "default" 与 "new-tab" 永远在主窗口新页签打开文档，不替换当前工作区页签
+            void openTab({app: this.plugin.app, doc: {id: docId}, removeCurrentTab: false});
         }
         if (allowAutoClose && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
             this.onRequestClose?.();
@@ -5718,10 +5754,9 @@ export class ExplorerWindow {
             canCreateDoc: () => this.canCreateDocInCurrentLocation(),
             canPaste: () => this.canPaste(),
             canUndo: () => this.undoManager.canUndo() && !this.undoing,
-            canOpenWindow: () =>
-                typeof openWindow === "function"
-                && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop"),
+            canOpenWindow: () => this.canOpenWindow(),
             canChangeIcon: () => typeof openEmoji === "function",
+            getSecondaryOpenMode: () => this.getSecondaryOpenMode(),
             isHelpNotebook: (notebookId) => HELP_NOTEBOOK_IDS.has(notebookId),
             getNotebookSortMode: (notebookId) =>
                 this.notebooks.find((n) => n.id === notebookId)?.sortMode ?? 0,
