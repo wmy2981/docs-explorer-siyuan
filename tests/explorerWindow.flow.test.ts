@@ -524,33 +524,55 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(browserSecondaryBtn.title).toBe(en.openRightSplit);
     });
 
-    it("renders each history document's own icon and falls back to the default SVG", async () => {
-        createFakeBackend();
-        const {container, explorer} = await mountExplorer({mode: "dialog"});
-        activeExplorers.push(explorer);
-        const shell = getShell(container);
+    it("renders each history entry's own icon and follows the SiYuan default icon setting", async () => {
+        const win = window as unknown as {siyuan?: unknown};
+        const previousSiyuan = win.siyuan;
+        win.siyuan = {
+            config: {fileTree: {useSVGDefaultIcon: true}},
+            storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+        };
+        try {
+            createFakeBackend();
+            const {container, explorer} = await mountExplorer({mode: "dialog"});
+            activeExplorers.push(explorer);
+            const shell = getShell(container);
 
-        // 进入没有自定义图标的文档，再跳到带 Emoji 图标的子文档
-        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
-        folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
-        await flushAsync(40);
+            // 进入没有自定义图标的文档，再跳到带 Emoji 图标的子文档
+            const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+            folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+            await flushAsync(40);
 
-        dispatchKey(shell, "l", {ctrlKey: true});
-        const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
-        addrInput.value = "/Notes/Folder/ChildNote";
-        dispatchKey(addrInput, "Enter");
-        await flushAsync(40);
+            dispatchKey(shell, "l", {ctrlKey: true});
+            const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+            addrInput.value = "/Notes/Folder/ChildNote";
+            dispatchKey(addrInput, "Enter");
+            await flushAsync(40);
 
-        const historyBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.history}"]`)!;
-        expect(historyBtn.disabled).toBe(false);
-        historyBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
-        await flushAsync(40);
+            const historyBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.history}"]`)!;
+            expect(historyBtn.disabled).toBe(false);
+            const openHistoryMenu = async () => {
+                historyBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+                await flushAsync(40);
+                return mockMenus[mockMenus.length - 1].items.map((item) => item.iconHTML || "");
+            };
 
-        const menu = mockMenus[mockMenus.length - 1];
-        const iconHTMLList = menu.items.map((item) => item.iconHTML || "");
-        expect(iconHTMLList.some((html) => html.includes("📝"))).toBe(true);
-        expect(iconHTMLList.some((html) => html.includes("#iconFile"))).toBe(true);
-        expect(iconHTMLList.some((html) => html.includes("#iconNotebook"))).toBe(true);
+            // 开启「默认图标使用 SVG」：无自定义图标的文档回退 SVG，有图标的文档和笔记本用自己的图标
+            const svgIcons = await openHistoryMenu();
+            expect(svgIcons.some((html) => html.includes("📝"))).toBe(true);
+            expect(svgIcons.some((html) => html.includes("#iconFile"))).toBe(true);
+            expect(svgIcons.some((html) => html.includes("📖"))).toBe(true);
+
+            // 关闭该设置：回退值必须改用思源配置的 Emoji，而不是写死 SVG
+            win.siyuan = {
+                config: {fileTree: {useSVGDefaultIcon: false}},
+                storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+            };
+            const emojiIcons = await openHistoryMenu();
+            expect(emojiIcons.some((html) => html.includes("📄"))).toBe(true);
+            expect(emojiIcons.some((html) => html.includes("#iconFile"))).toBe(false);
+        } finally {
+            win.siyuan = previousSiyuan;
+        }
     });
 
     it("supports folder navigation, history shortcuts, Ctrl+L address bar jumping, and keyboard selection", async () => {

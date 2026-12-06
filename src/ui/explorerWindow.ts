@@ -1992,10 +1992,19 @@ export class ExplorerWindow {
         }
     }
 
-    /** 菜单项图标：文档使用自身图标，缺失时回退思源默认 SVG。 */
+    /** 菜单项图标：文档使用自身图标，缺失时按思源设置回退默认图标。 */
     private buildLocationIconHTML(location: ExplorerLocation, docIcons: Map<string, string>): string {
         if (location.kind === "doc") {
             return renderMenuIconHTML(this.doc, docIcons.get(location.docId), "file", location.docId);
+        }
+        if (location.kind === "notebook") {
+            const nb = this.notebooks.find((item) => item.id === location.notebookId);
+            return renderMenuIconHTML(
+                this.doc,
+                nb?.icon,
+                nb?.closed && nb?.encrypted ? "lock" : "notebook",
+                nb?.id,
+            );
         }
         return createSvgIcon(this.doc, getLocationIcon(location), "b3-menu__icon").outerHTML;
     }
@@ -2006,10 +2015,15 @@ export class ExplorerWindow {
             return;
         }
         try {
-            let items: Array<{icon?: string; label: string; click: () => void}> = [];
+            let items: Array<{icon?: string; iconHTML?: string; label: string; click: () => void}> = [];
             if (scope.kind === "workspace") {
                 items = this.notebooks.map((nb) => ({
-                    icon: "iconNotebook",
+                    iconHTML: renderMenuIconHTML(
+                        this.doc,
+                        nb.icon,
+                        nb.closed && nb.encrypted ? "lock" : "notebook",
+                        nb.id,
+                    ),
                     label: nb.closed ? `${nb.name} (${this.t("typeNotebookClosed")})` : nb.name,
                     click: () => {
                         void this.navigateTo({
@@ -2029,7 +2043,12 @@ export class ExplorerWindow {
                         this.settings.showHiddenDocs,
                     );
                     items = res.entries.map((entry) => ({
-                        icon: entry.subFileCount > 0 ? "iconFolder" : "iconFile",
+                        iconHTML: renderMenuIconHTML(
+                            this.doc,
+                            entry.icon,
+                            entry.subFileCount > 0 ? "folder" : "file",
+                            entry.id,
+                        ),
                         label: entry.name,
                         click: () => {
                             void this.navigateTo({
