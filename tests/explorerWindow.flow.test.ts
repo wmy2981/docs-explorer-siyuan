@@ -645,13 +645,24 @@ describe("ExplorerWindow user interaction flows", () => {
         await flushAsync(40);
         expect(backend.docs.find((d) => d.id === "d-leaf")?.parentPath).toBe("/");
 
-        // 4) Delete confirmation dialog + Ctrl+Z rollback
+        // 4) Delete confirmation dialog: cancelBtn is not pre-focused, Escape closes, confirm + Ctrl+Z rollback
         dispatchKey(shell, "ArrowLeft", {altKey: true});
         await flushAsync(40);
         container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!.dispatchEvent(new MouseEvent("click", {bubbles: true}));
         dispatchKey(shell, "Delete");
         await flushAsync(15);
 
+        const openConfirmDialog = document.querySelector<HTMLElement>(".b3-dialog--open")!;
+        const cancelBtn = openConfirmDialog.querySelector<HTMLButtonElement>("#deConfirmCancelBtn")!;
+        expect(openConfirmDialog.querySelector(".de-dialog-action")).not.toBeNull();
+        expect(document.activeElement).not.toBe(cancelBtn);
+        dispatchKey(openConfirmDialog, "Escape");
+        await flushAsync(15);
+        expect(document.querySelector(".b3-dialog--open")).toBeNull();
+
+        // Trigger Delete again and confirm deletion
+        dispatchKey(shell, "Delete");
+        await flushAsync(15);
         const deleteConfirmBtn = document.querySelector<HTMLButtonElement>(".b3-dialog--open #deConfirmOkBtn")!;
         expect(deleteConfirmBtn).not.toBeNull();
         deleteConfirmBtn.click();

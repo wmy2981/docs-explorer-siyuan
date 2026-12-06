@@ -4,7 +4,7 @@
 
 A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3log.org/siyuan), built natively on SiYuan's UI design system (`--b3-*` theme variables, built-in icons, and native dialogs/menus).
 
-![Preview](https://gcore.jsdelivr.net/gh/wmy2981/docs-explorer-siyuan@dev/assets/preview.png)
+![Preview](https://gcore.jsdelivr.net/gh/wmy2981/docs-explorer-siyuan@main/assets/preview.png)
 
 ## Features
 
@@ -12,18 +12,18 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 - **Session Memory & Restore**: Automatically remembers your last tabs, navigation history, view/sort/group layout, search scope, expanded tree nodes, pane visibility, and dialog maximize state (configurable and resettable in settings).
 - **Windows 11 24H2 Explorer Layout**:
   - **Built-in Multi-Tab Strip (Floating Window)**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings.
-  - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable path mode (`Ctrl+L`), and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering with quick clear.
-  - **Command Bar**: New document / child document / notebook, cut, copy, paste, rename, open, copy SiYuan link, delete, sort & group menu, view layout switcher, more actions, and details pane toggle.
+  - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable address bar (`Ctrl+L`) with live path autocomplete, `Tab` completion, direct notebook/doc paths (supporting `/` or `\`, `.sy`, optional Workspace prefix), SiYuan block ID / `siyuan://blocks/<id>` lookup, and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering with quick clear.
+  - **Command Bar**: New document / child document / daily note / notebook, cut, copy, paste, rename, open, copy SiYuan link, undo (`Ctrl+Z`), delete, sort & group menu, view layout switcher, more actions, and details pane toggle.
   - **Resizable Navigation Pane**: Home, Quick Access (user-pinned notebooks/docs), and This Workspace (all notebooks with lazy-loaded expandable document trees and drag-and-drop targets).
-  - **8 View Modes & Grouping**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting), Tiles, and Content views, plus compact spacing and grouping by type or modified date (also supported on Home along with inline rename).
-  - **Folder-like Document Navigation**: By default, double-clicking a document with child documents opens its child list (with a top bar to open the current document directly or split right), while leaf documents open directly in SiYuan. Configurable in settings.
+  - **8 View Modes, Grouping & Resizable Columns**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting plus draggable and double-click auto-fit/reset column widths persisted across sessions), Tiles, and Content views, plus compact spacing and grouping by type or modified date (also supported on Home along with inline rename).
+  - **Adaptive Document Opening**: Primary double-click opens leaf documents in a new main workspace tab (`Open` action), while secondary quick actions adapt to the container — **Open split right** in Workspace Tab mode and **Open in new window** in Floating Window mode (opening in a new window keeps the floating explorer open). Double-clicking a document with child documents enters its child list by default (configurable in settings).
   - **Details & Preview Pane**: Collapsible and resizable right pane displaying document properties, tags, reference count, and a read-only Markdown summary preview.
   - **Home View**: Three collapsible sections — Quick Access (pinned items), Favorites (synced from SiYuan bookmarks), and Recent Documents.
-- **Productivity, Properties & Safe Management**:
-  - Multi-selection via click, `Ctrl+Click`, `Shift+Click`, and marquee box selection.
-  - Drag-and-drop moving across the main list and navigation tree (with self/descendant cycle prevention).
-  - Inline `F2` renaming, `Alt+Enter` or bottom context menu **Properties** (opening SiYuan's native document attribute panel or notebook info dialog), confirmation dialogs before deleting documents, and safe notebook management (create, rename, open, close; notebook deletion is intentionally omitted to prevent accidental data loss).
-  - Deduplicated context menus using native SiYuan `Menu` with a Win11-style quick action icon bar on top.
+- **Productivity, Touch Support & Context Menus**:
+  - Multi-selection via click, `Ctrl+Click`, `Shift+Click`, marquee box selection, and touch multi-select toggle.
+  - Full tablet/touch support for pane splitters, floating dialog move/resize, long-press drag-and-drop moving, double-tap navigation, and persistent touch context menus.
+  - Built-in Undo (`Ctrl+Z` or blank-area **Undo**) across rename, move, create, paste, duplicate, delete rollback, icon changes, quick-access pinning, and notebook open/close.
+  - Full native SiYuan file-tree context menu actions: inline `F2` rename, copy-as variants (SiYuan link, block ref/embed, URL, readable path, doc ID, Markdown), duplicate & duplicate tree, target picker move dialog, change icon, flashcard review, scoped search & replace, reveal in SiYuan file tree, import (`.sy.zip` / Markdown `.zip`), export (`.sy.zip`, Markdown, save as template, PDF/HTML/DOCX/LaTeX/RTF/EPUB), notebook configuration & sort order, delete document/notebook with confirmation, and native Properties (`Alt+Enter`).
 
 ## Supported Platforms
 
@@ -43,6 +43,7 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 | `Backspace` / `Alt+↑` | Go up one level |
 | `Alt+←` / `Alt+→` | Back / Forward |
 | `Ctrl+A` | Select all visible items |
+| `Ctrl+Z` | Undo last explorer action |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / Cut / Paste documents |
 | `Ctrl+L` | Edit address path |
 | `Ctrl+F` | Focus search box |

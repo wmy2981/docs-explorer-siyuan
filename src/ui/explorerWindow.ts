@@ -5292,7 +5292,7 @@ export class ExplorerWindow {
             width: "520px",
             beforeClose: () => !pending,
             content: `<div class="b3-dialog__content"><div class="ft__breakword"></div></div>
-<div class="b3-dialog__action">
+<div class="b3-dialog__action de-dialog-action">
     <button type="button" class="b3-button b3-button--cancel b3-button--focus-visible" id="deConfirmCancelBtn"></button>
     <div class="fn__space"></div>
     <button type="button" class="b3-button ${options.isDelete ? "b3-button--remove de-btn-danger-outline" : "b3-button--text"} b3-button--focus-visible" id="deConfirmOkBtn"></button>
@@ -5349,7 +5349,8 @@ export class ExplorerWindow {
                 dialog.destroy();
             }
         });
-        cancelBtn?.focus({preventScroll: true});
+        dialog.element.tabIndex = -1;
+        dialog.element.focus({preventScroll: true});
     }
 
     private async openProperties(target: ExplorerEntry | ExplorerLocation): Promise<void> {
@@ -5383,7 +5384,7 @@ export class ExplorerWindow {
             title: this.t("notebookPropertiesTitle"),
             width: "480px",
             content: `<div class="b3-dialog__content de-nb-props"></div>
-<div class="b3-dialog__action">
+<div class="b3-dialog__action de-dialog-action">
     <button type="button" class="b3-button b3-button--outline b3-button--focus-visible" id="deNbPropCopyId"></button>
     <div class="fn__space"></div>
     <button type="button" class="b3-button b3-button--text b3-button--focus-visible" id="deNbPropClose"></button>
@@ -5699,7 +5700,7 @@ export class ExplorerWindow {
     <input type="text" class="b3-text-field fn__block de-move-picker__search" id="deMoveFilterInput">
     <div class="de-move-picker__list" id="deMoveList"></div>
 </div>
-<div class="b3-dialog__action">
+<div class="b3-dialog__action de-dialog-action">
     <button type="button" class="b3-button b3-button--cancel" id="deMoveCancelBtn"></button>
     <div class="fn__space"></div>
     <button type="button" class="b3-button b3-button--text" id="deMoveConfirmBtn" disabled></button>
@@ -5971,7 +5972,7 @@ export class ExplorerWindow {
         <input class="b3-text-field fn__block" spellcheck="false" id="deCfgDailyTpl">
     </label>
 </div>
-<div class="b3-dialog__action">
+<div class="b3-dialog__action de-dialog-action">
     <button type="button" class="b3-button b3-button--cancel" id="deCfgCancel"></button>
     <div class="fn__space"></div>
     <button type="button" class="b3-button b3-button--text" id="deCfgSave"></button>

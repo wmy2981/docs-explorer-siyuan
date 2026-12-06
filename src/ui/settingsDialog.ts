@@ -140,7 +140,7 @@ export function openExplorerSettingsDialog(options: {
             createActionElement: () => {
                 const btn = doc.createElement("button");
                 btn.type = "button";
-                btn.className = "b3-button b3-button--outline b3-button--focus-visible";
+                btn.className = "b3-button b3-button--outline b3-button--focus-visible de-setting-btn";
                 btn.textContent = t("settingResetSessionBtn");
                 btn.addEventListener("click", () => {
                     btn.disabled = true;

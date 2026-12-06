@@ -207,25 +207,104 @@
     }
 }
 
-.b3-button.b3-button--remove.de-btn-danger-outline {
-    color: var(--b3-theme-error);
-    background-color: transparent;
-    box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+.de-shell .b3-button,
+.de-dialog-action .b3-button,
+.de-setting-btn {
+    box-shadow: none;
 
-    &:hover,
-    &:focus-visible {
-        background-color: var(--b3-card-error-background);
-        box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+    &:focus:not(:focus-visible):not(:hover) {
+        box-shadow: none;
     }
 
-    &:focus:not(:focus-visible) {
+    &:focus-visible {
+        outline: 2px solid var(--b3-theme-primary-light);
+        outline-offset: 1px;
+    }
+
+    &.b3-button--cancel {
+        background-color: var(--b3-theme-surface);
+        color: var(--b3-theme-on-surface);
+
+        &:focus:not(:focus-visible):not(:hover) {
+            background-color: var(--b3-theme-surface);
+            box-shadow: none;
+        }
+
+        &:hover:not(:disabled) {
+            background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
+            box-shadow: none;
+        }
+
+        &:active:not(:disabled) {
+            background-color: var(--b3-list-icon-hover);
+            box-shadow: none;
+        }
+    }
+
+    &.b3-button--text {
+        background-color: var(--b3-theme-primary);
+        color: var(--b3-theme-on-primary);
+
+        &:focus:not(:focus-visible):not(:hover) {
+            background-color: var(--b3-theme-primary);
+            box-shadow: none;
+        }
+
+        &:hover:not(:disabled) {
+            background-color: var(--b3-theme-primary);
+            filter: brightness(1.06);
+            box-shadow: none;
+        }
+
+        &:active:not(:disabled) {
+            filter: brightness(0.95);
+            box-shadow: none;
+        }
+    }
+
+    &.b3-button--outline {
+        background-color: transparent;
+        color: var(--b3-theme-primary);
+        box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light);
+
+        &:focus:not(:focus-visible):not(:hover) {
+            background-color: transparent;
+            box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light);
+        }
+
+        &:hover:not(:disabled),
+        &:focus-visible {
+            background-color: var(--b3-theme-primary-lightest);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-primary);
+        }
+
+        &:active:not(:disabled) {
+            background-color: var(--b3-theme-primary-lighter);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-primary);
+        }
+    }
+
+    &.b3-button--remove.de-btn-danger-outline {
+        color: var(--b3-theme-error);
         background-color: transparent;
         box-shadow: inset 0 0 0 1px var(--b3-theme-error);
-    }
 
-    &:active {
-        background-color: var(--b3-card-error-background);
-        box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+        &:focus:not(:focus-visible):not(:hover) {
+            background-color: transparent;
+            box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+        }
+
+        &:hover:not(:disabled),
+        &:focus-visible {
+            background-color: var(--b3-card-error-background);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+        }
+
+        &:active:not(:disabled) {
+            background-color: var(--b3-card-error-background);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-error);
+        }
     }
 }
 
@@ -1053,7 +1132,7 @@
         min-height: var(--b3-ui-list-height, 28px);
         line-height: var(--b3-ui-list-height, 28px);
         padding-right: 8px;
-        margin: 1px 4px;
+        margin: 1px 4px 2px;
         border-radius: var(--b3-border-radius);
         cursor: pointer;
         color: var(--b3-theme-on-background);
@@ -1438,6 +1517,7 @@
 .de-details-table {
     display: flex;
     flex-direction: column;
+    gap: 2px;
     min-width: 100%;
     width: max-content;
 
@@ -1916,6 +1996,7 @@
     &__rows {
         display: flex;
         flex-direction: column;
+        gap: 2px;
     }
 }
 
@@ -2379,6 +2460,46 @@
     .de-cmdbar__btn {
         min-height: 32px;
         height: 32px;
+    }
+
+    .de-navbar__btn:hover:not(:active):not(:disabled),
+    .de-cmdbar__btn:hover:not(:active):not(:disabled),
+    .de-tabbar__win-btn:hover:not(:active),
+    .de-tabbar__add:hover:not(:active),
+    .de-tabbar__close:hover:not(:active),
+    .de-row-actions__btn:hover:not(:active),
+    .de-breadcrumb__btn:hover:not(:active),
+    .de-breadcrumb__sep:hover:not(:active),
+    .de-details-table__th:hover:not(:active),
+    .de-search__clear:hover:not(:active),
+    .de-search__mode:hover:not(:active) {
+        background-color: transparent;
+        color: var(--b3-theme-on-surface);
+    }
+
+    .de-tabbar__win-btn--close:hover:not(:active) {
+        background-color: transparent;
+        color: var(--b3-theme-on-surface);
+    }
+
+    .de-statusbar__view-btn:hover:not(:active):not(.is-active) {
+        background-color: transparent;
+        color: var(--b3-theme-on-surface);
+    }
+
+    .de-search__mode.is-active:hover:not(:active) {
+        background-color: transparent;
+        color: var(--b3-theme-primary);
+    }
+
+    .b3-button.b3-button--outline:hover:not(:active):not(:disabled),
+    .b3-button.b3-button--remove.de-btn-danger-outline:hover:not(:active):not(:disabled) {
+        background-color: transparent;
+    }
+
+    .b3-button.b3-button--cancel:hover:not(:active):not(:disabled) {
+        background-color: var(--b3-theme-surface);
+        color: var(--b3-theme-on-surface);
     }
 }
 
