@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {
+    expandDocTree,
     fetchSyncPost,
     getFrontend,
     openEmoji,
@@ -571,6 +572,48 @@ describe("ExplorerWindow user interaction flows", () => {
             expect(emojiIcons.some((html) => html.includes("📄"))).toBe(true);
             expect(emojiIcons.some((html) => html.includes("#iconFile"))).toBe(false);
         } finally {
+            win.siyuan = previousSiyuan;
+        }
+    });
+
+    it("expands the collapsed doc tree dock before revealing and closes the dialog afterwards", async () => {
+        const win = window as unknown as {siyuan?: unknown};
+        const previousSiyuan = win.siyuan;
+        const toggleModel = vi.fn();
+        const togglePanel = vi.fn();
+        const showDock = vi.fn();
+        win.siyuan = {layout: {leftDock: {data: {file: {}}, toggleModel, togglePanel, showDock}}};
+        const dockBar = document.createElement("div");
+        dockBar.innerHTML = '<div class="dock__items"><button class="dock__item" data-type="file"></button></div>';
+        document.body.appendChild(dockBar);
+        const dockItem = dockBar.querySelector<HTMLElement>(".dock__item")!;
+        const onRequestClose = vi.fn();
+        try {
+            createFakeBackend();
+            const {container, explorer} = await mountExplorer({mode: "dialog", onRequestClose});
+            activeExplorers.push(explorer);
+            const revealBtn = Array.from(
+                container.querySelectorAll<HTMLButtonElement>('.de-selectable[data-entry-id="d-leaf"] .de-row-actions__btn'),
+            ).find((btn) => btn.title === en.locateInFileTree)!;
+
+            // 文档树停靠页未激活：激活并展开，然后正常定位、关闭对话框
+            revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+            await flushAsync(20);
+            expect(toggleModel).toHaveBeenCalledWith("file", false, false);
+            expect(togglePanel).toHaveBeenCalledWith(true);
+            expect(showDock).toHaveBeenCalledWith(true);
+            expect(expandDocTree).toHaveBeenCalledWith({id: "d-leaf", isSetCurrent: true});
+            expect(onRequestClose).toHaveBeenCalledTimes(1);
+
+            // 文档树已激活时再次定位，不能把它收起
+            dockItem.classList.add("dock__item--active");
+            toggleModel.mockClear();
+            revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+            await flushAsync(20);
+            expect(toggleModel).not.toHaveBeenCalled();
+            expect(togglePanel).toHaveBeenCalledWith(true);
+        } finally {
+            dockBar.remove();
             win.siyuan = previousSiyuan;
         }
     });

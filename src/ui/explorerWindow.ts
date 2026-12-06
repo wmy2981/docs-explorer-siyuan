@@ -132,6 +132,24 @@ const DEFAULT_DETAIL_COL_ORDER: Array<{
     {key: "size", field: "size", labelKey: "colSize"},
 ];
 
+/** 思源停靠栏的最小结构，仅用于按原生逻辑展开文档树。 */
+interface SiyuanDockLike {
+    data?: Record<string, unknown>;
+    toggleModel?: (type: string, show?: boolean, close?: boolean) => void;
+    togglePanel?: (visible?: boolean) => void;
+    showDock?: (reset?: boolean) => void;
+}
+
+interface SiyuanLayoutWindow {
+    siyuan?: {
+        layout?: {
+            leftDock?: SiyuanDockLike;
+            rightDock?: SiyuanDockLike;
+            bottomDock?: SiyuanDockLike;
+        };
+    };
+}
+
 export class ExplorerWindow {
     private readonly container: HTMLElement;
     private readonly doc: Document;
@@ -1978,7 +1996,7 @@ export class ExplorerWindow {
         openPopupMenuAtElement(anchor, items, "docs-explorer-history-menu");
     }
 
-    /** 批量读取历史记录中文档的图标，失败时统一回退默认 SVG。 */
+    /** 批量读取历史记录中文档的图标，失败时统一回退思源默认图标。 */
     private async loadHistoryDocIcons(history: ExplorerLocation[]): Promise<Map<string, string>> {
         const docIds = history.flatMap((loc) => (loc.kind === "doc" ? [loc.docId] : []));
         if (docIds.length === 0) {
@@ -2007,6 +2025,42 @@ export class ExplorerWindow {
             );
         }
         return createSvgIcon(this.doc, getLocationIcon(location), "b3-menu__icon").outerHTML;
+    }
+
+    /** 在文档树定位：先展开文档树侧边栏（若已收起），dialog 形态再关闭对话框。 */
+    private async revealInDocTree(id: string): Promise<void> {
+        this.ensureFileTreeDockOpen();
+        try {
+            await expandDocTree({id, isSetCurrent: true});
+        } finally {
+            if (this.mode === "dialog") {
+                this.onRequestClose?.();
+            }
+        }
+    }
+
+    /** 文档树停靠栏被收起或不是当前停靠页时，按思源原生逻辑展开（不会收起已展开的文档树）。 */
+    private ensureFileTreeDockOpen(): void {
+        try {
+            const win = this.doc.defaultView as (Window & SiyuanLayoutWindow) | null;
+            const layout = win?.siyuan?.layout;
+            const dock = [layout?.leftDock, layout?.rightDock, layout?.bottomDock].find(
+                (item) => item?.data?.file,
+            );
+            if (!dock) {
+                return;
+            }
+            const dockItem = this.doc.querySelector<HTMLElement>('.dock__item[data-type="file"]');
+            if (dockItem && !dockItem.classList.contains("dock__item--active")) {
+                // 文档树不是当前停靠页：按原生逻辑激活并展开，避免对已激活项调用 toggle 反而收起
+                dock.toggleModel?.("file", false, false);
+            }
+            // 面板被手动收起或浮窗未浮出时恢复显示
+            dock.togglePanel?.(true);
+            dock.showDock?.(true);
+        } catch (error) {
+            logger.warn("File tree dock reveal failed:", error);
+        }
     }
 
     private async openBreadcrumbChildrenMenu(anchor: HTMLElement, seg: BreadcrumbSegment): Promise<void> {
@@ -2341,7 +2395,7 @@ export class ExplorerWindow {
                         disabled: !(single && single.kind === "doc"),
                         click: () => {
                             if (single && single.kind === "doc") {
-                                void expandDocTree({id: single.id, isSetCurrent: true});
+                                void this.revealInDocTree(single.id);
                             }
                         },
                     },
@@ -3537,7 +3591,7 @@ export class ExplorerWindow {
         revealBtn.appendChild(createSvgIcon(this.doc, "iconFocus", "de-row-actions__icon"));
         revealBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
-            void expandDocTree({id: entry.id, isSetCurrent: true});
+            void this.revealInDocTree(entry.id);
         });
 
         actions.append(secondaryBtn, revealBtn);
@@ -6502,7 +6556,7 @@ export class ExplorerWindow {
             onStartFlashcard: (entry) => this.openFlashcardReview(entry),
             onSearchInScope: (entries, hasReplace) => this.openScopedSearch(entries, hasReplace),
             onTogglePin: (entry) => void this.togglePin(entry),
-            onRevealInTree: (entry) => void expandDocTree({id: entry.id, isSetCurrent: true}),
+            onRevealInTree: (entry) => void this.revealInDocTree(entry.id),
             onOpenNotebook: (entries) => void this.openClosedNotebooks(entries),
             onCloseNotebook: (entries) => this.closeNotebooksWithConfirm(entries),
             onOpenNotebookConfig: (entry) => void this.openNotebookConfigDialog(entry),
