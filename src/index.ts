@@ -227,6 +227,7 @@ export default class DocsExplorerPlugin extends Plugin {
             positionId: "docs-explorer-dialog",
             width: "84vw",
             height: "82vh",
+            hideCloseIcon: true,
             containerClassName: "de-dialog-container",
             content: '<div class="de-tab-root"></div>',
             destroyCallback: () => {
@@ -241,12 +242,23 @@ export default class DocsExplorerPlugin extends Plugin {
             },
         });
 
+        const dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
         const containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
         const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
         if (!mountEl) {
             dialog.destroy();
             return;
         }
+
+        let savedRect: {
+            wrapperDisplay: string;
+            left: string;
+            top: string;
+            width: string;
+            height: string;
+            maxWidth: string;
+            maxHeight: string;
+        } | null = null;
 
         explorer = new ExplorerWindow({
             container: mountEl,
@@ -259,8 +271,35 @@ export default class DocsExplorerPlugin extends Plugin {
                 dialog.destroy();
             },
             onToggleMaximize: () => {
+                if (!containerEl) {
+                    return;
+                }
                 maximized = !maximized;
-                containerEl?.classList.toggle("de-dialog--maximized", maximized);
+                if (maximized) {
+                    savedRect = {
+                        wrapperDisplay: dialogWrapperEl?.style.display || "",
+                        left: containerEl.style.left,
+                        top: containerEl.style.top,
+                        width: containerEl.style.width,
+                        height: containerEl.style.height,
+                        maxWidth: containerEl.style.maxWidth,
+                        maxHeight: containerEl.style.maxHeight,
+                    };
+                    containerEl.classList.add("de-dialog--maximized");
+                } else {
+                    containerEl.classList.remove("de-dialog--maximized");
+                    if (savedRect) {
+                        if (dialogWrapperEl) {
+                            dialogWrapperEl.style.display = savedRect.wrapperDisplay;
+                        }
+                        containerEl.style.left = savedRect.left;
+                        containerEl.style.top = savedRect.top;
+                        containerEl.style.width = savedRect.width;
+                        containerEl.style.height = savedRect.height;
+                        containerEl.style.maxWidth = savedRect.maxWidth;
+                        containerEl.style.maxHeight = savedRect.maxHeight;
+                    }
+                }
             },
             isMaximized: () => maximized,
             onOpenSettings: () => this.openSetting(),

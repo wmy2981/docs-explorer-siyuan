@@ -174,6 +174,82 @@ export function unicodeHexToEmoji(hex: string): string {
     }
 }
 
+/** 规范化拼接笔记本名与文档人类可读路径，确保中间仅有一个 `/`。 */
+export function formatFullHPath(notebookName: string, hPath: string): string {
+    const cleanNb = notebookName.trim().replace(/\/+$/, "");
+    const cleanPath = hPath.trim().replace(/^\/+/, "");
+    if (!cleanNb) {
+        return cleanPath ? `/${cleanPath}` : "/";
+    }
+    if (!cleanPath) {
+        return `/${cleanNb}`;
+    }
+    return `${cleanNb}/${cleanPath}`;
+}
+
+export type FileTreeDefaultIconKind = "notebook" | "folder" | "file" | "lock";
+
+const FILE_TREE_SVG_ICONS: Record<FileTreeDefaultIconKind, string> = {
+    notebook: "iconNotebook",
+    folder: "iconFileText",
+    file: "iconFile",
+    lock: "iconLock",
+};
+
+interface SiyuanRuntimeIconsWindow {
+    siyuan?: {
+        config?: {
+            fileTree?: {
+                useSVGDefaultIcon?: boolean;
+            };
+        };
+        storage?: Record<string, Record<string, string> | undefined>;
+    };
+}
+
+/** 读取思源运行时默认文档树图标配置，与宿主文档树表现保持完全一致。 */
+function resolveSiYuanDefaultFileTreeIcon(
+    doc: Document,
+    defaultKind: FileTreeDefaultIconKind,
+): {emojiValue?: string; svgId: string} {
+    const svgId = FILE_TREE_SVG_ICONS[defaultKind];
+    const win = doc.defaultView as SiyuanRuntimeIconsWindow | null;
+    const useSvgOnly = win?.siyuan?.config?.fileTree?.useSVGDefaultIcon === true;
+    if (useSvgOnly) {
+        return {svgId};
+    }
+    if (defaultKind === "lock") {
+        return {emojiValue: "1f512-fe0f", svgId};
+    }
+    const localImages = win?.siyuan?.storage?.["local-images"];
+    const emojiKey = defaultKind === "notebook" ? "note" : defaultKind;
+    const emojiValue = localImages?.[emojiKey];
+    if (typeof emojiValue === "string" && emojiValue.trim()) {
+        return {emojiValue: emojiValue.trim(), svgId};
+    }
+    return {svgId};
+}
+
+/**
+ * 与思源原生文档树完全一致的图标渲染：
+ * - 自定义图标直接按动态图标 / 网络图 / 本地自定义图 / Emoji 渲染；
+ * - 无自定义图标时读取思源 `useSVGDefaultIcon` 与 `local-images`；
+ * - SVG 回退不附带主色上色，保持中性色。
+ */
+export function renderFileTreeIconElement(
+    doc: Document,
+    iconValue: string | undefined,
+    defaultKind: FileTreeDefaultIconKind,
+    className = "de-item-icon",
+): HTMLElement {
+    const raw = (iconValue ?? "").trim();
+    if (raw) {
+        return renderItemIconElement(doc, raw, FILE_TREE_SVG_ICONS[defaultKind], className);
+    }
+    const resolved = resolveSiYuanDefaultFileTreeIcon(doc, defaultKind);
+    return renderItemIconElement(doc, resolved.emojiValue, resolved.svgId, className);
+}
+
 /** 安全渲染笔记本或文档图标为 DOM 节点（支持动态图标、自定义图片、Emoji 与思源 SVG 回退）。 */
 export function renderItemIconElement(
     doc: Document,

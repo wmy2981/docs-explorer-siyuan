@@ -42,9 +42,11 @@ import type {
 import {
     copyPlainText,
     createSvgIcon,
+    formatFullHPath,
     normalizeDocPath,
-    renderItemIconElement,
+    renderFileTreeIconElement,
     stripSyExt,
+    type FileTreeDefaultIconKind,
 } from "../utils/format";
 import {logger} from "../utils/logger";
 import {
@@ -112,6 +114,7 @@ export class ExplorerWindow {
     private notebookNames = new Map<string, string>();
     private navTreeState = new Map<string, NavTreeNodeState>();
     private expandedNotebookIds = new Set<string>();
+    private workspaceExpanded = true;
     private clipboard: ExplorerClipboard | null = null;
 
     private showDetailsPane: boolean;
@@ -409,6 +412,16 @@ export class ExplorerWindow {
                     event.preventDefault();
                     this.handleEntryDoubleClick(selected[0]);
                 }
+                return;
+            }
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                this.moveSelectionByDelta(event.key === "ArrowDown" ? 1 : -1, event.shiftKey);
+                return;
+            }
+            if (event.key === "Home" || event.key === "End") {
+                event.preventDefault();
+                this.moveSelectionToEdge(event.key === "Home" ? "first" : "last", event.shiftKey);
                 return;
             }
             if (event.key === "Backspace" || (event.altKey && event.key === "ArrowUp")) {
@@ -774,6 +787,17 @@ export class ExplorerWindow {
 
         this.tabbarEl.appendChild(tabsStrip);
 
+        // 弹性空白拖动手柄：弹窗模式下允许直接拖动标签栏移动窗口，双击切换最大化
+        const dragSpacer = this.doc.createElement("div");
+        dragSpacer.className = `de-tabbar__drag${showWindowControls ? " resize__move" : ""}`;
+        if (showWindowControls) {
+            dragSpacer.addEventListener("dblclick", () => {
+                this.onToggleMaximize?.();
+                this.renderTabBar();
+            });
+        }
+        this.tabbarEl.appendChild(dragSpacer);
+
         if (showWindowControls) {
             const controls = this.doc.createElement("div");
             controls.className = "de-tabbar__controls";
@@ -910,6 +934,7 @@ export class ExplorerWindow {
             input.addEventListener("keydown", (ev) => {
                 if (ev.key === "Escape") {
                     ev.preventDefault();
+                    ev.stopPropagation();
                     canceled = true;
                     this.editingAddress = false;
                     this.renderNavBar();
@@ -1014,6 +1039,7 @@ export class ExplorerWindow {
                 this.triggerSearchImmediate(searchInput.value);
             } else if (ev.key === "Escape") {
                 ev.preventDefault();
+                ev.stopPropagation();
                 this.clearSearch();
                 this.shellEl.focus();
             }
@@ -1084,7 +1110,7 @@ export class ExplorerWindow {
             return `/${location.notebookName}`;
         }
         if (location.kind === "doc") {
-            return `/${location.notebookName}${location.hPath}`;
+            return `/${formatFullHPath(location.notebookName, location.hPath)}`;
         }
         return this.formatLocationPathString(location.scope);
     }
@@ -1631,6 +1657,7 @@ export class ExplorerWindow {
                     this.createNavRow({
                         label: entry.name,
                         customIcon: entry.icon,
+                        defaultKind: pin.kind === "notebook" ? (nb?.closed && nb?.encrypted ? "lock" : "notebook") : "folder",
                         icon: pin.kind === "notebook" ? "iconNotebook" : "iconFolder",
                         isActive: isSameLocation(tab.location, loc),
                         depth: 0,
@@ -1661,51 +1688,60 @@ export class ExplorerWindow {
                 icon: "iconWorkspace",
                 isActive: tab.location.kind === "workspace",
                 depth: 0,
+                hasExpander: this.notebooks.length > 0,
+                expanded: this.workspaceExpanded,
+                onToggleExpand: () => {
+                    this.workspaceExpanded = !this.workspaceExpanded;
+                    this.renderNavPane();
+                },
                 onClick: () => void this.navigateTo({kind: "workspace"}),
                 onMiddleClick: () => this.openNewExplorerTab({kind: "workspace"}),
             }),
         );
 
-        for (const nb of this.notebooks) {
-            const expanded = this.expandedNotebookIds.has(nb.id);
-            const nbLoc: ExplorerLocation = {
-                kind: "notebook",
-                notebookId: nb.id,
-                notebookName: nb.name,
-            };
-            const nbEntry = api.notebookToEntry(nb);
-            const nbKey = `nb:${nb.id}`;
-            const nbState = this.navTreeState.get(nbKey);
+        if (this.workspaceExpanded) {
+            for (const nb of this.notebooks) {
+                const expanded = this.expandedNotebookIds.has(nb.id);
+                const nbLoc: ExplorerLocation = {
+                    kind: "notebook",
+                    notebookId: nb.id,
+                    notebookName: nb.name,
+                };
+                const nbEntry = api.notebookToEntry(nb);
+                const nbKey = `nb:${nb.id}`;
+                const nbState = this.navTreeState.get(nbKey);
 
-            wsSection.appendChild(
-                this.createNavRow({
-                    label: nb.closed ? `${nb.name}` : nb.name,
-                    customIcon: nb.icon,
-                    icon: "iconNotebook",
-                    isActive: isSameLocation(tab.location, nbLoc),
-                    depth: 1,
-                    muted: nb.closed,
-                    hasExpander: !nb.closed,
-                    expanded,
-                    dropTarget: nb.closed
-                        ? undefined
-                        : {notebookId: nb.id, docPath: "/", docId: nb.id, kind: "notebook"},
-                    onToggleExpand: () => void this.toggleNotebookNavNode(nb),
-                    onClick: () => void this.navigateTo(nbLoc),
-                    onMiddleClick: () => this.openNewExplorerTab(nbLoc),
-                    onContextMenu: (ev) => {
-                        showEntryContextMenu(
-                            this.doc,
-                            {x: ev.clientX, y: ev.clientY},
-                            [nbEntry],
-                            this.buildContextMenuActions(),
-                        );
-                    },
-                }),
-            );
+                wsSection.appendChild(
+                    this.createNavRow({
+                        label: nb.closed ? `${nb.name}` : nb.name,
+                        customIcon: nb.icon,
+                        defaultKind: nb.closed && nb.encrypted ? "lock" : "notebook",
+                        icon: "iconNotebook",
+                        isActive: isSameLocation(tab.location, nbLoc),
+                        depth: 1,
+                        muted: nb.closed,
+                        hasExpander: !nb.closed,
+                        expanded,
+                        dropTarget: nb.closed
+                            ? undefined
+                            : {notebookId: nb.id, docPath: "/", docId: nb.id, kind: "notebook"},
+                        onToggleExpand: () => void this.toggleNotebookNavNode(nb),
+                        onClick: () => void this.navigateTo(nbLoc),
+                        onMiddleClick: () => this.openNewExplorerTab(nbLoc),
+                        onContextMenu: (ev) => {
+                            showEntryContextMenu(
+                                this.doc,
+                                {x: ev.clientX, y: ev.clientY},
+                                [nbEntry],
+                                this.buildContextMenuActions(),
+                            );
+                        },
+                    }),
+                );
 
-            if (expanded && !nb.closed && nbState?.children) {
-                this.appendNavDocChildren(wsSection, nbState.children, 2);
+                if (expanded && !nb.closed && nbState?.children) {
+                    this.appendNavDocChildren(wsSection, nbState.children, 2);
+                }
             }
         }
 
@@ -1736,7 +1772,8 @@ export class ExplorerWindow {
                 this.createNavRow({
                     label: child.name,
                     customIcon: child.icon,
-                    icon: child.subFileCount > 0 ? "iconFolder" : "iconFile",
+                    defaultKind: child.subFileCount > 0 ? "folder" : "file",
+                    icon: child.subFileCount > 0 ? "iconFileText" : "iconFile",
                     isActive: isSameLocation(tab.location, loc),
                     depth,
                     hasExpander: child.subFileCount > 0,
@@ -1771,6 +1808,7 @@ export class ExplorerWindow {
         label: string;
         icon: string;
         customIcon?: string;
+        defaultKind?: FileTreeDefaultIconKind;
         isActive: boolean;
         depth: number;
         muted?: boolean;
@@ -1797,8 +1835,10 @@ export class ExplorerWindow {
         }
         row.appendChild(expander);
 
-        if (options.customIcon) {
-            row.appendChild(renderItemIconElement(this.doc, options.customIcon, options.icon, "de-nav__icon"));
+        if (options.defaultKind) {
+            row.appendChild(
+                renderFileTreeIconElement(this.doc, options.customIcon, options.defaultKind, "de-nav__icon"),
+            );
         } else {
             const iconWrap = this.doc.createElement("span");
             iconWrap.className = "de-nav__icon";
@@ -2080,10 +2120,10 @@ export class ExplorerWindow {
         row.dataset.entryId = entry.id;
 
         row.appendChild(
-            renderItemIconElement(
+            renderFileTreeIconElement(
                 this.doc,
                 entry.icon,
-                entry.kind === "notebook" ? "iconNotebook" : "iconFile",
+                this.getDefaultIconKind(entry),
                 "de-home-row__icon",
             ),
         );
@@ -2094,13 +2134,16 @@ export class ExplorerWindow {
 
         const pathCol = this.doc.createElement("div");
         pathCol.className = "de-home-row__path";
-        pathCol.textContent = `${entry.notebookName}${entry.hPath}`;
+        pathCol.textContent = formatFullHPath(entry.notebookName, entry.hPath);
 
         const timeCol = this.doc.createElement("div");
         timeCol.className = "de-home-row__time";
         timeCol.textContent = entry.hMtime;
 
         row.append(nameCol, pathCol, timeCol);
+        if (entry.kind === "doc") {
+            row.appendChild(this.createRowQuickActions(entry));
+        }
         this.bindEntryInteractions(row, entry);
         return row;
     }
@@ -2166,18 +2209,21 @@ export class ExplorerWindow {
                 row.className = `de-details-table__row de-selectable${isSearch ? " has-path-col" : ""}${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
                 row.dataset.entryId = entry.id;
 
-                // 名称列（支持原地重命名）
+                // 名称列（支持原地重命名 + 悬停快捷操作）
                 const nameCell = this.doc.createElement("div");
                 nameCell.className = "de-details-table__td de-col--name";
                 nameCell.appendChild(
-                    renderItemIconElement(
+                    renderFileTreeIconElement(
                         this.doc,
                         entry.icon,
-                        this.getDefaultEntryIcon(entry),
+                        this.getDefaultIconKind(entry),
                         "de-details-table__icon",
                     ),
                 );
                 nameCell.appendChild(this.createEntryTitleNode(entry));
+                if (entry.kind === "doc") {
+                    nameCell.appendChild(this.createRowQuickActions(entry));
+                }
 
                 const mtimeCell = this.doc.createElement("div");
                 mtimeCell.className = "de-details-table__td de-col--mtime";
@@ -2200,7 +2246,7 @@ export class ExplorerWindow {
                 if (isSearch) {
                     const pathCell = this.doc.createElement("div");
                     pathCell.className = "de-details-table__td de-col--path";
-                    pathCell.textContent = `${entry.notebookName}${entry.hPath}`;
+                    pathCell.textContent = formatFullHPath(entry.notebookName, entry.hPath);
                     pathCell.title = pathCell.textContent;
                     row.appendChild(pathCell);
                 }
@@ -2238,10 +2284,10 @@ export class ExplorerWindow {
         card.className = `de-card de-card--${viewMode} de-selectable${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
         card.dataset.entryId = entry.id;
 
-        const iconWrap = renderItemIconElement(
+        const iconWrap = renderFileTreeIconElement(
             this.doc,
             entry.icon,
-            this.getDefaultEntryIcon(entry),
+            this.getDefaultIconKind(entry),
             "de-card__icon",
         );
         if (entry.subFileCount > 0 && entry.kind === "doc") {
@@ -2275,7 +2321,7 @@ export class ExplorerWindow {
         if (viewMode === "content" && (entry.hPath || entry.memo)) {
             const extra = this.doc.createElement("div");
             extra.className = "de-card__extra";
-            extra.textContent = entry.memo || `${entry.notebookName}${entry.hPath}`;
+            extra.textContent = entry.memo || formatFullHPath(entry.notebookName, entry.hPath);
             body.appendChild(extra);
         }
 
@@ -2330,6 +2376,7 @@ export class ExplorerWindow {
                     commit();
                 } else if (ev.key === "Escape") {
                     ev.preventDefault();
+                    ev.stopPropagation();
                     finished = true;
                     this.renamingId = null;
                     this.renderMainPane();
@@ -2350,11 +2397,99 @@ export class ExplorerWindow {
         return span;
     }
 
-    private getDefaultEntryIcon(entry: ExplorerEntry): string {
+    private getDefaultIconKind(entry: ExplorerEntry): FileTreeDefaultIconKind {
         if (entry.kind === "notebook") {
-            return "iconNotebook";
+            return entry.closed && entry.encrypted ? "lock" : "notebook";
         }
-        return entry.subFileCount > 0 ? "iconFolder" : "iconFile";
+        return entry.subFileCount > 0 ? "folder" : "file";
+    }
+
+    private createRowQuickActions(entry: ExplorerEntry): HTMLElement {
+        const actions = this.doc.createElement("div");
+        actions.className = "de-row-actions";
+
+        const splitBtn = this.doc.createElement("button");
+        splitBtn.type = "button";
+        splitBtn.className = "de-row-actions__btn";
+        splitBtn.title = this.t("openRightSplit");
+        splitBtn.appendChild(createSvgIcon(this.doc, "iconSplitLR", "de-row-actions__icon"));
+        splitBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this.openDocInSiYuan(entry, "split-right");
+        });
+
+        const revealBtn = this.doc.createElement("button");
+        revealBtn.type = "button";
+        revealBtn.className = "de-row-actions__btn";
+        revealBtn.title = this.t("locateInFileTree");
+        revealBtn.appendChild(createSvgIcon(this.doc, "iconFocus", "de-row-actions__icon"));
+        revealBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            void expandDocTree({id: entry.id, isSetCurrent: true});
+        });
+
+        actions.append(splitBtn, revealBtn);
+        return actions;
+    }
+
+    private moveSelectionByDelta(delta: number, extend: boolean): void {
+        const tab = this.getActiveTab();
+        const ordered = this.getAllVisibleEntries(tab);
+        if (ordered.length === 0) {
+            return;
+        }
+        const ids = ordered.map((item) => item.id);
+        const currentId = tab.selectedIds[tab.selectedIds.length - 1];
+        const currentIdx = currentId ? ids.indexOf(currentId) : -1;
+        const nextIdx =
+            currentIdx < 0
+                ? delta > 0 ? 0 : ids.length - 1
+                : Math.min(ids.length - 1, Math.max(0, currentIdx + delta));
+        const targetId = ids[nextIdx];
+        if (extend) {
+            const anchor = tab.selectionAnchorId ?? currentId ?? targetId;
+            tab.selectionAnchorId = anchor;
+            tab.selectedIds = computeRangeSelection(ids, anchor, targetId);
+        } else {
+            tab.selectionAnchorId = targetId;
+            tab.selectedIds = [targetId];
+        }
+        this.syncSelectionClasses();
+        this.renderCommandBar();
+        this.renderStatusBar();
+        void this.refreshDetailsForSelection();
+        this.scrollEntryIntoView(targetId);
+    }
+
+    private moveSelectionToEdge(edge: "first" | "last", extend: boolean): void {
+        const tab = this.getActiveTab();
+        const ordered = this.getAllVisibleEntries(tab);
+        if (ordered.length === 0) {
+            return;
+        }
+        const ids = ordered.map((item) => item.id);
+        const targetId = edge === "first" ? ids[0] : ids[ids.length - 1];
+        if (extend && tab.selectionAnchorId) {
+            tab.selectedIds = computeRangeSelection(ids, tab.selectionAnchorId, targetId);
+        } else {
+            tab.selectionAnchorId = targetId;
+            tab.selectedIds = [targetId];
+        }
+        this.syncSelectionClasses();
+        this.renderCommandBar();
+        this.renderStatusBar();
+        void this.refreshDetailsForSelection();
+        this.scrollEntryIntoView(targetId);
+    }
+
+    private scrollEntryIntoView(entryId: string): void {
+        const rows = this.mainEl.querySelectorAll<HTMLElement>(".de-selectable");
+        for (const el of rows) {
+            if (el.dataset.entryId === entryId) {
+                el.scrollIntoView({block: "nearest"});
+                break;
+            }
+        }
     }
 
     private getEntryTypeLabel(entry: ExplorerEntry): string {
@@ -2767,10 +2902,10 @@ export class ExplorerWindow {
         const header = this.doc.createElement("div");
         header.className = "de-details__header";
         header.appendChild(
-            renderItemIconElement(
+            renderFileTreeIconElement(
                 this.doc,
                 this.currentDetail?.icon || entry.icon,
-                this.getDefaultEntryIcon(entry),
+                this.getDefaultIconKind(entry),
                 "de-details__hero",
             ),
         );

@@ -7,10 +7,22 @@
     }
 
     &.de-dialog--maximized {
-        width: 96vw !important;
-        height: 92vh !important;
-        max-width: 96vw !important;
-        max-height: 92vh !important;
+        position: fixed !important;
+        inset: 0 !important;
+        left: 0 !important;
+        top: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        max-width: 100vw !important;
+        max-height: 100vh !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        border: 0 !important;
+        transform: none !important;
+
+        > [class^="resize__"] {
+            display: none !important;
+        }
     }
 }
 
@@ -31,29 +43,34 @@
     background-color: var(--b3-theme-background);
     color: var(--b3-theme-on-background);
     font-family: var(--b3-font-family);
-    font-size: 13px;
+    font-size: var(--b3-font-size, 14px);
     user-select: none;
     outline: none;
+
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--b3-scroll-color) transparent;
+    }
 }
 
-/* ==================== 1. Win11 多标签栏 ==================== */
+/* ==================== 1. 顶部多标签栏（对齐思源原生表面与标签样式） ==================== */
 .de-tabbar {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
+    align-items: center;
     height: 36px;
     padding: 4px 8px 0;
-    background-color: var(--b3-theme-surface-lighter);
+    background-color: var(--b3-theme-surface);
     border-bottom: 1px solid var(--b3-border-color);
     flex-shrink: 0;
-    gap: 8px;
+    gap: 4px;
 
     &__strip {
         display: flex;
         align-items: flex-end;
-        flex: 1 1 0;
+        flex: 0 1 auto;
         min-width: 0;
-        gap: 2px;
+        max-width: 100%;
+        gap: 4px;
         overflow-x: auto;
         scrollbar-width: none;
 
@@ -62,13 +79,21 @@
         }
     }
 
+    &__drag {
+        flex: 1 1 24px;
+        min-width: 16px;
+        height: 100%;
+        cursor: default;
+    }
+
     &__window-title {
         display: flex;
         align-items: center;
         gap: 6px;
         height: 30px;
         padding: 0 8px;
-        font-weight: 600;
+        font-weight: 500;
+        font-size: 13px;
         color: var(--b3-theme-on-background);
     }
 
@@ -77,14 +102,14 @@
         align-items: center;
         gap: 6px;
         height: 30px;
-        min-width: 110px;
-        max-width: 220px;
+        min-width: 104px;
+        max-width: 210px;
         padding: 0 8px 0 10px;
-        border-radius: 8px 8px 0 0;
+        border-radius: var(--b3-border-radius) var(--b3-border-radius) 0 0;
         color: var(--b3-theme-on-surface);
         cursor: pointer;
-        transition: background-color 0.12s ease, color 0.12s ease;
-        flex: 0 1 180px;
+        transition: var(--b3-transition);
+        flex: 0 1 170px;
 
         &:hover {
             background-color: var(--b3-list-hover);
@@ -92,17 +117,17 @@
         }
 
         &--active {
-            background-color: var(--b3-theme-surface);
+            background-color: var(--b3-theme-background);
             color: var(--b3-theme-on-background);
             font-weight: 500;
             position: relative;
             margin-bottom: -1px;
             padding-bottom: 1px;
             border: 1px solid var(--b3-border-color);
-            border-bottom-color: var(--b3-theme-surface);
+            border-bottom-color: var(--b3-theme-background);
 
             &:hover {
-                background-color: var(--b3-theme-surface);
+                background-color: var(--b3-theme-background);
             }
         }
     }
@@ -112,7 +137,7 @@
         height: 14px;
         flex-shrink: 0;
         fill: currentColor;
-        color: var(--b3-theme-primary);
+        color: var(--b3-theme-on-surface);
     }
 
     &__title {
@@ -121,7 +146,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12px;
+        font-size: 13px;
     }
 
     &__close,
@@ -134,9 +159,10 @@
         background: transparent;
         color: var(--b3-theme-on-surface);
         cursor: pointer;
-        border-radius: var(--b3-border-radius-s);
+        border-radius: var(--b3-border-radius);
         padding: 0;
         flex-shrink: 0;
+        transition: var(--b3-transition);
 
         &:hover {
             background-color: var(--b3-list-icon-hover);
@@ -158,7 +184,7 @@
     &__add {
         width: 26px;
         height: 26px;
-        margin-bottom: 2px;
+        margin-bottom: 3px;
     }
 
     &__add-icon {
@@ -171,13 +197,13 @@
         display: flex;
         align-items: center;
         gap: 2px;
-        padding-bottom: 4px;
+        padding-bottom: 3px;
         flex-shrink: 0;
     }
 
     &__win-btn {
         width: 28px;
-        height: 24px;
+        height: 26px;
 
         &--close:hover {
             background-color: var(--b3-theme-error);
@@ -198,7 +224,7 @@
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
-    background-color: var(--b3-theme-surface);
+    background-color: var(--b3-theme-background);
     border-bottom: 1px solid var(--b3-border-color);
     flex-shrink: 0;
 
@@ -218,8 +244,9 @@
         border: none;
         border-radius: var(--b3-border-radius);
         background: transparent;
-        color: var(--b3-theme-on-background);
+        color: var(--b3-theme-on-surface);
         cursor: pointer;
+        transition: var(--b3-transition);
 
         &--compact {
             width: 20px;
@@ -227,10 +254,11 @@
 
         &:hover:not(:disabled) {
             background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
         }
 
         &:disabled {
-            opacity: 0.35;
+            opacity: 0.38;
             cursor: default;
         }
     }
@@ -245,19 +273,24 @@
 .de-address {
     flex: 1 1 0;
     min-width: 160px;
-    height: 30px;
+    height: 28px;
     display: flex;
     align-items: center;
     gap: 6px;
     padding: 0 8px;
     border-radius: var(--b3-border-radius);
     background-color: var(--b3-theme-background);
-    border: 1px solid var(--b3-border-color);
+    box-shadow: inset 0 0 0 1px var(--b3-border-color);
     overflow: hidden;
     cursor: text;
+    transition: box-shadow 120ms 0ms cubic-bezier(0, 0, 0.2, 1);
+
+    &:hover {
+        box-shadow: inset 0 0 0 1px var(--b3-border-color), 0 0 0 0.6px var(--b3-border-color);
+    }
 
     &--editing {
-        border-color: var(--b3-theme-primary);
+        box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light), 0 0 0 0.6px var(--b3-theme-primary-lighter);
         padding: 0;
     }
 
@@ -266,7 +299,7 @@
         height: 14px;
         flex-shrink: 0;
         fill: currentColor;
-        color: var(--b3-theme-primary);
+        color: var(--b3-theme-on-surface);
     }
 
     &__input {
@@ -301,13 +334,14 @@
         background: transparent;
         color: var(--b3-theme-on-surface);
         padding: 3px 6px;
-        border-radius: var(--b3-border-radius-s);
-        font-size: 12.5px;
+        border-radius: var(--b3-border-radius);
+        font-size: 13px;
         cursor: pointer;
         white-space: nowrap;
         max-width: 180px;
         overflow: hidden;
         text-overflow: ellipsis;
+        transition: var(--b3-transition);
 
         &:hover {
             background-color: var(--b3-list-hover);
@@ -353,14 +387,19 @@
     gap: 4px;
     width: 240px;
     flex-shrink: 0;
-    height: 30px;
-    padding: 0 6px 0 8px;
+    height: 28px;
+    padding: 0 4px 0 8px;
     border-radius: var(--b3-border-radius);
     background-color: var(--b3-theme-background);
-    border: 1px solid var(--b3-border-color);
+    box-shadow: inset 0 0 0 1px var(--b3-border-color);
+    transition: box-shadow 120ms 0ms cubic-bezier(0, 0, 0.2, 1);
+
+    &:hover {
+        box-shadow: inset 0 0 0 1px var(--b3-border-color), 0 0 0 0.6px var(--b3-border-color);
+    }
 
     &:focus-within {
-        border-color: var(--b3-theme-primary);
+        box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light), 0 0 0 0.6px var(--b3-theme-primary-lighter);
     }
 
     &__icon {
@@ -379,7 +418,7 @@
         background: transparent;
         color: var(--b3-theme-on-background);
         font-family: var(--b3-font-family);
-        font-size: 12.5px;
+        font-size: 13px;
     }
 
     &__mode,
@@ -390,14 +429,16 @@
         width: 22px;
         height: 22px;
         border: none;
-        border-radius: var(--b3-border-radius-s);
+        border-radius: var(--b3-border-radius);
         background: transparent;
         color: var(--b3-theme-on-surface);
         cursor: pointer;
         flex-shrink: 0;
+        transition: var(--b3-transition);
 
         &:hover {
             background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
         }
 
         &.is-active {
@@ -414,14 +455,14 @@
     }
 }
 
-/* ==================== 3. Win11 命令栏 ==================== */
+/* ==================== 3. 命令栏（对齐思源工具栏按钮样式） ==================== */
 .de-cmdbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 4px 10px;
-    min-height: 38px;
-    background-color: var(--b3-theme-surface);
+    min-height: 36px;
+    background-color: var(--b3-theme-background);
     border-bottom: 1px solid var(--b3-border-color);
     flex-shrink: 0;
     gap: 8px;
@@ -441,7 +482,7 @@
 
     &__sep {
         width: 1px;
-        height: 18px;
+        height: 16px;
         margin: 0 4px;
         background-color: var(--b3-border-color);
         flex-shrink: 0;
@@ -456,38 +497,42 @@
         border: none;
         border-radius: var(--b3-border-radius);
         background: transparent;
-        color: var(--b3-theme-on-background);
-        font-size: 12.5px;
+        color: var(--b3-theme-on-surface);
+        font-size: 13px;
         cursor: pointer;
         white-space: nowrap;
+        transition: var(--b3-transition);
 
         &--icon {
-            width: 30px;
+            width: 28px;
             padding: 0;
             justify-content: center;
         }
 
         &--primary {
-            background-color: var(--b3-theme-primary-lightest);
-            color: var(--b3-theme-primary);
+            color: var(--b3-theme-on-background);
             font-weight: 500;
+            box-shadow: inset 0 0 0 1px var(--b3-border-color);
         }
 
         &--danger:hover:not(:disabled) {
             color: var(--b3-theme-error);
+            background-color: var(--b3-list-hover);
         }
 
         &.is-active {
-            background-color: var(--b3-theme-primary-lightest);
-            color: var(--b3-theme-primary);
+            background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
+            font-weight: 500;
         }
 
         &:hover:not(:disabled) {
             background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
         }
 
         &:disabled {
-            opacity: 0.35;
+            opacity: 0.38;
             cursor: default;
         }
     }
@@ -527,19 +572,19 @@
 
     &:hover,
     &--dragging {
-        background-color: var(--b3-theme-primary-light);
+        background-color: var(--b3-theme-primary-lighter);
     }
 }
 
-/* 左侧导航窗格 */
+/* 左侧导航窗格（对齐思源文件树面板） */
 .de-nav {
     flex-shrink: 0;
     overflow-y: auto;
     padding: 6px 4px;
-    background-color: var(--b3-theme-surface-light);
+    background-color: var(--b3-theme-surface);
 
     &__section {
-        margin-bottom: 8px;
+        margin-bottom: 6px;
     }
 
     &__heading {
@@ -554,31 +599,23 @@
         position: relative;
         display: flex;
         align-items: center;
-        gap: 5px;
-        height: 28px;
+        gap: 4px;
+        min-height: var(--b3-ui-list-height, 28px);
+        line-height: var(--b3-ui-list-height, 28px);
         padding-right: 8px;
+        margin: 1px 4px;
         border-radius: var(--b3-border-radius);
         cursor: pointer;
         color: var(--b3-theme-on-background);
+        transition: var(--b3-transition);
 
         &:hover {
             background-color: var(--b3-list-hover);
         }
 
         &--active {
-            background-color: var(--b3-theme-primary-lightest);
+            background-color: var(--b3-list-hover);
             font-weight: 500;
-
-            &::before {
-                content: "";
-                position: absolute;
-                left: 2px;
-                top: 6px;
-                bottom: 6px;
-                width: 3px;
-                border-radius: 2px;
-                background-color: var(--b3-theme-primary);
-            }
         }
 
         &.is-muted {
@@ -586,8 +623,8 @@
         }
 
         &.is-drop-target {
-            outline: 1.5px dashed var(--b3-theme-primary);
             background-color: var(--b3-theme-primary-lightest);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-primary-lighter);
         }
     }
 
@@ -595,30 +632,47 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 14px;
-        height: 14px;
+        width: 18px;
+        height: 22px;
         flex-shrink: 0;
+        border-radius: var(--b3-border-radius);
         color: var(--b3-theme-on-surface-light);
-        transition: transform 0.12s ease;
+        transition: transform 0.15s cubic-bezier(0, 0, 0.2, 1), background-color 0.15s ease;
 
-        &.is-expanded {
+        &:hover:not(:empty) {
+            color: var(--b3-theme-on-background);
+            background-color: var(--b3-list-icon-hover);
+        }
+
+        &.is-expanded .de-nav__expander-icon {
             transform: rotate(90deg);
         }
     }
 
     &__expander-icon {
-        width: 10px;
-        height: 10px;
+        width: 11px;
+        height: 11px;
         fill: currentColor;
+        transition: transform 0.15s cubic-bezier(0, 0, 0.2, 1);
     }
 
     &__icon {
-        width: 16px;
-        height: 16px;
+        width: 18px;
+        height: 22px;
+        font-size: 14px;
+        font-family: "Emojis File Tree", var(--b3-font-family-emoji);
+        font-variant-emoji: emoji;
         display: inline-flex;
         align-items: center;
         justify-content: center;
         flex-shrink: 0;
+
+        svg,
+        img {
+            width: 16px;
+            height: 16px;
+            color: var(--b3-theme-on-surface);
+        }
     }
 
     &__label {
@@ -627,7 +681,7 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12.5px;
+        font-size: 13.5px;
     }
 }
 
@@ -645,8 +699,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 14px;
-    background-color: var(--b3-theme-surface-light);
+    padding: 5px 14px;
+    background-color: var(--b3-theme-surface);
     border-bottom: 1px solid var(--b3-border-color);
     flex-shrink: 0;
     gap: 8px;
@@ -657,6 +711,7 @@
         gap: 6px;
         min-width: 0;
         font-weight: 500;
+        font-size: 13.5px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -666,7 +721,7 @@
         width: 14px;
         height: 14px;
         fill: currentColor;
-        color: var(--b3-theme-primary);
+        color: var(--b3-theme-on-surface);
         flex-shrink: 0;
     }
 
@@ -692,7 +747,8 @@
 
     &.is-compact {
         .de-details-table__row {
-            height: 26px;
+            min-height: 25px;
+            height: 25px;
         }
         .de-card--list,
         .de-card--small-icons {
@@ -719,11 +775,14 @@
 
     &:hover {
         background-color: var(--b3-list-hover);
+
+        .de-row-actions {
+            opacity: 1;
+        }
     }
 
     &.is-selected {
         background-color: var(--b3-theme-primary-lightest);
-        box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light);
     }
 
     &.is-cut {
@@ -731,12 +790,47 @@
     }
 
     &.is-drop-target {
-        box-shadow: inset 0 0 0 1.5px var(--b3-theme-primary);
+        box-shadow: inset 0 0 0 1.5px var(--b3-theme-primary-light);
         background-color: var(--b3-theme-primary-lightest);
     }
 }
 
-/* 通用图标容器 */
+/* 行内悬停快捷操作图标 */
+.de-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    margin-left: auto;
+    flex-shrink: 0;
+    transition: opacity 0.1s ease;
+
+    &__btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        border: none;
+        border-radius: var(--b3-border-radius);
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+
+        &:hover {
+            background-color: var(--b3-list-icon-hover);
+            color: var(--b3-theme-on-background);
+        }
+    }
+
+    &__icon {
+        width: 13px;
+        height: 13px;
+        fill: currentColor;
+    }
+}
+
+/* 通用图标容器（严格保持与思源文档树一致的中性 SVG 样式） */
 .de-item-icon {
     display: inline-flex;
     align-items: center;
@@ -748,7 +842,7 @@
         width: 100%;
         height: 100%;
         fill: currentColor;
-        color: var(--b3-theme-primary);
+        color: var(--b3-theme-on-surface);
     }
 
     &__img {
@@ -759,7 +853,8 @@
     }
 
     &__emoji {
-        font-family: var(--b3-font-family-emoji);
+        font-family: "Emojis File Tree", var(--b3-font-family-emoji);
+        font-variant-emoji: emoji;
         line-height: 1;
     }
 }
@@ -771,7 +866,7 @@
     gap: 8px;
     margin: 10px 0 6px;
     padding: 2px 4px;
-    color: var(--b3-theme-primary);
+    color: var(--b3-theme-on-surface);
     font-size: 12px;
     font-weight: 600;
 
@@ -791,13 +886,13 @@
     &__head,
     &__row {
         display: grid;
-        grid-template-columns: minmax(130px, 1.8fr) 118px 74px 50px 60px;
+        grid-template-columns: minmax(150px, 1.8fr) 124px 78px 50px 62px;
         align-items: center;
         gap: 6px;
         padding: 0 8px;
 
         &.has-path-col {
-            grid-template-columns: minmax(120px, 1.5fr) 114px 68px 46px 56px minmax(110px, 1.2fr);
+            grid-template-columns: minmax(130px, 1.5fr) 120px 72px 46px 56px minmax(110px, 1.2fr);
         }
     }
 
@@ -805,7 +900,7 @@
         position: sticky;
         top: 0;
         z-index: 2;
-        height: 30px;
+        height: 28px;
         background-color: var(--b3-theme-background);
         border-bottom: 1px solid var(--b3-border-color);
         margin-bottom: 2px;
@@ -815,7 +910,7 @@
         display: flex;
         align-items: center;
         gap: 4px;
-        height: 26px;
+        height: 24px;
         padding: 0 4px;
         border: none;
         background: transparent;
@@ -832,7 +927,8 @@
         }
 
         &.is-sorted {
-            color: var(--b3-theme-primary);
+            color: var(--b3-theme-on-background);
+            font-weight: 600;
         }
     }
 
@@ -844,29 +940,33 @@
     }
 
     &__row {
-        height: 32px;
+        min-height: var(--b3-ui-list-height, 28px);
+        padding-top: 2px;
+        padding-bottom: 2px;
         cursor: pointer;
     }
 
     &__td {
         display: flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12.5px;
+        font-size: 13px;
         color: var(--b3-theme-on-surface);
 
         &.de-col--name {
             color: var(--b3-theme-on-background);
+            font-size: 13.5px;
         }
     }
 
     &__icon {
         width: 16px;
         height: 16px;
+        font-size: 14px;
     }
 }
 
@@ -874,18 +974,20 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 .de-rename-input {
     width: 100%;
     min-width: 80px;
-    height: 22px;
+    height: 24px;
     padding: 0 6px;
     border: 1px solid var(--b3-theme-primary);
     border-radius: var(--b3-border-radius-s);
     background-color: var(--b3-theme-background);
     color: var(--b3-theme-on-background);
-    font-size: 12.5px;
+    font-size: 13.5px;
     outline: none;
 }
 
@@ -912,7 +1014,7 @@
 
     &--list {
         grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
-        grid-auto-rows: 28px;
+        grid-auto-rows: var(--b3-ui-list-height, 28px);
     }
 
     &--tiles {
@@ -942,8 +1044,8 @@
         height: 15px;
         padding: 0 3px;
         border-radius: 8px;
-        background-color: var(--b3-theme-primary);
-        color: var(--b3-theme-on-primary);
+        background-color: var(--b3-theme-surface-lighter);
+        color: var(--b3-theme-on-background);
         font-size: 10px;
         line-height: 15px;
         text-align: center;
@@ -960,13 +1062,13 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        font-size: 12.5px;
+        font-size: 13.5px;
         color: var(--b3-theme-on-background);
     }
 
     &__meta,
     &__extra {
-        font-size: 11.5px;
+        font-size: 12px;
         color: var(--b3-theme-on-surface);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -1033,7 +1135,6 @@
         align-items: center;
         gap: 10px;
         padding: 8px 10px;
-        border: 1px solid transparent;
 
         .de-card__icon {
             width: 34px;
@@ -1084,10 +1185,10 @@
         border: none;
         background: transparent;
         color: var(--b3-theme-on-background);
-        font-size: 13px;
+        font-size: 13.5px;
         font-weight: 600;
         padding: 4px 6px;
-        border-radius: var(--b3-border-radius-s);
+        border-radius: var(--b3-border-radius);
         cursor: pointer;
         align-self: flex-start;
 
@@ -1104,9 +1205,9 @@
     }
 
     &__empty {
-        padding: 8px 12px;
+        padding: 6px 10px;
         color: var(--b3-empty-color);
-        font-size: 12px;
+        font-size: 12.5px;
     }
 
     &__rows {
@@ -1117,16 +1218,17 @@
 
 .de-home-row {
     display: grid;
-    grid-template-columns: 20px minmax(160px, 1.3fr) minmax(160px, 2fr) 136px;
+    grid-template-columns: 20px minmax(150px, 1.3fr) minmax(150px, 2fr) 132px auto;
     align-items: center;
     gap: 10px;
-    height: 32px;
-    padding: 0 10px;
+    min-height: var(--b3-ui-list-height, 28px);
+    padding: 2px 10px;
     cursor: pointer;
 
     &__icon {
         width: 16px;
         height: 16px;
+        font-size: 14px;
     }
 
     &__name {
@@ -1134,6 +1236,7 @@
         text-overflow: ellipsis;
         white-space: nowrap;
         font-weight: 500;
+        font-size: 13.5px;
         color: var(--b3-theme-on-background);
     }
 
@@ -1162,7 +1265,7 @@
     flex-shrink: 0;
     overflow-y: auto;
     padding: 14px;
-    background-color: var(--b3-theme-surface-light);
+    background-color: var(--b3-theme-surface);
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -1178,15 +1281,15 @@
         gap: 10px;
         color: var(--b3-theme-on-surface);
         padding: 12px;
+        font-size: 13px;
     }
 
     &__empty-icon,
     &__hero-icon {
-        width: 44px;
-        height: 44px;
+        width: 40px;
+        height: 40px;
         fill: currentColor;
-        color: var(--b3-theme-primary);
-        opacity: 0.85;
+        color: var(--b3-theme-on-surface-light);
     }
 
     &__muted {
@@ -1206,9 +1309,9 @@
     }
 
     &__hero {
-        width: 56px;
-        height: 56px;
-        font-size: 44px;
+        width: 52px;
+        height: 52px;
+        font-size: 40px;
     }
 
     &__title {
@@ -1254,7 +1357,7 @@
         display: grid;
         grid-template-columns: 78px minmax(0, 1fr);
         gap: 6px 8px;
-        font-size: 12px;
+        font-size: 12.5px;
 
         dt {
             color: var(--b3-theme-on-surface-light);
@@ -1279,8 +1382,8 @@
         border-radius: var(--b3-border-radius);
         background-color: var(--b3-theme-background);
         border: 1px solid var(--b3-border-color);
-        font-size: 12px;
-        line-height: 1.55;
+        font-size: 12.5px;
+        line-height: 1.6;
         color: var(--b3-theme-on-background);
         white-space: pre-wrap;
         word-break: break-word;
@@ -1293,9 +1396,10 @@
 .de-tag-chip {
     display: inline-block;
     padding: 1px 6px;
-    border-radius: 10px;
-    background-color: var(--b3-theme-primary-lightest);
-    color: var(--b3-theme-primary);
+    border-radius: var(--b3-border-radius-s);
+    background-color: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface);
     font-size: 11px;
 }
 
@@ -1308,7 +1412,7 @@
     padding: 0 12px;
     background-color: var(--b3-theme-surface);
     border-top: 1px solid var(--b3-border-color);
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--b3-theme-on-surface);
     flex-shrink: 0;
 
@@ -1335,8 +1439,8 @@
         }
 
         &.is-active {
-            background-color: var(--b3-theme-primary-lightest);
-            color: var(--b3-theme-primary);
+            background-color: var(--b3-list-icon-hover);
+            color: var(--b3-theme-on-background);
         }
     }
 
@@ -1347,25 +1451,39 @@
     }
 }
 
-/* 右键菜单顶部 Win11 快捷图标操作栏 */
+/* ==================== 右键菜单顶部快捷操作栏（透明背景无整条高亮） ==================== */
+.b3-menu__item.de-menu-quickbar-item {
+    background-color: transparent !important;
+    padding: 2px 4px;
+    cursor: default;
+
+    &:hover,
+    &.b3-menu__item--current {
+        background-color: transparent !important;
+    }
+}
+
 .de-menu-quickbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    width: 100%;
     gap: 4px;
-    padding: 2px 4px;
+    padding: 0;
+    background: transparent;
 
     &__btn {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 30px;
+        width: 32px;
         height: 28px;
         border: none;
-        border-radius: var(--b3-border-radius-s);
+        border-radius: var(--b3-border-radius);
         background: transparent;
         color: var(--b3-theme-on-background);
         cursor: pointer;
+        transition: var(--b3-transition);
 
         &:hover:not(:disabled) {
             background-color: var(--b3-list-hover);
@@ -1376,7 +1494,7 @@
         }
 
         &:disabled {
-            opacity: 0.35;
+            opacity: 0.38;
             cursor: default;
         }
     }
@@ -1386,4 +1504,16 @@
         height: 14px;
         fill: currentColor;
     }
+}
+
+/* ==================== 设置面板控件宽度自适应 ==================== */
+.b3-select.de-setting-select {
+    width: auto;
+    min-width: 210px;
+    max-width: 280px;
+    padding-right: 28px;
+}
+
+.b3-text-field.de-setting-number {
+    width: 120px;
 }

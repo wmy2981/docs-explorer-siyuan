@@ -49,7 +49,7 @@ export function openExplorerSettingsDialog(options: {
         onChange: (value: T) => void,
     ): HTMLSelectElement => {
         const select = doc.createElement("select");
-        select.className = "b3-select fn__size200";
+        select.className = "b3-select de-setting-select";
         for (const choice of choices) {
             const opt = doc.createElement("option");
             opt.value = choice.value;
@@ -177,7 +177,7 @@ export function openExplorerSettingsDialog(options: {
             input.min = "8";
             input.max = "100";
             input.step = "4";
-            input.className = "b3-text-field fn__size200";
+            input.className = "b3-text-field de-setting-number";
             input.value = String(current.recentLimit);
             input.addEventListener("change", () => {
                 const parsed = Number(input.value);

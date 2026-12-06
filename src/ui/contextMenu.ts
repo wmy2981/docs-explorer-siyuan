@@ -164,7 +164,12 @@ export function showEntryContextMenu(
         ];
 
         menu.addItem({
+            type: "readonly",
             element: buildQuickActionBar(doc, menu, quickActions),
+            bind: (itemEl) => {
+                itemEl.setAttribute("data-type", "nobg");
+                itemEl.classList.add("de-menu-quickbar-item");
+            },
         });
         menu.addSeparator();
     }

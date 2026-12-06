@@ -3,6 +3,7 @@ import {
     classifyIconValue,
     extractMarkdownSummary,
     formatBytes,
+    formatFullHPath,
     formatTimestamp,
     normalizeDocPath,
     parseIalAttributes,
@@ -17,6 +18,9 @@ describe("format utilities", () => {
         expect(stripSyExt("NoSuffix")).toBe("NoSuffix");
         expect(normalizeDocPath("")).toBe("/");
         expect(normalizeDocPath("a/b/c/")).toBe("/a/b/c");
+        expect(formatFullHPath("To Do", "/进行中")).toBe("To Do/进行中");
+        expect(formatFullHPath("To Do/", "进行中")).toBe("To Do/进行中");
+        expect(formatFullHPath("To Do", "")).toBe("/To Do");
     });
 
     it("formats bytes and timestamps cleanly", () => {
