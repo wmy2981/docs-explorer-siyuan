@@ -32,6 +32,8 @@ const BREAKING_BODY = /^BREAKING[ -]CHANGE:/m;
 // 版本号提交等无信息量的记录
 const IGNORED_SUBJECTS = [
     /^chore(\([^)]*\))?!?:\s*bump\b/i,
+    // chore: release v1.2.3 / chore(release): 1.2.3
+    /^chore(\([^)]*\))?!?:\s*release\b/i,
     /^chore(\([^)]*\))?!?:\s*v?\d+\.\d+\.\d+/i,
     /^v?\d+\.\d+\.\d+$/,
 ];
