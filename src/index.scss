@@ -1303,6 +1303,10 @@
     padding: 8px 12px 18px;
     position: relative;
 
+    &--details {
+        padding-top: 0;
+    }
+
     &.de-anim-forward {
         animation: deViewSlideForward var(--de-dur-view) var(--de-ease-out);
     }
@@ -1537,10 +1541,12 @@
     &__head {
         position: sticky;
         top: 0;
-        z-index: 2;
-        height: 28px;
+        z-index: 3;
+        height: 30px;
+        padding-top: 2px;
         background-color: var(--b3-theme-background);
         border-bottom: 1px solid var(--b3-border-color);
+        box-shadow: 0 -2px 0 var(--b3-theme-background);
         margin-bottom: 2px;
     }
 

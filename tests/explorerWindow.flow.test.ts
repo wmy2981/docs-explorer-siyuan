@@ -829,6 +829,7 @@ describe("ExplorerWindow user interaction flows", () => {
         activeExplorers.push(explorer);
 
         // 1) Details view column width drag + persistence + dblclick reset
+        expect(container.querySelector(".de-content")?.classList.contains("de-content--details")).toBe(true);
         const table = container.querySelector<HTMLElement>(".de-details-table")!;
         const mtimeResizer = container.querySelector<HTMLElement>('.de-details-table__resizer[data-col-key="mtime"]')!;
         expect(mtimeResizer).not.toBeNull();

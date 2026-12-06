@@ -3087,6 +3087,7 @@ export class ExplorerWindow {
         tab: ExplorerTabState,
         groups: Array<{key: string; label: string; entries: ExplorerEntry[]}>,
     ): void {
+        container.classList.add("de-content--details");
         const isSearch = tab.location.kind === "search";
         const cols = isSearch
             ? [
