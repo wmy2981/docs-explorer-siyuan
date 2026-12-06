@@ -145,7 +145,7 @@ export function classifyIconValue(rawIcon: string): "empty" | "dynamic" | "netwo
     if (!value) {
         return "empty";
     }
-    if (value.startsWith("/api/icon/getDynamicIcon")) {
+    if (value.startsWith("api/icon/getDynamicIcon") || value.startsWith("/api/icon/getDynamicIcon")) {
         return "dynamic";
     }
     if (/^https?:\/\//i.test(value)) {
@@ -230,6 +230,24 @@ function resolveSiYuanDefaultFileTreeIcon(
     return {svgId};
 }
 
+/** 规范化思源动态图标 URL（兼容无前导斜杠、HTML 转义 `&amp;`，并按需绑定目标块 ID）。 */
+export function normalizeDynamicIconSrc(rawIcon: string, targetId?: string): string {
+    const clean = rawIcon.trim().replaceAll("&amp;", "&");
+    const withLeadingSlash = clean.startsWith("/") ? clean : `/${clean}`;
+    const qIndex = withLeadingSlash.indexOf("?");
+    if (qIndex < 0) {
+        return withLeadingSlash;
+    }
+    const base = withLeadingSlash.slice(0, qIndex);
+    const params = new URLSearchParams(withLeadingSlash.slice(qIndex + 1));
+    if (params.get("type") === "8" && targetId && !params.get("id")) {
+        params.set("id", targetId);
+    }
+    params.sort();
+    const query = params.toString();
+    return query ? `${base}?${query}` : base;
+}
+
 /**
  * 与思源原生文档树完全一致的图标渲染：
  * - 自定义图标直接按动态图标 / 网络图 / 本地自定义图 / Emoji 渲染；
@@ -241,13 +259,14 @@ export function renderFileTreeIconElement(
     iconValue: string | undefined,
     defaultKind: FileTreeDefaultIconKind,
     className = "de-item-icon",
+    targetId?: string,
 ): HTMLElement {
     const raw = (iconValue ?? "").trim();
     if (raw) {
-        return renderItemIconElement(doc, raw, FILE_TREE_SVG_ICONS[defaultKind], className);
+        return renderItemIconElement(doc, raw, FILE_TREE_SVG_ICONS[defaultKind], className, targetId);
     }
     const resolved = resolveSiYuanDefaultFileTreeIcon(doc, defaultKind);
-    return renderItemIconElement(doc, resolved.emojiValue, resolved.svgId, className);
+    return renderItemIconElement(doc, resolved.emojiValue, resolved.svgId, className, targetId);
 }
 
 /** 安全渲染笔记本或文档图标为 DOM 节点（支持动态图标、自定义图片、Emoji 与思源 SVG 回退）。 */
@@ -256,6 +275,7 @@ export function renderItemIconElement(
     iconValue: string | undefined,
     fallbackSvgId: string,
     className = "de-item-icon",
+    targetId?: string,
 ): HTMLElement {
     const wrapper = doc.createElement("span");
     wrapper.className = className;
@@ -269,12 +289,12 @@ export function renderItemIconElement(
         img.alt = "";
         img.loading = "lazy";
         if (kind === "dynamic") {
-            img.src = raw.replaceAll("&amp;", "&");
+            img.src = normalizeDynamicIconSrc(raw, targetId);
         } else if (kind === "network") {
             img.src = raw.replaceAll("&amp;", "&");
             img.referrerPolicy = "no-referrer";
         } else {
-            img.src = `/emojis/${raw.replace(/^\/+/, "")}`;
+            img.src = `/emojis/${raw.replaceAll("&amp;", "&").replace(/^\/+/, "")}`;
         }
         img.addEventListener("error", () => {
             img.replaceWith(createSvgIcon(doc, fallbackSvgId, "de-item-icon__svg"));

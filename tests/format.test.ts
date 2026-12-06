@@ -6,6 +6,7 @@ import {
     formatFullHPath,
     formatTimestamp,
     normalizeDocPath,
+    normalizeDynamicIconSrc,
     parseIalAttributes,
     parseSiyuanTime,
     stripSyExt,
@@ -38,7 +39,11 @@ describe("format utilities", () => {
         expect(ial.alias).toBe("x");
 
         expect(classifyIconValue("")).toBe("empty");
-        expect(classifyIconValue("/api/icon/getDynamicIcon?type=1")).toBe("dynamic");
+        expect(classifyIconValue("api/icon/getDynamicIcon?type=8&content=A")).toBe("dynamic");
+        expect(classifyIconValue("/api/icon/getDynamicIcon?type=1&content=B")).toBe("dynamic");
+        expect(normalizeDynamicIconSrc("api/icon/getDynamicIcon?type=8&amp;content=A", "20260101")).toBe(
+            "/api/icon/getDynamicIcon?content=A&id=20260101&type=8",
+        );
         expect(classifyIconValue("https://example.com/a.png")).toBe("network");
         expect(classifyIconValue("custom/icon.svg")).toBe("custom");
         expect(classifyIconValue("1f4d6")).toBe("unicode");

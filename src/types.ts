@@ -173,3 +173,37 @@ export interface NotebookSummary {
     sort: number;
     sortMode: number;
 }
+
+/** 可持久化的单个资源管理器标签页快照。 */
+export interface SavedExplorerTabState {
+    location: ExplorerLocation;
+    history: ExplorerLocation[];
+    historyIndex: number;
+    viewMode: ViewMode;
+    compactMode: boolean;
+    sortField: SortField;
+    sortOrder: SortOrder;
+    groupBy: GroupBy;
+    searchQuery: string;
+    searchRecursive: boolean;
+}
+
+/** 左侧导航树中已展开文档节点的引用信息。 */
+export interface ExpandedDocNodeRef {
+    id: string;
+    notebookId: string;
+    notebookName: string;
+    path: string;
+}
+
+/** 资源管理器完整会话状态（跨关闭与重启恢复）。 */
+export interface ExplorerSessionState {
+    tabs: SavedExplorerTabState[];
+    activeTabIndex: number;
+    showDetailsPane: boolean;
+    workspaceExpanded: boolean;
+    expandedNotebookIds: string[];
+    expandedDocNodes: ExpandedDocNodeRef[];
+    homeCollapsedSections: string[];
+    dialogMaximized: boolean;
+}

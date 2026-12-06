@@ -7,8 +7,14 @@ import {
     type Custom,
     type IWebSocketData,
 } from "siyuan";
+import {SessionStore} from "./state/sessionState";
 import {SettingsStore} from "./state/settings";
-import type {ExplorerLocation, OpenContainerMode, PluginSettings} from "./types";
+import type {
+    ExplorerLocation,
+    ExplorerSessionState,
+    OpenContainerMode,
+    PluginSettings,
+} from "./types";
 import {ExplorerWindow} from "./ui/explorerWindow";
 import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
 import {logger} from "./utils/logger";
@@ -33,9 +39,26 @@ const FILETREE_WS_CMDS = new Set([
     "li2doc",
 ]);
 
+function computeMaximizedTopOffset(doc: Document): number {
+    let maxBottom = 0;
+    for (const selector of ["#toolbar", "#windowControls"]) {
+        const el = doc.querySelector<HTMLElement>(selector);
+        if (!el) {
+            continue;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > maxBottom) {
+            maxBottom = rect.bottom;
+        }
+    }
+    return Math.min(64, Math.max(0, Math.round(maxBottom)));
+}
+
 export default class DocsExplorerPlugin extends Plugin {
     private store!: SettingsStore;
+    private sessionStore!: SessionStore;
     private activeWindows = new Set<ExplorerWindow>();
+    private tabWindows = new WeakMap<Custom, ExplorerWindow>();
     private activeDialog: Dialog | null = null;
     private refreshTimer: number | null = null;
     private wsHandler: ((event: CustomEvent<IWebSocketData>) => void) | null = null;
@@ -50,6 +73,11 @@ export default class DocsExplorerPlugin extends Plugin {
                 showMessage(i18n.msgSaveSettingsFailed || "Failed to save settings", 4000, "error");
             },
         });
+        this.sessionStore = new SessionStore({
+            data: this.data as Record<string, unknown>,
+            loadData: (storageName) => this.loadData(storageName),
+            saveData: (storageName, content) => this.saveData(storageName, content),
+        });
 
         const plugin = this;
 
@@ -61,28 +89,43 @@ export default class DocsExplorerPlugin extends Plugin {
                 root.className = "de-tab-root";
                 custom.element.replaceChildren(root);
 
-                const initialLocation = custom.data?.location as ExplorerLocation | undefined;
+                const dataObj = (custom.data && typeof custom.data === "object" ? custom.data : {}) as {
+                    location?: ExplorerLocation;
+                    savedState?: ExplorerSessionState;
+                };
+                const initialSession =
+                    dataObj.savedState ?? (dataObj.location ? null : plugin.sessionStore.get());
                 const explorer = new ExplorerWindow({
                     container: root,
                     plugin,
                     store: plugin.store,
                     i18n,
                     mode: "tab",
-                    initialLocation,
+                    initialLocation: dataObj.location,
+                    initialSession,
                     onTitleChange: (title) => {
                         custom.tab.updateTitle(title || i18n.pluginTitle || "Docs Explorer");
                     },
+                    onStateChange: (snapshot) => {
+                        custom.data = {savedState: snapshot};
+                        plugin.sessionStore.scheduleSave(snapshot);
+                    },
+                    onOpenInNewWorkspaceTab: (loc) => {
+                        plugin.openInTab(loc);
+                    },
                     onOpenSettings: () => plugin.openSetting(),
                 });
-                custom.data = {...custom.data, explorer};
+                plugin.tabWindows.set(custom, explorer);
                 plugin.activeWindows.add(explorer);
             },
             destroy() {
-                const explorer = this.data?.explorer as ExplorerWindow | undefined;
+                const explorer = plugin.tabWindows.get(this);
                 if (explorer) {
+                    plugin.tabWindows.delete(this);
                     plugin.activeWindows.delete(explorer);
                     explorer.destroy();
                 }
+                void plugin.sessionStore.flush();
             },
         });
 
@@ -90,7 +133,7 @@ export default class DocsExplorerPlugin extends Plugin {
             id: "docs-explorer-topbar",
             icon: "iconFolder",
             title: i18n.openExplorer || "Docs Explorer",
-            position: "left",
+            position: "right",
             callback: () => {
                 this.openByMode(this.store.get().defaultContainer);
             },
@@ -116,6 +159,7 @@ export default class DocsExplorerPlugin extends Plugin {
 
         this.addCommand({
             langKey: "openExplorer",
+            langText: i18n.openExplorer || "Open Docs Explorer",
             hotkey: "⌥⌘E",
             callback: () => {
                 this.openByMode(this.store.get().defaultContainer);
@@ -123,10 +167,29 @@ export default class DocsExplorerPlugin extends Plugin {
         });
 
         this.addCommand({
+            langKey: "openExplorerTab",
+            langText: i18n.openExplorerTab || "Open in Workspace Tab",
+            hotkey: "",
+            callback: () => {
+                this.openInTab();
+            },
+        });
+
+        this.addCommand({
             langKey: "openExplorerDialog",
+            langText: i18n.openExplorerDialog || "Open in Floating Window",
             hotkey: "⇧⌥E",
             callback: () => {
                 this.openInDialog();
+            },
+        });
+
+        this.addCommand({
+            langKey: "openSettings",
+            langText: i18n.openSettings || "Explorer Settings",
+            hotkey: "",
+            callback: () => {
+                this.openSetting();
             },
         });
 
@@ -139,11 +202,17 @@ export default class DocsExplorerPlugin extends Plugin {
         };
         this.eventBus.on("ws-main", this.wsHandler);
 
-        try {
-            const loaded = await this.store.load();
-            this.broadcastSettings(loaded);
-        } catch (error) {
-            logger.warn("Failed to load initial settings, using defaults:", error);
+        const [settingsRes, sessionRes] = await Promise.allSettled([
+            this.store.load(),
+            this.sessionStore.load(),
+        ]);
+        if (settingsRes.status === "fulfilled") {
+            this.broadcastSettings(settingsRes.value);
+        } else {
+            logger.warn("Failed to load initial settings, using defaults:", settingsRes.reason);
+        }
+        if (sessionRes.status === "rejected") {
+            logger.warn("Failed to load initial session state:", sessionRes.reason);
         }
 
         logger.info("Docs Explorer loaded");
@@ -184,6 +253,7 @@ export default class DocsExplorerPlugin extends Plugin {
             win.destroy();
         }
         this.activeWindows.clear();
+        void this.sessionStore.flush();
         logger.info("Docs Explorer unloaded");
     }
 
@@ -220,36 +290,13 @@ export default class DocsExplorerPlugin extends Plugin {
         }
 
         const i18n = this.i18n as I18nMap;
+        const initialSession = initialLocation ? null : this.sessionStore.get();
         let explorer: ExplorerWindow | null = null;
-        let maximized = false;
+        let maximized = Boolean(initialSession?.dialogMaximized);
+        let resizeBound = false;
 
-        const dialog = new Dialog({
-            positionId: "docs-explorer-dialog",
-            width: "84vw",
-            height: "82vh",
-            hideCloseIcon: true,
-            containerClassName: "de-dialog-container",
-            content: '<div class="de-tab-root"></div>',
-            destroyCallback: () => {
-                if (explorer) {
-                    this.activeWindows.delete(explorer);
-                    explorer.destroy();
-                    explorer = null;
-                }
-                if (this.activeDialog === dialog) {
-                    this.activeDialog = null;
-                }
-            },
-        });
-
-        const dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
-        const containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
-        const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
-        if (!mountEl) {
-            dialog.destroy();
-            return;
-        }
-
+        let containerEl: HTMLElement | null = null;
+        let dialogWrapperEl: HTMLElement | null = null;
         let savedRect: {
             wrapperDisplay: string;
             left: string;
@@ -260,22 +307,28 @@ export default class DocsExplorerPlugin extends Plugin {
             maxHeight: string;
         } | null = null;
 
-        explorer = new ExplorerWindow({
-            container: mountEl,
-            plugin: this,
-            store: this.store,
-            i18n,
-            mode: "dialog",
-            initialLocation,
-            onRequestClose: () => {
-                dialog.destroy();
-            },
-            onToggleMaximize: () => {
-                if (!containerEl) {
-                    return;
-                }
-                maximized = !maximized;
-                if (maximized) {
+        const syncMaximizedOffset = (): void => {
+            if (!containerEl || !maximized) {
+                return;
+            }
+            const topOffset = computeMaximizedTopOffset(containerEl.ownerDocument);
+            containerEl.style.setProperty("--de-maximized-top", `${topOffset}px`);
+        };
+
+        const unbindResize = (): void => {
+            if (resizeBound) {
+                window.removeEventListener("resize", syncMaximizedOffset);
+                resizeBound = false;
+            }
+        };
+
+        const applyMaximized = (nextMaximized: boolean): void => {
+            if (!containerEl) {
+                return;
+            }
+            maximized = nextMaximized;
+            if (nextMaximized) {
+                if (!savedRect) {
                     savedRect = {
                         wrapperDisplay: dialogWrapperEl?.style.display || "",
                         left: containerEl.style.left,
@@ -285,23 +338,88 @@ export default class DocsExplorerPlugin extends Plugin {
                         maxWidth: containerEl.style.maxWidth,
                         maxHeight: containerEl.style.maxHeight,
                     };
-                    containerEl.classList.add("de-dialog--maximized");
-                } else {
-                    containerEl.classList.remove("de-dialog--maximized");
-                    if (savedRect) {
-                        if (dialogWrapperEl) {
-                            dialogWrapperEl.style.display = savedRect.wrapperDisplay;
-                        }
-                        containerEl.style.left = savedRect.left;
-                        containerEl.style.top = savedRect.top;
-                        containerEl.style.width = savedRect.width;
-                        containerEl.style.height = savedRect.height;
-                        containerEl.style.maxWidth = savedRect.maxWidth;
-                        containerEl.style.maxHeight = savedRect.maxHeight;
+                }
+                syncMaximizedOffset();
+                containerEl.classList.add("de-dialog--maximized");
+                if (!resizeBound) {
+                    window.addEventListener("resize", syncMaximizedOffset);
+                    resizeBound = true;
+                }
+            } else {
+                unbindResize();
+                containerEl.classList.remove("de-dialog--maximized");
+                containerEl.style.removeProperty("--de-maximized-top");
+                if (savedRect) {
+                    if (dialogWrapperEl) {
+                        dialogWrapperEl.style.display = savedRect.wrapperDisplay;
                     }
+                    containerEl.style.left = savedRect.left;
+                    containerEl.style.top = savedRect.top;
+                    containerEl.style.width = savedRect.width;
+                    containerEl.style.height = savedRect.height;
+                    containerEl.style.maxWidth = savedRect.maxWidth;
+                    containerEl.style.maxHeight = savedRect.maxHeight;
+                }
+            }
+        };
+
+        const dialog = new Dialog({
+            positionId: "docs-explorer-dialog",
+            width: "84vw",
+            height: "82vh",
+            hideCloseIcon: true,
+            containerClassName: "de-dialog-container",
+            content: '<div class="de-tab-root"></div>',
+            destroyCallback: () => {
+                unbindResize();
+                if (explorer) {
+                    this.activeWindows.delete(explorer);
+                    explorer.destroy();
+                    explorer = null;
+                }
+                void this.sessionStore.flush();
+                if (this.activeDialog === dialog) {
+                    this.activeDialog = null;
+                }
+            },
+        });
+
+        dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
+        containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
+        const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
+        if (!mountEl) {
+            dialog.destroy();
+            return;
+        }
+
+        if (maximized) {
+            applyMaximized(true);
+        }
+
+        explorer = new ExplorerWindow({
+            container: mountEl,
+            plugin: this,
+            store: this.store,
+            i18n,
+            mode: "dialog",
+            initialLocation,
+            initialSession,
+            onRequestClose: () => {
+                dialog.destroy();
+            },
+            onToggleMaximize: () => {
+                applyMaximized(!maximized);
+                if (explorer) {
+                    const snapshot = explorer.exportSessionState();
+                    snapshot.dialogMaximized = maximized;
+                    this.sessionStore.scheduleSave(snapshot);
                 }
             },
             isMaximized: () => maximized,
+            onStateChange: (snapshot) => {
+                snapshot.dialogMaximized = maximized;
+                this.sessionStore.scheduleSave(snapshot);
+            },
             onOpenSettings: () => this.openSetting(),
         });
 

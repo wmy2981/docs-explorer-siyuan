@@ -1,65 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160">
   <defs>
-    <linearGradient id="bgBase" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#2F6DF6"/>
-      <stop offset="55%" stop-color="#2255CE"/>
-      <stop offset="100%" stop-color="#173EA1"/>
+    <linearGradient id="bgNeutral" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F6F7F9"/>
+      <stop offset="100%" stop-color="#ECEFF3"/>
     </linearGradient>
-    <radialGradient id="bgGlow" cx="0.22" cy="0.18" r="0.72">
-      <stop offset="0%" stop-color="#6FA4FF" stop-opacity="0.48"/>
-      <stop offset="100%" stop-color="#6FA4FF" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="tabBack" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#B8D4FF"/>
-      <stop offset="100%" stop-color="#87B2FF"/>
+    <linearGradient id="folderBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E5A62A"/>
+      <stop offset="100%" stop-color="#D49118"/>
     </linearGradient>
-    <linearGradient id="sheetGrad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E7F0FF"/>
+    <linearGradient id="folderFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FAD062"/>
+      <stop offset="100%" stop-color="#EBAE2B"/>
     </linearGradient>
-    <linearGradient id="folderBody" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#EEF4FF"/>
-    </linearGradient>
-    <linearGradient id="accentGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#3575F0"/>
-      <stop offset="100%" stop-color="#1D50BA"/>
-    </linearGradient>
-    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="140%">
-      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#0C2461" flood-opacity="0.30"/>
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4.5" flood-color="#1F2937" flood-opacity="0.12"/>
     </filter>
   </defs>
 
-  <!-- 满版直角背景 -->
-  <rect x="0" y="0" width="160" height="160" fill="url(#bgBase)"/>
-  <rect x="0" y="0" width="160" height="160" fill="url(#bgGlow)"/>
+  <!-- 满版直角浅灰白背景 -->
+  <rect x="0" y="0" width="160" height="160" fill="url(#bgNeutral)"/>
 
-  <!-- 文件夹背板与折耳 -->
-  <path d="M24 41 C24 34.925 28.925 30 35 30 H63.5 C66.8 30 69.9 31.4 72.1 33.9 L78.5 41 H125 C131.075 41 136 45.925 136 52 V76 H24 V41 Z" fill="url(#tabBack)"/>
-
-  <!-- 中层微露文档白纸页 -->
-  <rect x="31" y="45" width="98" height="24" rx="5" fill="url(#sheetGrad)"/>
-  <rect x="39" y="50" width="32" height="3.5" rx="1.75" fill="#9BBDFC" opacity="0.75"/>
-
-  <!-- 前层文件夹主体 -->
-  <g filter="url(#cardShadow)">
-    <rect x="24" y="54" width="112" height="76" rx="11" fill="url(#folderBody)"/>
-    <rect x="24.75" y="54.75" width="110.5" height="74.5" rx="10.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="1.5"/>
+  <!-- 极简三元素：文件夹背板 + 轻露白纸页 + 文件夹主体 -->
+  <g filter="url(#softShadow)">
+    <path d="M26 44 C26 37.925 30.925 33 37 33 H64.5 C68.2 33 71.7 34.6 74.1 37.4 L80 44 H123 C129.075 44 134 48.925 134 55 V84 H26 V44 Z" fill="url(#folderBack)"/>
+    <rect x="34" y="48" width="92" height="28" rx="5" fill="#FFFFFF"/>
+    <rect x="26" y="57" width="108" height="70" rx="11" fill="url(#folderFront)"/>
+    <rect x="26" y="57" width="108" height="2" rx="1" fill="#FDE49B" opacity="0.85"/>
   </g>
-
-  <!-- 中央文档树双栏结构符号 -->
-  <!-- 左侧导航栏指示条 -->
-  <rect x="37" y="68" width="22" height="48" rx="5" fill="#DFEAFF"/>
-  <rect x="42" y="74" width="12" height="4" rx="2" fill="#3575F0" opacity="0.85"/>
-  <rect x="42" y="83" width="10" height="3.5" rx="1.75" fill="#6F9DF8"/>
-  <rect x="42" y="91" width="12" height="3.5" rx="1.75" fill="#6F9DF8"/>
-  <rect x="42" y="99" width="9" height="3.5" rx="1.75" fill="#6F9DF8"/>
-
-  <!-- 右侧父子文档层级树 -->
-  <rect x="68" y="70" width="15" height="15" rx="4" fill="url(#accentGrad)"/>
-  <rect x="88" y="73.5" width="34" height="8" rx="4" fill="url(#accentGrad)"/>
-
-  <path d="M75.5 85 V105.5 C75.5 107.7 77.3 109.5 79.5 109.5 H87" fill="none" stroke="#3575F0" stroke-width="3.6" stroke-linecap="round"/>
-  <rect x="88" y="103" width="34" height="12" rx="4.5" fill="#6E9EF9"/>
-  <circle cx="95" cy="109" r="2.2" fill="#FFFFFF"/>
 </svg>

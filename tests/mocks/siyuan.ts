@@ -6,6 +6,7 @@ export const confirm = vi.fn();
 export const openTab = vi.fn(async () => undefined);
 export const expandDocTree = vi.fn(async () => undefined);
 export const openInputDialog = vi.fn();
+export const openAttributePanel = vi.fn();
 
 export class Dialog {
     public element: HTMLElement = {} as HTMLElement;

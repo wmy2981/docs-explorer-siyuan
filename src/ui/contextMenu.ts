@@ -37,6 +37,7 @@ export interface ContextMenuActions {
     onToggleCompact(): void;
     onSetSort(field: SortField, order: SortOrder): void;
     onSetGroupBy(groupBy: GroupBy): void;
+    onShowProperties(target: ExplorerEntry | ExplorerLocation): void;
     onOpenSettings(): void;
 }
 
@@ -90,6 +91,13 @@ export function showEntryContextMenu(
                 label: actions.t("openNotebook"),
                 click: () => actions.onOpenNotebook(single),
             });
+            menu.addSeparator();
+            menu.addItem({
+                icon: "iconAttr",
+                label: actions.t("properties"),
+                accelerator: "Alt+Enter",
+                click: () => actions.onShowProperties(single),
+            });
         } else {
             menu.addItem({
                 icon: "iconFolder",
@@ -118,6 +126,13 @@ export function showEntryContextMenu(
                 label: actions.t("closeNotebook"),
                 click: () => actions.onCloseNotebook(single),
             });
+            menu.addSeparator();
+            menu.addItem({
+                icon: "iconAttr",
+                label: actions.t("properties"),
+                accelerator: "Alt+Enter",
+                click: () => actions.onShowProperties(single),
+            });
         }
         menu.open(position);
         return;
@@ -127,17 +142,17 @@ export function showEntryContextMenu(
         const quickActions: QuickActionDef[] = [
             {
                 icon: "iconCut",
-                label: actions.t("cut"),
+                label: `${actions.t("cut")} (Ctrl+X)`,
                 run: () => actions.onCut(selectedEntries),
             },
             {
                 icon: "iconCopy",
-                label: actions.t("copy"),
+                label: `${actions.t("copy")} (Ctrl+C)`,
                 run: () => actions.onCopy(selectedEntries),
             },
             {
                 icon: "iconEdit",
-                label: actions.t("rename"),
+                label: `${actions.t("rename")} (F2)`,
                 disabled: !single,
                 run: () => {
                     if (single) {
@@ -157,7 +172,7 @@ export function showEntryContextMenu(
             },
             {
                 icon: "iconTrashcan",
-                label: actions.t("delete"),
+                label: `${actions.t("delete")} (Del)`,
                 danger: true,
                 run: () => actions.onDelete(selectedEntries),
             },
@@ -171,7 +186,9 @@ export function showEntryContextMenu(
                 itemEl.classList.add("de-menu-quickbar-item");
             },
         });
-        menu.addSeparator();
+        if (single) {
+            menu.addSeparator();
+        }
     }
 
     if (single && single.kind === "doc") {
@@ -208,6 +225,7 @@ export function showEntryContextMenu(
             menu.addItem({
                 icon: "iconPaste",
                 label: actions.t("paste"),
+                accelerator: "Ctrl+V",
                 click: () => actions.onPaste(single),
             });
         }
@@ -216,11 +234,6 @@ export function showEntryContextMenu(
             icon: "iconRef",
             label: actions.t("copyBlockRef"),
             click: () => actions.onCopyBlockRef(single),
-        });
-        menu.addItem({
-            icon: "iconLink",
-            label: actions.t("copyLink"),
-            click: () => actions.onCopyLink(single),
         });
         menu.addItem({
             icon: "iconFocus",
@@ -234,38 +247,10 @@ export function showEntryContextMenu(
         });
         menu.addSeparator();
         menu.addItem({
-            icon: "iconEdit",
-            label: actions.t("rename"),
-            accelerator: "F2",
-            click: () => actions.onRename(single),
-        });
-        menu.addItem({
-            icon: "iconTrashcan",
-            label: actions.t("delete"),
-            accelerator: "Del",
-            warning: true,
-            click: () => actions.onDelete(selectedEntries),
-        });
-    } else if (allDocs) {
-        menu.addItem({
-            icon: "iconCut",
-            label: actions.t("cut"),
-            accelerator: "Ctrl+X",
-            click: () => actions.onCut(selectedEntries),
-        });
-        menu.addItem({
-            icon: "iconCopy",
-            label: actions.t("copy"),
-            accelerator: "Ctrl+C",
-            click: () => actions.onCopy(selectedEntries),
-        });
-        menu.addSeparator();
-        menu.addItem({
-            icon: "iconTrashcan",
-            label: actions.t("delete"),
-            accelerator: "Del",
-            warning: true,
-            click: () => actions.onDelete(selectedEntries),
+            icon: "iconAttr",
+            label: actions.t("properties"),
+            accelerator: "Alt+Enter",
+            click: () => actions.onShowProperties(single),
         });
     }
 
@@ -328,6 +313,14 @@ export function showBlankContextMenu(
         accelerator: "F5",
         click: () => actions.onRefresh(),
     });
+    if (state.location.kind === "doc" || state.location.kind === "notebook") {
+        menu.addSeparator();
+        menu.addItem({
+            icon: "iconAttr",
+            label: actions.t("properties"),
+            click: () => actions.onShowProperties(state.location),
+        });
+    }
     menu.open(position);
 }
 

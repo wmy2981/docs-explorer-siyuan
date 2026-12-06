@@ -504,3 +504,53 @@ export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Pro
         previewText: extractMarkdownSummary(mdData?.content || ""),
     };
 }
+
+/** 获取块/文档完整属性字典（用于唤起思源原生属性面板）。 */
+export async function getBlockAttrs(id: string): Promise<Record<string, string>> {
+    const raw = await postApi<Record<string, string> | null>("/api/attr/getBlockAttrs", {id});
+    return {
+        ...(raw ?? {}),
+        id,
+    };
+}
+
+export interface NotebookConfInfo {
+    name: string;
+    closed: boolean;
+    refCreateSavePath?: string;
+    createDocNameTemplate?: string;
+    dailyNoteSavePath?: string;
+    dailyNoteTemplatePath?: string;
+}
+
+/** 读取笔记本配置信息；失败时返回 null 以便调用方降级展示基础信息。 */
+export async function getNotebookConf(notebookId: string): Promise<NotebookConfInfo | null> {
+    try {
+        const res = await postApi<{
+            name?: string;
+            conf?: {
+                name?: string;
+                closed?: boolean;
+                refCreateSavePath?: string;
+                createDocNameTemplate?: string;
+                dailyNoteSavePath?: string;
+                dailyNoteTemplatePath?: string;
+            };
+        } | null>("/api/notebook/getNotebookConf", {notebook: notebookId});
+        const conf = res?.conf;
+        if (!conf) {
+            return null;
+        }
+        return {
+            name: conf.name || res?.name || notebookId,
+            closed: Boolean(conf.closed),
+            refCreateSavePath: conf.refCreateSavePath || "",
+            createDocNameTemplate: conf.createDocNameTemplate || "",
+            dailyNoteSavePath: conf.dailyNoteSavePath || "",
+            dailyNoteTemplatePath: conf.dailyNoteTemplatePath || "",
+        };
+    } catch (error) {
+        logger.warn("Failed to load notebook conf:", error);
+        return null;
+    }
+}
