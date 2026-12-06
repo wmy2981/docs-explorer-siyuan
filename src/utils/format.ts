@@ -157,6 +157,7 @@ const ICON_FALLBACK_MAP: Record<string, readonly string[]> = {
     iconFiles: ["iconFilesRoot", "iconFolder", "iconFile"],
     iconCalendarPlus: ["iconCalendar", "iconAddDoc", "iconAdd"],
     iconLayoutBottom: ["iconLayout", "iconDown"],
+    iconWorkspace: ["iconFilesRoot", "iconFolder"],
     iconOpenWindow: ["iconDock", "iconRight"],
     iconPreview: ["iconEye", "iconInfo"],
     iconEmoji: ["iconSparkles", "iconStar"],
@@ -382,6 +383,20 @@ export function renderItemIconElement(
 
     wrapper.appendChild(createSvgIcon(doc, fallbackSvgId, "de-item-icon__svg"));
     return wrapper;
+}
+
+/** 生成思源菜单项图标 HTML：自定义图标优先，缺失时回退默认 SVG（供 `IMenu.iconHTML` 使用）。 */
+export function renderMenuIconHTML(
+    doc: Document,
+    iconValue: string | undefined,
+    defaultKind: FileTreeDefaultIconKind,
+    targetId?: string,
+): string {
+    const raw = (iconValue ?? "").trim();
+    if (!raw) {
+        return createSvgIcon(doc, FILE_TREE_SVG_ICONS[defaultKind], "b3-menu__icon").outerHTML;
+    }
+    return renderItemIconElement(doc, raw, FILE_TREE_SVG_ICONS[defaultKind], "b3-menu__icon", targetId).outerHTML;
 }
 
 /** 写入纯文本到剪贴板，优先 Clipboard API，不支持时回退到 execCommand。 */

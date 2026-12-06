@@ -524,6 +524,35 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(browserSecondaryBtn.title).toBe(en.openRightSplit);
     });
 
+    it("renders each history document's own icon and falls back to the default SVG", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({mode: "dialog"});
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        // 进入没有自定义图标的文档，再跳到带 Emoji 图标的子文档
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+
+        dispatchKey(shell, "l", {ctrlKey: true});
+        const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+        addrInput.value = "/Notes/Folder/ChildNote";
+        dispatchKey(addrInput, "Enter");
+        await flushAsync(40);
+
+        const historyBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.history}"]`)!;
+        expect(historyBtn.disabled).toBe(false);
+        historyBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        await flushAsync(40);
+
+        const menu = mockMenus[mockMenus.length - 1];
+        const iconHTMLList = menu.items.map((item) => item.iconHTML || "");
+        expect(iconHTMLList.some((html) => html.includes("📝"))).toBe(true);
+        expect(iconHTMLList.some((html) => html.includes("#iconFile"))).toBe(true);
+        expect(iconHTMLList.some((html) => html.includes("#iconNotebook"))).toBe(true);
+    });
+
     it("supports folder navigation, history shortcuts, Ctrl+L address bar jumping, and keyboard selection", async () => {
         createFakeBackend();
         const {container, explorer} = await mountExplorer({mode: "dialog"});

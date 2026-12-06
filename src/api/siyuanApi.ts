@@ -727,6 +727,27 @@ export async function getRecentDocs(
     return querySqlDocs(stmt, notebookNames);
 }
 
+/** 批量读取文档自定义图标（`ial.icon`），用于只有 docId 的界面（如历史记录菜单）。 */
+export async function getDocIcons(ids: string[]): Promise<Map<string, string>> {
+    const icons = new Map<string, string>();
+    const unique = [...new Set(ids.filter(Boolean))].slice(0, 200);
+    if (unique.length === 0) {
+        return icons;
+    }
+    const inList = unique.map((id) => `'${escapeSqlString(id)}'`).join(",");
+    const rows = await postApi<Array<Record<string, unknown> | null>>("/api/query/sql", {
+        stmt: `SELECT id, ial FROM blocks WHERE type = 'd' AND id IN (${inList}) LIMIT ${unique.length}`,
+    });
+    for (const row of rows ?? []) {
+        const id = String(row?.id ?? "");
+        const icon = parseIalAttributes(typeof row?.ial === "string" ? row.ial : "").icon ?? "";
+        if (id && icon) {
+            icons.set(id, icon);
+        }
+    }
+    return icons;
+}
+
 /** 在指定范围（当前文档/笔记本/全库）内递归搜索文档。 */
 export async function searchDocsRecursive(
     query: string,

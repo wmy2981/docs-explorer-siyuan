@@ -307,6 +307,28 @@ describe("siyuanApi wrappers", () => {
         });
     });
 
+    it("reads document icons for the given ids in one batched query", async () => {
+        mockFetchSyncPost.mockResolvedValueOnce({
+            code: 0,
+            msg: "",
+            data: [
+                {id: "d1", ial: 'icon="1f4d6"'},
+                {id: "d2", ial: ""},
+            ],
+        });
+
+        const icons = await api.getDocIcons(["d1", "d2", "d1"]);
+        expect(icons.get("d1")).toBe("1f4d6");
+        expect(icons.has("d2")).toBe(false);
+
+        const [endpoint, payload] = mockFetchSyncPost.mock.calls[0];
+        expect(endpoint).toBe("/api/query/sql");
+        expect(String((payload as {stmt: string}).stmt)).toContain("id IN ('d1','d2')");
+
+        expect(await api.getDocIcons([])).toEqual(new Map());
+        expect(mockFetchSyncPost).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps a single tag containing spaces intact in rows and details", async () => {
         mockFetchSyncPost
             .mockResolvedValueOnce({

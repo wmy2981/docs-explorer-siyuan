@@ -68,6 +68,7 @@ import {
     formatFullHPath,
     normalizeDocPath,
     renderFileTreeIconElement,
+    renderMenuIconHTML,
     stripSyExt,
     type FileTreeDefaultIconKind,
 } from "../utils/format";
@@ -1401,7 +1402,7 @@ export class ExplorerWindow {
             this.t("history"),
             tab.history.length <= 1,
             (btn) => {
-                this.openHistoryMenu(btn);
+                void this.openHistoryMenu(btn);
             },
             true,
         );
@@ -1950,18 +1951,19 @@ export class ExplorerWindow {
         return true;
     }
 
-    private openHistoryMenu(anchor: HTMLElement): void {
+    private async openHistoryMenu(anchor: HTMLElement): Promise<void> {
         const tab = this.getActiveTab();
         const labels = {
             home: this.t("home"),
             workspace: this.t("workspace"),
             searchPrefix: this.t("searchPrefix"),
         };
+        const docIcons = await this.loadHistoryDocIcons(tab.history);
         const items = tab.history
             .map((loc, idx) => ({loc, idx}))
             .reverse()
             .map(({loc, idx}) => ({
-                icon: getLocationIcon(loc),
+                iconHTML: this.buildLocationIconHTML(loc, docIcons),
                 label: getLocationLabel(loc, labels),
                 checked: idx === tab.historyIndex,
                 click: () => {
@@ -1974,6 +1976,28 @@ export class ExplorerWindow {
                 },
             }));
         openPopupMenuAtElement(anchor, items, "docs-explorer-history-menu");
+    }
+
+    /** 批量读取历史记录中文档的图标，失败时统一回退默认 SVG。 */
+    private async loadHistoryDocIcons(history: ExplorerLocation[]): Promise<Map<string, string>> {
+        const docIds = history.flatMap((loc) => (loc.kind === "doc" ? [loc.docId] : []));
+        if (docIds.length === 0) {
+            return new Map();
+        }
+        try {
+            return await api.getDocIcons(docIds);
+        } catch (error) {
+            logger.warn("History menu icon lookup failed, using default icons:", error);
+            return new Map();
+        }
+    }
+
+    /** 菜单项图标：文档使用自身图标，缺失时回退思源默认 SVG。 */
+    private buildLocationIconHTML(location: ExplorerLocation, docIcons: Map<string, string>): string {
+        if (location.kind === "doc") {
+            return renderMenuIconHTML(this.doc, docIcons.get(location.docId), "file", location.docId);
+        }
+        return createSvgIcon(this.doc, getLocationIcon(location), "b3-menu__icon").outerHTML;
     }
 
     private async openBreadcrumbChildrenMenu(anchor: HTMLElement, seg: BreadcrumbSegment): Promise<void> {
