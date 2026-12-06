@@ -102,6 +102,8 @@ function makeActions(overrides: Partial<ContextMenuActions> = {}): ContextMenuAc
         t: (key) => key,
         canCreateDoc: () => true,
         canPaste: () => false,
+        canUndo: () => false,
+        getUndoLabel: () => "undo",
         isPinned: () => false,
         onOpenDoc: vi.fn(),
         onEnterFolder: vi.fn(),
@@ -119,6 +121,7 @@ function makeActions(overrides: Partial<ContextMenuActions> = {}): ContextMenuAc
         onOpenNotebook: vi.fn(),
         onCloseNotebook: vi.fn(),
         onRefresh: vi.fn(),
+        onUndo: vi.fn(),
         onSelectAll: vi.fn(),
         onInvertSelection: vi.fn(),
         onSetViewMode: vi.fn(),
@@ -213,6 +216,31 @@ describe("contextMenu builders", () => {
         assertCleanSeparators(entries);
         expect(entries).toHaveLength(1);
         expect(entries[0].isQuickBar).toBe(true);
+    });
+
+    it("includes undo item in blank context menu with dynamic label and separator hygiene", () => {
+        showBlankContextMenu(
+            {x: 10, y: 20},
+            {
+                location: {kind: "home"},
+                viewMode: "details",
+                compactMode: false,
+                sortField: "sort",
+                sortOrder: "asc",
+                groupBy: "none",
+            },
+            makeActions({
+                canCreateDoc: () => false,
+                canUndo: () => true,
+                getUndoLabel: () => "Undo: Rename Doc",
+            }),
+        );
+
+        const entries = menuInstances[0].entries;
+        assertCleanSeparators(entries);
+        const labels = entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(labels).toContain("Undo: Rename Doc");
+        expect(labels.indexOf("Undo: Rename Doc")).toBeLessThan(labels.indexOf("refresh"));
     });
 
     it("includes properties at bottom for both open and closed notebook entries", () => {

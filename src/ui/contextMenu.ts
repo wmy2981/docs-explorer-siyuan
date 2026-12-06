@@ -14,6 +14,8 @@ export interface ContextMenuActions {
     t(key: string): string;
     canCreateDoc(): boolean;
     canPaste(): boolean;
+    canUndo(): boolean;
+    getUndoLabel(): string;
     isPinned(entry: ExplorerEntry): boolean;
     onOpenDoc(entry: ExplorerEntry, mode: "default" | "new-tab" | "split-right"): void;
     onEnterFolder(entry: ExplorerEntry): void;
@@ -31,6 +33,7 @@ export interface ContextMenuActions {
     onOpenNotebook(entry: ExplorerEntry): void;
     onCloseNotebook(entry: ExplorerEntry): void;
     onRefresh(): void;
+    onUndo(): void;
     onSelectAll(): void;
     onInvertSelection(): void;
     onSetViewMode(mode: ViewMode): void;
@@ -313,6 +316,13 @@ export function showBlankContextMenu(
         submenu: buildSortSubmenu(state.sortField, state.sortOrder, state.groupBy, actions),
     });
     menu.addSeparator();
+    menu.addItem({
+        icon: "iconUndo",
+        label: actions.getUndoLabel(),
+        accelerator: "Ctrl+Z",
+        disabled: !actions.canUndo(),
+        click: () => actions.onUndo(),
+    });
     menu.addItem({
         icon: "iconRefresh",
         label: actions.t("refresh"),

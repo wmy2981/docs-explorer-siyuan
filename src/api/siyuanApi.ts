@@ -1,5 +1,6 @@
 import {fetchSyncPost, type Bookmark, type FileTreeFile, type Notebook, type SearchBlock} from "siyuan";
 import {buildRecursiveSearchSql} from "../state/explorerLogic";
+import {sortHistoryPathsForRollback} from "../state/undoManager";
 import type {
     DocDetailData,
     ExplorerEntry,
@@ -266,12 +267,117 @@ export async function renameDoc(notebookId: string, docPath: string, title: stri
     });
 }
 
+/** 通过文档 ID 重命名文档。 */
+export async function renameDocByID(id: string, title: string): Promise<void> {
+    await postApi("/api/filetree/renameDocByID", {id, title});
+}
+
 /** 删除文档（及子文档，由调用方负责前置二次确认）。 */
 export async function removeDoc(notebookId: string, docPath: string): Promise<void> {
     await postApi("/api/filetree/removeDoc", {
         notebook: notebookId,
         path: normalizeDocPath(docPath),
     });
+}
+
+/** 通过文档 ID 删除文档（用于撤销新建/粘贴生成的文档）。 */
+export async function removeDocByID(id: string): Promise<void> {
+    await postApi("/api/filetree/removeDocByID", {id});
+}
+
+interface SearchHistoryResult {
+    histories?: string[] | null;
+}
+
+interface HistoryItemPayload {
+    id?: string;
+    title?: string;
+    path?: string;
+    op?: string;
+    notebook?: string;
+}
+
+interface HistoryItemsResult {
+    items?: Array<HistoryItemPayload | null> | null;
+    pageCount?: number;
+}
+
+/**
+ * 从思源删除历史中回滚已删除的文档及其子文档。
+ * 找不到匹配删除快照时抛出 `NO_DELETE_HISTORY`。
+ */
+export async function rollbackDeletedDoc(
+    docId: string,
+    notebookId: string,
+    docPath: string,
+    deletedAtMs: number,
+): Promise<{restoredCount: number}> {
+    const searchData = await postApi<SearchHistoryResult>("/api/history/searchHistory", {
+        query: docId,
+        notebook: notebookId,
+        op: "delete",
+        type: 3,
+        page: 1,
+    });
+    const groups = (searchData?.histories ?? []).filter((g): g is string => Boolean(g));
+    if (groups.length === 0) {
+        throw new Error("NO_DELETE_HISTORY");
+    }
+
+    const thresholdSec = Math.floor(deletedAtMs / 1000) - 10;
+    const recentGroups = groups.filter((g) => {
+        const ts = Number(g);
+        return Number.isFinite(ts) && ts >= thresholdSec;
+    });
+    const selectedCreated = (recentGroups.length > 0 ? recentGroups : groups)
+        .slice()
+        .sort((a, b) => Number(b) - Number(a))[0];
+
+    const mainItemsRes = await postApi<HistoryItemsResult>("/api/history/getHistoryItems", {
+        created: selectedCreated,
+        query: docId,
+        notebook: notebookId,
+        op: "delete",
+        type: 3,
+        page: 1,
+    });
+    const mainItems = (mainItemsRes?.items ?? []).filter((it): it is HistoryItemPayload => Boolean(it?.path));
+    if (mainItems.length === 0) {
+        throw new Error("NO_DELETE_HISTORY");
+    }
+
+    const targetPaths: string[] = [];
+    const exactMatch = mainItems.find((it) => it.path?.endsWith(`/${docId}.sy`));
+    targetPaths.push((exactMatch?.path || mainItems[0].path)!);
+
+    // 若原文档路径下可能存在子文档，尝试收集同一删除快照中的子文档历史并一并回滚
+    const normDocPath = normalizeDocPath(docPath);
+    const parentStem = normDocPath.replace(/\.sy$/i, "");
+    const normalizedPrefix = parentStem.startsWith("/") ? parentStem : `/${parentStem}`;
+    const subPrefix = `/${notebookId}${normalizedPrefix}/`;
+    try {
+        const groupItemsRes = await postApi<HistoryItemsResult>("/api/history/getHistoryItems", {
+            created: selectedCreated,
+            query: "",
+            notebook: notebookId,
+            op: "delete",
+            type: 1,
+            page: 1,
+        });
+        for (const item of groupItemsRes?.items ?? []) {
+            if (item?.path && item.path.endsWith(".sy") && item.path.includes(subPrefix)) {
+                targetPaths.push(item.path);
+            }
+        }
+    } catch (error) {
+        logger.warn("Collect deleted child history items failed, rolling back main doc only:", error);
+    }
+
+    const orderedPaths = sortHistoryPathsForRollback(targetPaths);
+    for (const historyPath of orderedPaths) {
+        await postApi("/api/history/rollbackDocHistory", {historyPath});
+    }
+    return {restoredCount: orderedPaths.length};
 }
 
 /** 通过文档 ID 移动文档到目标文档或目标笔记本根目录。 */

@@ -100,4 +100,61 @@ describe("siyuanApi wrappers", () => {
         });
         await expect(api.renameNotebook("nb1", "Renamed")).rejects.toThrow("permission denied");
     });
+
+    it("renames/removes docs by ID and rolls back deleted doc trees parent-first", async () => {
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+
+        await api.renameDocByID("doc-1", "Restored Name");
+        await api.removeDocByID("doc-1");
+        expect(mockFetchSyncPost).toHaveBeenNthCalledWith(1, "/api/filetree/renameDocByID", {
+            id: "doc-1",
+            title: "Restored Name",
+        });
+        expect(mockFetchSyncPost).toHaveBeenNthCalledWith(2, "/api/filetree/removeDocByID", {
+            id: "doc-1",
+        });
+
+        mockFetchSyncPost
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {histories: ["1700000100"]},
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {items: [{id: "doc-1", path: "1700000100/nb1/doc-1.sy"}]},
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {
+                    items: [
+                        {id: "child-1", path: "1700000100/nb1/doc-1/child-1.sy"},
+                    ],
+                },
+            })
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+
+        const rollbackRes = await api.rollbackDeletedDoc("doc-1", "nb1", "/doc-1.sy", 1_700_000_100_000);
+        expect(rollbackRes.restoredCount).toBe(2);
+        expect(mockFetchSyncPost).toHaveBeenNthCalledWith(6, "/api/history/rollbackDocHistory", {
+            historyPath: "1700000100/nb1/doc-1.sy",
+        });
+        expect(mockFetchSyncPost).toHaveBeenNthCalledWith(7, "/api/history/rollbackDocHistory", {
+            historyPath: "1700000100/nb1/doc-1/child-1.sy",
+        });
+
+        mockFetchSyncPost.mockResolvedValueOnce({
+            code: 0,
+            msg: "",
+            data: {histories: []},
+        });
+        await expect(
+            api.rollbackDeletedDoc("missing", "nb1", "/missing.sy", 1_700_000_200_000),
+        ).rejects.toThrow("NO_DELETE_HISTORY");
+    });
 });

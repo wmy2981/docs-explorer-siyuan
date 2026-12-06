@@ -9,6 +9,7 @@ import {
 } from "siyuan";
 import {SessionStore} from "./state/sessionState";
 import {SettingsStore} from "./state/settings";
+import {computeDialogMoveResizeRect, type DialogResizeDirection} from "./state/touchLogic";
 import type {
     ExplorerLocation,
     ExplorerSessionState,
@@ -350,6 +351,144 @@ export default class DocsExplorerPlugin extends Plugin {
             }
         };
 
+        const bindDialogTouchMoveResize = (): (() => void) | null => {
+            if (!containerEl) {
+                return null;
+            }
+            const container = containerEl;
+            const onTouchStart = (ev: TouchEvent): void => {
+                const target = ev.target as HTMLElement | null;
+                if (!target) {
+                    return;
+                }
+                const resizeHandle = target.closest<HTMLElement>(
+                    ".de-tabbar__drag.resize__move, .b3-dialog__container > [class^='resize__']",
+                );
+                if (resizeHandle && container.contains(resizeHandle)) {
+                    ev.stopPropagation();
+                }
+            };
+
+            const onPointerDown = (ev: PointerEvent): void => {
+                if ((ev.pointerType !== "touch" && ev.pointerType !== "pen") || !ev.isPrimary || maximized) {
+                    return;
+                }
+                const target = ev.target as HTMLElement | null;
+                if (!target) {
+                    return;
+                }
+                if (target.closest("button, input, textarea, select, .de-tabbar__tab")) {
+                    return;
+                }
+                const moveEl = target.closest<HTMLElement>(".de-tabbar__drag.resize__move");
+                const resizeEl = !moveEl
+                    ? target.closest<HTMLElement>(".b3-dialog__container > [class^='resize__']")
+                    : null;
+                const handleEl = moveEl || resizeEl;
+                if (!handleEl || !container.contains(handleEl)) {
+                    return;
+                }
+
+                const dirClass = Array.from(handleEl.classList).find((cls) => cls.startsWith("resize__"));
+                const rawDir = dirClass?.slice("resize__".length) as DialogResizeDirection | undefined;
+                if (!rawDir) {
+                    return;
+                }
+
+                ev.preventDefault();
+                ev.stopPropagation();
+                const pointerId = ev.pointerId;
+                const doc = container.ownerDocument;
+                const win = doc.defaultView;
+                const rect = container.getBoundingClientRect();
+                const startRect = {
+                    left: rect.left,
+                    top: rect.top,
+                    width: rect.width,
+                    height: rect.height,
+                };
+                if (dialogWrapperEl && dialogWrapperEl.style.display !== "block") {
+                    dialogWrapperEl.style.display = "block";
+                    container.style.left = `${rect.left}px`;
+                    container.style.top = `${rect.top}px`;
+                    container.style.width = `${rect.width}px`;
+                    container.style.height = `${rect.height}px`;
+                    container.style.transform = "none";
+                }
+                container.style.maxWidth = "none";
+                container.style.maxHeight = "";
+                container.classList.add("de-resize-active");
+
+                try {
+                    handleEl.setPointerCapture(pointerId);
+                } catch {
+                    // 忽略不支持指针捕获的宿主环境
+                }
+
+                const startPoint = {x: ev.clientX, y: ev.clientY};
+                const topOffset = computeMaximizedTopOffset(doc);
+
+                const onPointerMove = (moveEv: PointerEvent): void => {
+                    if (moveEv.pointerId !== pointerId) {
+                        return;
+                    }
+                    moveEv.preventDefault();
+                    const nextRect = computeDialogMoveResizeRect(
+                        rawDir,
+                        startRect,
+                        startPoint,
+                        {x: moveEv.clientX, y: moveEv.clientY},
+                        {
+                            width: win?.innerWidth || window.innerWidth,
+                            height: win?.innerHeight || window.innerHeight,
+                            topOffset,
+                        },
+                    );
+                    container.style.left = `${nextRect.left}px`;
+                    container.style.top = `${nextRect.top}px`;
+                    container.style.width = `${nextRect.width}px`;
+                    container.style.height = `${nextRect.height}px`;
+                };
+
+                let done = false;
+                const finish = (endEv?: PointerEvent): void => {
+                    if (endEv && endEv.pointerId !== pointerId) {
+                        return;
+                    }
+                    if (done) {
+                        return;
+                    }
+                    done = true;
+                    container.classList.remove("de-resize-active");
+                    try {
+                        if (handleEl.hasPointerCapture(pointerId)) {
+                            handleEl.releasePointerCapture(pointerId);
+                        }
+                    } catch {
+                        // 忽略释放失败
+                    }
+                    doc.removeEventListener("pointermove", onPointerMove);
+                    doc.removeEventListener("pointerup", finish);
+                    doc.removeEventListener("pointercancel", finish);
+                    handleEl.removeEventListener("lostpointercapture", finish);
+                };
+
+                doc.addEventListener("pointermove", onPointerMove, {passive: false});
+                doc.addEventListener("pointerup", finish);
+                doc.addEventListener("pointercancel", finish);
+                handleEl.addEventListener("lostpointercapture", finish);
+            };
+
+            container.addEventListener("touchstart", onTouchStart, {passive: true});
+            container.addEventListener("pointerdown", onPointerDown);
+            return () => {
+                container.removeEventListener("touchstart", onTouchStart);
+                container.removeEventListener("pointerdown", onPointerDown);
+            };
+        };
+
+        let unbindTouchDialogResize: (() => void) | null = null;
+
         const dialog = new Dialog({
             positionId: "docs-explorer-dialog",
             width: "84vw",
@@ -359,6 +498,8 @@ export default class DocsExplorerPlugin extends Plugin {
             content: '<div class="de-tab-root"></div>',
             destroyCallback: () => {
                 unbindResize();
+                unbindTouchDialogResize?.();
+                unbindTouchDialogResize = null;
                 if (explorer) {
                     this.activeWindows.delete(explorer);
                     explorer.destroy();
@@ -373,6 +514,7 @@ export default class DocsExplorerPlugin extends Plugin {
 
         dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
         containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
+        unbindTouchDialogResize = bindDialogTouchMoveResize();
         const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
         if (!mountEl) {
             dialog.destroy();
