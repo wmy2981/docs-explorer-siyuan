@@ -1,0 +1,3443 @@
+import {
+    confirm,
+    expandDocTree,
+    openInputDialog,
+    openTab,
+    showMessage,
+    type Plugin,
+} from "siyuan";
+import * as api from "../api/siyuanApi";
+import {
+    buildBreadcrumbSegments,
+    canGoBack,
+    canGoForward,
+    computeRangeSelection,
+    filterEntriesLocal,
+    getLocationIcon,
+    getLocationLabel,
+    getParentLocation,
+    groupEntries,
+    isInvalidMoveTarget,
+    isSameLocation,
+    pushTabHistory,
+    sortEntries,
+    type BreadcrumbSegment,
+} from "../state/explorerLogic";
+import type {SettingsStore} from "../state/settings";
+import type {
+    DocDetailData,
+    ExplorerClipboard,
+    ExplorerEntry,
+    ExplorerLocation,
+    ExplorerTabState,
+    GroupBy,
+    HomeData,
+    NotebookSummary,
+    PinnedItem,
+    PluginSettings,
+    SortField,
+    SortOrder,
+    ViewMode,
+} from "../types";
+import {
+    copyPlainText,
+    createSvgIcon,
+    normalizeDocPath,
+    renderItemIconElement,
+    stripSyExt,
+} from "../utils/format";
+import {logger} from "../utils/logger";
+import {
+    buildSortSubmenu,
+    buildViewSubmenu,
+    createSimpleMenu,
+    openPopupMenuAtElement,
+    showBlankContextMenu,
+    showEntryContextMenu,
+    type ContextMenuActions,
+} from "./contextMenu";
+import {formatI18n, type I18nMap} from "./settingsDialog";
+
+export interface ExplorerWindowOptions {
+    container: HTMLElement;
+    plugin: Plugin;
+    store: SettingsStore;
+    i18n: I18nMap;
+    mode: "tab" | "dialog";
+    initialLocation?: ExplorerLocation;
+    onTitleChange?: (title: string) => void;
+    onRequestClose?: () => void;
+    onToggleMaximize?: () => void;
+    isMaximized?: () => boolean;
+    onOpenSettings: () => void;
+}
+
+interface NavTreeNodeState {
+    expanded: boolean;
+    loading: boolean;
+    children: ExplorerEntry[] | null;
+}
+
+const DEFAULT_DETAIL_COL_ORDER: Array<{
+    key: "name" | "mtime" | "type" | "size" | "subFileCount" | "path";
+    field?: SortField;
+    labelKey: string;
+}> = [
+    {key: "name", field: "name", labelKey: "colName"},
+    {key: "mtime", field: "mtime", labelKey: "colMtime"},
+    {key: "type", labelKey: "colType"},
+    {key: "subFileCount", field: "subFileCount", labelKey: "colSubDocs"},
+    {key: "size", field: "size", labelKey: "colSize"},
+];
+
+export class ExplorerWindow {
+    private readonly container: HTMLElement;
+    private readonly doc: Document;
+    private readonly plugin: Plugin;
+    private readonly store: SettingsStore;
+    private readonly i18n: I18nMap;
+    private readonly mode: "tab" | "dialog";
+    private readonly onTitleChange?: (title: string) => void;
+    private readonly onRequestClose?: () => void;
+    private readonly onToggleMaximize?: () => void;
+    private readonly isMaximized?: () => boolean;
+    private readonly onOpenSettings: () => void;
+
+    private settings: PluginSettings;
+    private tabs: ExplorerTabState[] = [];
+    private activeTabId = "";
+    private tabCounter = 0;
+
+    private notebooks: NotebookSummary[] = [];
+    private notebookNames = new Map<string, string>();
+    private navTreeState = new Map<string, NavTreeNodeState>();
+    private expandedNotebookIds = new Set<string>();
+    private clipboard: ExplorerClipboard | null = null;
+
+    private showDetailsPane: boolean;
+    private editingAddress = false;
+    private renamingId: string | null = null;
+    private dragSelectionIds: string[] = [];
+    private searchDebounceTimer: number | null = null;
+    private detailRequestSeq = 0;
+    private currentDetail: DocDetailData | null = null;
+    private currentDetailEntry: ExplorerEntry | null = null;
+    private detailLoading = false;
+    private homeCollapsedSections = new Set<string>();
+
+    // DOM 引用
+    private shellEl!: HTMLElement;
+    private tabbarEl!: HTMLElement;
+    private navbarEl!: HTMLElement;
+    private cmdbarEl!: HTMLElement;
+    private navPaneEl!: HTMLElement;
+    private leftSplitterEl!: HTMLElement;
+    private mainEl!: HTMLElement;
+    private rightSplitterEl!: HTMLElement;
+    private detailsPaneEl!: HTMLElement;
+    private statusbarEl!: HTMLElement;
+
+    // 清理追踪
+    private globalListeners: Array<() => void> = [];
+    private destroyed = false;
+
+    public constructor(options: ExplorerWindowOptions) {
+        this.container = options.container;
+        this.doc = options.container.ownerDocument;
+        this.plugin = options.plugin;
+        this.store = options.store;
+        this.i18n = options.i18n;
+        this.mode = options.mode;
+        this.onTitleChange = options.onTitleChange;
+        this.onRequestClose = options.onRequestClose;
+        this.onToggleMaximize = options.onToggleMaximize;
+        this.isMaximized = options.isMaximized;
+        this.onOpenSettings = options.onOpenSettings;
+
+        this.settings = this.store.get();
+        this.showDetailsPane = this.settings.showDetailsPane;
+
+        this.buildSkeleton();
+        const firstTab = this.createTabState(options.initialLocation ?? {kind: "home"});
+        this.tabs.push(firstTab);
+        this.activeTabId = firstTab.id;
+
+        this.bindGlobalShortcuts();
+        this.renderAll();
+        void this.bootstrapInitialData();
+    }
+
+    public t(key: string, vars?: Record<string, string | number>): string {
+        return formatI18n(this.i18n[key] || key, vars);
+    }
+
+    public applySettings(next: PluginSettings): void {
+        if (this.destroyed) {
+            return;
+        }
+        const prevHidden = this.settings.showHiddenDocs;
+        const prevFoldersFirst = this.settings.foldersFirst;
+        const prevLimit = this.settings.recentLimit;
+        this.settings = next;
+        this.applyPaneWidths();
+        this.renderTabBar();
+        this.renderNavPane();
+        this.renderDetailsPane();
+
+        if (
+            prevHidden !== next.showHiddenDocs
+            || prevFoldersFirst !== next.foldersFirst
+            || prevLimit !== next.recentLimit
+        ) {
+            void this.refreshActiveTab();
+        } else {
+            this.renderMainPane();
+        }
+    }
+
+    public async refreshAll(): Promise<void> {
+        if (this.destroyed) {
+            return;
+        }
+        try {
+            await this.reloadNotebooks();
+            await this.loadTabContent(this.getActiveTab());
+        } catch (error) {
+            logger.warn("Background refresh failed:", error);
+        }
+    }
+
+    public destroy(): void {
+        if (this.destroyed) {
+            return;
+        }
+        this.destroyed = true;
+        if (this.searchDebounceTimer !== null) {
+            window.clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
+        for (const off of this.globalListeners) {
+            off();
+        }
+        this.globalListeners = [];
+        this.container.replaceChildren();
+    }
+
+    private getActiveTab(): ExplorerTabState {
+        const found = this.tabs.find((t) => t.id === this.activeTabId);
+        return found ?? this.tabs[0];
+    }
+
+    private createTabState(location: ExplorerLocation): ExplorerTabState {
+        this.tabCounter += 1;
+        return {
+            id: `de-tab-${this.tabCounter}`,
+            location,
+            history: [location],
+            historyIndex: 0,
+            viewMode: this.settings.defaultViewMode,
+            compactMode: this.settings.compactMode,
+            sortField: this.settings.defaultSortField,
+            sortOrder: this.settings.defaultSortOrder,
+            groupBy: this.settings.defaultGroupBy,
+            searchQuery: "",
+            searchRecursive: true,
+            selectedIds: [],
+            selectionAnchorId: null,
+            entries: [],
+            homeData: null,
+            loading: false,
+            error: null,
+        };
+    }
+
+    private buildSkeleton(): void {
+        this.container.replaceChildren();
+        this.shellEl = this.doc.createElement("div");
+        this.shellEl.className = `de-shell de-shell--${this.mode}`;
+        this.shellEl.tabIndex = -1;
+
+        this.tabbarEl = this.doc.createElement("div");
+        this.tabbarEl.className = "de-tabbar";
+
+        this.navbarEl = this.doc.createElement("div");
+        this.navbarEl.className = "de-navbar";
+
+        this.cmdbarEl = this.doc.createElement("div");
+        this.cmdbarEl.className = "de-cmdbar";
+
+        const bodyEl = this.doc.createElement("div");
+        bodyEl.className = "de-body";
+
+        this.navPaneEl = this.doc.createElement("aside");
+        this.navPaneEl.className = "de-nav";
+
+        this.leftSplitterEl = this.doc.createElement("div");
+        this.leftSplitterEl.className = "de-splitter de-splitter--left";
+        this.bindSplitterResize(this.leftSplitterEl, "left");
+
+        this.mainEl = this.doc.createElement("main");
+        this.mainEl.className = "de-main";
+
+        this.rightSplitterEl = this.doc.createElement("div");
+        this.rightSplitterEl.className = "de-splitter de-splitter--right";
+        this.bindSplitterResize(this.rightSplitterEl, "right");
+
+        this.detailsPaneEl = this.doc.createElement("aside");
+        this.detailsPaneEl.className = "de-details";
+
+        bodyEl.append(
+            this.navPaneEl,
+            this.leftSplitterEl,
+            this.mainEl,
+            this.rightSplitterEl,
+            this.detailsPaneEl,
+        );
+
+        this.statusbarEl = this.doc.createElement("footer");
+        this.statusbarEl.className = "de-statusbar";
+
+        this.shellEl.append(
+            this.tabbarEl,
+            this.navbarEl,
+            this.cmdbarEl,
+            bodyEl,
+            this.statusbarEl,
+        );
+        this.container.appendChild(this.shellEl);
+        this.applyPaneWidths();
+    }
+
+    private applyPaneWidths(): void {
+        if (!this.navPaneEl || !this.detailsPaneEl) {
+            return;
+        }
+        this.navPaneEl.style.width = `${this.settings.navPaneWidth}px`;
+        this.detailsPaneEl.style.width = `${this.settings.detailsPaneWidth}px`;
+        this.detailsPaneEl.classList.toggle("fn__none", !this.showDetailsPane);
+        this.rightSplitterEl.classList.toggle("fn__none", !this.showDetailsPane);
+    }
+
+    private bindSplitterResize(splitter: HTMLElement, side: "left" | "right"): void {
+        const onPointerDown = (startEvent: PointerEvent): void => {
+            if (startEvent.button !== 0) {
+                return;
+            }
+            startEvent.preventDefault();
+            const startX = startEvent.clientX;
+            const startWidth =
+                side === "left" ? this.settings.navPaneWidth : this.settings.detailsPaneWidth;
+            let latestWidth = startWidth;
+            splitter.classList.add("de-splitter--dragging");
+
+            const onPointerMove = (moveEvent: PointerEvent): void => {
+                const delta = moveEvent.clientX - startX;
+                if (side === "left") {
+                    latestWidth = Math.min(480, Math.max(160, startWidth + delta));
+                    this.navPaneEl.style.width = `${latestWidth}px`;
+                } else {
+                    latestWidth = Math.min(560, Math.max(220, startWidth - delta));
+                    this.detailsPaneEl.style.width = `${latestWidth}px`;
+                }
+            };
+
+            const onPointerUp = (): void => {
+                splitter.classList.remove("de-splitter--dragging");
+                this.doc.removeEventListener("pointermove", onPointerMove);
+                this.doc.removeEventListener("pointerup", onPointerUp);
+                if (latestWidth !== startWidth) {
+                    const patch =
+                        side === "left"
+                            ? {navPaneWidth: Math.round(latestWidth)}
+                            : {detailsPaneWidth: Math.round(latestWidth)};
+                    void this.store.update(patch).then((next) => {
+                        this.settings = next;
+                    }).catch(() => {
+                        this.applyPaneWidths();
+                    });
+                }
+            };
+
+            this.doc.addEventListener("pointermove", onPointerMove);
+            this.doc.addEventListener("pointerup", onPointerUp);
+        };
+        splitter.addEventListener("pointerdown", onPointerDown);
+    }
+
+    private bindGlobalShortcuts(): void {
+        const onKeyDown = (event: KeyboardEvent): void => {
+            if (this.destroyed) {
+                return;
+            }
+            const target = event.target as HTMLElement | null;
+            const isInput =
+                target
+                && (target.tagName === "INPUT"
+                    || target.tagName === "TEXTAREA"
+                    || target.isContentEditable);
+
+            if (isInput) {
+                return;
+            }
+
+            const ctrl = event.ctrlKey || event.metaKey;
+
+            if (event.key === "F5" || (ctrl && event.key.toLowerCase() === "r")) {
+                event.preventDefault();
+                void this.refreshActiveTab();
+                return;
+            }
+            if (event.key === "F2") {
+                event.preventDefault();
+                const selected = this.getSelectedEntries();
+                if (selected.length === 1) {
+                    this.startRename(selected[0]);
+                }
+                return;
+            }
+            if (event.key === "Delete") {
+                event.preventDefault();
+                const docs = this.getSelectedEntries().filter((e) => e.kind === "doc");
+                if (docs.length > 0) {
+                    void this.deleteDocs(docs);
+                }
+                return;
+            }
+            if (event.key === "Enter") {
+                const selected = this.getSelectedEntries();
+                if (selected.length === 1) {
+                    event.preventDefault();
+                    this.handleEntryDoubleClick(selected[0]);
+                }
+                return;
+            }
+            if (event.key === "Backspace" || (event.altKey && event.key === "ArrowUp")) {
+                event.preventDefault();
+                this.goUp();
+                return;
+            }
+            if (event.altKey && event.key === "ArrowLeft") {
+                event.preventDefault();
+                this.goBack();
+                return;
+            }
+            if (event.altKey && event.key === "ArrowRight") {
+                event.preventDefault();
+                this.goForward();
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "a") {
+                event.preventDefault();
+                this.selectAll();
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "c") {
+                const docs = this.getSelectedEntries().filter((e) => e.kind === "doc");
+                if (docs.length > 0) {
+                    event.preventDefault();
+                    this.setClipboard("copy", docs);
+                }
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "x") {
+                const docs = this.getSelectedEntries().filter((e) => e.kind === "doc");
+                if (docs.length > 0) {
+                    event.preventDefault();
+                    this.setClipboard("cut", docs);
+                }
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "v") {
+                if (this.canPaste() && this.canCreateDocInCurrentLocation()) {
+                    event.preventDefault();
+                    void this.pasteItems();
+                }
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "l") {
+                event.preventDefault();
+                this.editingAddress = true;
+                this.renderNavBar();
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "f") {
+                event.preventDefault();
+                const searchInput = this.navbarEl.querySelector<HTMLInputElement>(".de-search__input");
+                searchInput?.focus();
+                searchInput?.select();
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "t") {
+                event.preventDefault();
+                this.openNewExplorerTab({kind: "home"});
+                return;
+            }
+            if (ctrl && event.key.toLowerCase() === "w" && this.settings.showTabBar && this.tabs.length > 1) {
+                event.preventDefault();
+                this.closeExplorerTab(this.activeTabId);
+            }
+        };
+
+        this.shellEl.addEventListener("keydown", onKeyDown);
+        this.globalListeners.push(() => this.shellEl.removeEventListener("keydown", onKeyDown));
+    }
+
+    private async bootstrapInitialData(): Promise<void> {
+        await this.reloadNotebooks();
+        if (this.destroyed) {
+            return;
+        }
+        await this.loadTabContent(this.getActiveTab());
+    }
+
+    private async reloadNotebooks(): Promise<void> {
+        try {
+            const list = await api.listNotebooks();
+            if (this.destroyed) {
+                return;
+            }
+            this.notebooks = list.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
+            this.notebookNames = new Map(this.notebooks.map((nb) => [nb.id, nb.name]));
+            this.renderNavPane();
+        } catch (error) {
+            logger.error("Failed to load notebooks:", error);
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private async loadTabContent(tab: ExplorerTabState): Promise<void> {
+        if (this.destroyed) {
+            return;
+        }
+        tab.loading = true;
+        tab.error = null;
+        this.renderAll();
+
+        try {
+            const loc = tab.location;
+            if (loc.kind === "home") {
+                tab.homeData = await this.fetchHomeData();
+                tab.entries = [];
+            } else if (loc.kind === "workspace") {
+                tab.homeData = null;
+                tab.entries = this.notebooks.map(api.notebookToEntry);
+            } else if (loc.kind === "notebook") {
+                tab.homeData = null;
+                const nb = this.notebooks.find((n) => n.id === loc.notebookId);
+                if (nb?.closed) {
+                    tab.entries = [];
+                    tab.error = this.t("notebookClosedTip");
+                } else {
+                    const res = await api.listDocsByPath(
+                        loc.notebookId,
+                        nb?.name || loc.notebookName,
+                        "/",
+                        this.settings.showHiddenDocs,
+                    );
+                    tab.entries = res.entries;
+                }
+            } else if (loc.kind === "doc") {
+                tab.homeData = null;
+                const res = await api.listDocsByPath(
+                    loc.notebookId,
+                    loc.notebookName,
+                    loc.docPath,
+                    this.settings.showHiddenDocs,
+                );
+                tab.entries = res.entries;
+            } else if (loc.kind === "search") {
+                tab.homeData = null;
+                if (loc.recursive) {
+                    tab.entries = await api.searchDocsRecursive(loc.query, loc.scope, this.notebookNames);
+                } else {
+                    const baseEntries = await this.fetchEntriesForScope(loc.scope);
+                    tab.entries = filterEntriesLocal(baseEntries, loc.query);
+                }
+            }
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            logger.error("Failed to load tab content:", error);
+            tab.error = msg;
+            tab.entries = [];
+        } finally {
+            if (!this.destroyed) {
+                tab.loading = false;
+                // 若选中项已不存在则清理
+                const validIds = new Set(this.getAllVisibleEntries(tab).map((e) => e.id));
+                tab.selectedIds = tab.selectedIds.filter((id) => validIds.has(id));
+                if (tab.selectionAnchorId && !validIds.has(tab.selectionAnchorId)) {
+                    tab.selectionAnchorId = null;
+                }
+                this.syncOuterTabTitle();
+                this.renderAll();
+                void this.refreshDetailsForSelection();
+            }
+        }
+    }
+
+    private async fetchEntriesForScope(scope: ExplorerLocation): Promise<ExplorerEntry[]> {
+        if (scope.kind === "home") {
+            const home = await this.fetchHomeData();
+            return [...home.quickAccess, ...home.favorites, ...home.recent];
+        }
+        if (scope.kind === "workspace") {
+            return this.notebooks.map(api.notebookToEntry);
+        }
+        if (scope.kind === "notebook") {
+            const res = await api.listDocsByPath(
+                scope.notebookId,
+                scope.notebookName,
+                "/",
+                this.settings.showHiddenDocs,
+            );
+            return res.entries;
+        }
+        if (scope.kind === "doc") {
+            const res = await api.listDocsByPath(
+                scope.notebookId,
+                scope.notebookName,
+                scope.docPath,
+                this.settings.showHiddenDocs,
+            );
+            return res.entries;
+        }
+        return [];
+    }
+
+    private async fetchHomeData(): Promise<HomeData> {
+        const quickAccess: ExplorerEntry[] = this.settings.pinnedItems.map((pin) => {
+            const nb = this.notebooks.find((n) => n.id === pin.notebookId);
+            return {
+                id: pin.id,
+                kind: pin.kind,
+                notebookId: pin.notebookId,
+                notebookName: nb?.name || pin.notebookName,
+                name: pin.kind === "notebook" ? nb?.name || pin.name : pin.name,
+                path: pin.path,
+                hPath: pin.hPath,
+                icon: pin.kind === "notebook" ? nb?.icon || pin.icon : pin.icon,
+                subFileCount: 0,
+                size: 0,
+                hSize: "",
+                mtime: 0,
+                ctime: 0,
+                hMtime: "",
+                hCtime: "",
+                sort: 0,
+                alias: "",
+                memo: "",
+                bookmark: "",
+                tags: [],
+                closed: pin.kind === "notebook" ? nb?.closed : false,
+                encrypted: pin.kind === "notebook" ? nb?.encrypted : false,
+            };
+        });
+
+        const [favoritesRes, recentRes] = await Promise.allSettled([
+            api.getBookmarkDocs(this.notebookNames),
+            api.getRecentDocs(this.settings.recentLimit, this.notebookNames),
+        ]);
+
+        return {
+            quickAccess,
+            favorites: favoritesRes.status === "fulfilled" ? favoritesRes.value : [],
+            recent: recentRes.status === "fulfilled" ? recentRes.value : [],
+        };
+    }
+
+    private getAllVisibleEntries(tab: ExplorerTabState): ExplorerEntry[] {
+        if (tab.location.kind === "home" && tab.homeData) {
+            const merged = [
+                ...tab.homeData.quickAccess,
+                ...tab.homeData.favorites,
+                ...tab.homeData.recent,
+            ];
+            return tab.searchQuery.trim() ? filterEntriesLocal(merged, tab.searchQuery) : merged;
+        }
+        const filtered =
+            tab.location.kind !== "search" && tab.searchQuery.trim()
+                ? filterEntriesLocal(tab.entries, tab.searchQuery)
+                : tab.entries;
+        return sortEntries(filtered, tab.sortField, tab.sortOrder, this.settings.foldersFirst);
+    }
+
+    private getSelectedEntries(): ExplorerEntry[] {
+        const tab = this.getActiveTab();
+        const visible = this.getAllVisibleEntries(tab);
+        const byId = new Map(visible.map((e) => [e.id, e]));
+        return tab.selectedIds
+            .map((id) => byId.get(id))
+            .filter((item): item is ExplorerEntry => Boolean(item));
+    }
+
+    private syncOuterTabTitle(): void {
+        if (!this.onTitleChange) {
+            return;
+        }
+        const tab = this.getActiveTab();
+        const label = getLocationLabel(tab.location, {
+            home: this.t("home"),
+            workspace: this.t("workspace"),
+            searchPrefix: this.t("searchPrefix"),
+        });
+        this.onTitleChange(label);
+    }
+
+    private renderAll(): void {
+        if (this.destroyed) {
+            return;
+        }
+        this.renderTabBar();
+        this.renderNavBar();
+        this.renderCommandBar();
+        this.renderNavPane();
+        this.renderMainPane();
+        this.renderDetailsPane();
+        this.renderStatusBar();
+    }
+
+    // ==================== 1. 顶部 Win11 多标签栏 ====================
+
+    private renderTabBar(): void {
+        const showWindowControls = this.mode === "dialog";
+        const showTabs = this.settings.showTabBar;
+        this.tabbarEl.classList.toggle("fn__none", !showTabs && !showWindowControls);
+        this.tabbarEl.replaceChildren();
+
+        if (!showTabs && !showWindowControls) {
+            return;
+        }
+
+        const tabsStrip = this.doc.createElement("div");
+        tabsStrip.className = "de-tabbar__strip";
+
+        if (showTabs) {
+            for (const tab of this.tabs) {
+                const isActive = tab.id === this.activeTabId;
+                const tabEl = this.doc.createElement("div");
+                tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}`;
+                tabEl.title = this.getTabTitle(tab);
+
+                const iconEl = createSvgIcon(this.doc, getLocationIcon(tab.location), "de-tabbar__icon");
+                const titleEl = this.doc.createElement("span");
+                titleEl.className = "de-tabbar__title";
+                titleEl.textContent = this.getTabTitle(tab);
+
+                tabEl.append(iconEl, titleEl);
+
+                if (this.tabs.length > 1) {
+                    const closeBtn = this.doc.createElement("button");
+                    closeBtn.type = "button";
+                    closeBtn.className = "de-tabbar__close";
+                    closeBtn.title = this.t("closeTab");
+                    closeBtn.setAttribute("aria-label", this.t("closeTab"));
+                    closeBtn.appendChild(createSvgIcon(this.doc, "iconClose", "de-tabbar__close-icon"));
+                    closeBtn.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        this.closeExplorerTab(tab.id);
+                    });
+                    tabEl.appendChild(closeBtn);
+                }
+
+                tabEl.addEventListener("click", () => {
+                    this.activateExplorerTab(tab.id);
+                });
+                tabEl.addEventListener("auxclick", (ev) => {
+                    if (ev.button === 1 && this.tabs.length > 1) {
+                        ev.preventDefault();
+                        this.closeExplorerTab(tab.id);
+                    }
+                });
+
+                tabsStrip.appendChild(tabEl);
+            }
+
+            const addBtn = this.doc.createElement("button");
+            addBtn.type = "button";
+            addBtn.className = "de-tabbar__add";
+            addBtn.title = this.t("newTab");
+            addBtn.setAttribute("aria-label", this.t("newTab"));
+            addBtn.appendChild(createSvgIcon(this.doc, "iconAdd", "de-tabbar__add-icon"));
+            addBtn.addEventListener("click", () => {
+                this.openNewExplorerTab({kind: "home"});
+            });
+            tabsStrip.appendChild(addBtn);
+        } else {
+            const titleLabel = this.doc.createElement("div");
+            titleLabel.className = "de-tabbar__window-title";
+            titleLabel.appendChild(createSvgIcon(this.doc, "iconFolder", "de-tabbar__icon"));
+            const text = this.doc.createElement("span");
+            text.textContent = this.t("pluginTitle");
+            titleLabel.appendChild(text);
+            tabsStrip.appendChild(titleLabel);
+        }
+
+        this.tabbarEl.appendChild(tabsStrip);
+
+        if (showWindowControls) {
+            const controls = this.doc.createElement("div");
+            controls.className = "de-tabbar__controls";
+
+            const maxBtn = this.doc.createElement("button");
+            maxBtn.type = "button";
+            maxBtn.className = "de-tabbar__win-btn";
+            const maximized = this.isMaximized?.() ?? false;
+            maxBtn.title = this.t(maximized ? "restoreWindow" : "maximize");
+            maxBtn.appendChild(
+                createSvgIcon(this.doc, maximized ? "iconFullscreenExit" : "iconMax", "de-tabbar__win-icon"),
+            );
+            maxBtn.addEventListener("click", () => {
+                this.onToggleMaximize?.();
+                this.renderTabBar();
+            });
+
+            const closeWinBtn = this.doc.createElement("button");
+            closeWinBtn.type = "button";
+            closeWinBtn.className = "de-tabbar__win-btn de-tabbar__win-btn--close";
+            closeWinBtn.title = this.t("closeWindow");
+            closeWinBtn.appendChild(createSvgIcon(this.doc, "iconClose", "de-tabbar__win-icon"));
+            closeWinBtn.addEventListener("click", () => {
+                this.onRequestClose?.();
+            });
+
+            controls.append(maxBtn, closeWinBtn);
+            this.tabbarEl.appendChild(controls);
+        }
+    }
+
+    private getTabTitle(tab: ExplorerTabState): string {
+        return getLocationLabel(tab.location, {
+            home: this.t("home"),
+            workspace: this.t("workspace"),
+            searchPrefix: this.t("searchPrefix"),
+        });
+    }
+
+    private openNewExplorerTab(location: ExplorerLocation): void {
+        const nextTab = this.createTabState(location);
+        this.tabs.push(nextTab);
+        this.activeTabId = nextTab.id;
+        this.editingAddress = false;
+        this.renamingId = null;
+        this.renderAll();
+        void this.loadTabContent(nextTab);
+    }
+
+    private activateExplorerTab(tabId: string): void {
+        if (this.activeTabId === tabId) {
+            return;
+        }
+        this.activeTabId = tabId;
+        this.editingAddress = false;
+        this.renamingId = null;
+        this.syncOuterTabTitle();
+        this.renderAll();
+        void this.refreshDetailsForSelection();
+    }
+
+    private closeExplorerTab(tabId: string): void {
+        if (this.tabs.length <= 1) {
+            return;
+        }
+        const idx = this.tabs.findIndex((t) => t.id === tabId);
+        if (idx < 0) {
+            return;
+        }
+        this.tabs.splice(idx, 1);
+        if (this.activeTabId === tabId) {
+            const nextIdx = Math.min(idx, this.tabs.length - 1);
+            this.activeTabId = this.tabs[nextIdx].id;
+        }
+        this.editingAddress = false;
+        this.renamingId = null;
+        this.syncOuterTabTitle();
+        this.renderAll();
+        void this.refreshDetailsForSelection();
+    }
+
+    // ==================== 2. 导航与地址搜索栏 ====================
+
+    private renderNavBar(): void {
+        const tab = this.getActiveTab();
+        this.navbarEl.replaceChildren();
+
+        const navBtns = this.doc.createElement("div");
+        navBtns.className = "de-navbar__actions";
+
+        const backBtn = this.createNavButton("iconLeft", this.t("back"), !canGoBack(tab.historyIndex), () => {
+            this.goBack();
+        });
+        const forwardBtn = this.createNavButton(
+            "iconRight",
+            this.t("forward"),
+            !canGoForward(tab.history, tab.historyIndex),
+            () => {
+                this.goForward();
+            },
+        );
+        const historyBtn = this.createNavButton(
+            "iconDown",
+            this.t("history"),
+            tab.history.length <= 1,
+            (btn) => {
+                this.openHistoryMenu(btn);
+            },
+        );
+        historyBtn.classList.add("de-navbar__btn--compact");
+
+        const parentLoc = getParentLocation(tab.location);
+        const upBtn = this.createNavButton("iconUp", this.t("upLevel"), !parentLoc, () => {
+            this.goUp();
+        });
+        const refreshBtn = this.createNavButton("iconRefresh", this.t("refresh"), false, () => {
+            void this.refreshActiveTab();
+        });
+
+        navBtns.append(backBtn, forwardBtn, historyBtn, upBtn, refreshBtn);
+
+        // 面包屑 / 地址编辑栏
+        const addressEl = this.doc.createElement("div");
+        addressEl.className = `de-address${this.editingAddress ? " de-address--editing" : ""}`;
+
+        if (this.editingAddress) {
+            const input = this.doc.createElement("input");
+            input.type = "text";
+            input.className = "de-address__input";
+            input.placeholder = this.t("addressPlaceholder");
+            input.value = this.formatLocationPathString(tab.location);
+
+            let canceled = false;
+            input.addEventListener("keydown", (ev) => {
+                if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    canceled = true;
+                    this.editingAddress = false;
+                    this.renderNavBar();
+                    this.shellEl.focus();
+                } else if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    const rawValue = input.value;
+                    this.editingAddress = false;
+                    void this.navigateByPathString(rawValue);
+                }
+            });
+            input.addEventListener("blur", () => {
+                if (!canceled && this.editingAddress) {
+                    this.editingAddress = false;
+                    this.renderNavBar();
+                }
+            });
+
+            addressEl.appendChild(input);
+            queueMicrotask(() => {
+                input.focus();
+                input.select();
+            });
+        } else {
+            const leadIcon = createSvgIcon(this.doc, getLocationIcon(tab.location), "de-address__lead-icon");
+            addressEl.appendChild(leadIcon);
+
+            const crumbs = this.doc.createElement("div");
+            crumbs.className = "de-breadcrumbs";
+            const segments = buildBreadcrumbSegments(tab.location, {
+                home: this.t("home"),
+                workspace: this.t("workspace"),
+                searchPrefix: this.t("searchPrefix"),
+            });
+
+            segments.forEach((seg, index) => {
+                const segBtn = this.doc.createElement("button");
+                segBtn.type = "button";
+                segBtn.className = `de-breadcrumb__btn${seg.isCurrent ? " de-breadcrumb__btn--current" : ""}`;
+                segBtn.textContent = seg.label;
+                segBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    if (!seg.isCurrent) {
+                        void this.navigateTo(seg.location);
+                    }
+                });
+                crumbs.appendChild(segBtn);
+
+                if (seg.childrenScope) {
+                    const sepBtn = this.doc.createElement("button");
+                    sepBtn.type = "button";
+                    sepBtn.className = "de-breadcrumb__sep";
+                    sepBtn.appendChild(createSvgIcon(this.doc, "iconRight", "de-breadcrumb__sep-icon"));
+                    sepBtn.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        void this.openBreadcrumbChildrenMenu(sepBtn, seg);
+                    });
+                    crumbs.appendChild(sepBtn);
+                } else if (index < segments.length - 1) {
+                    const sep = createSvgIcon(this.doc, "iconRight", "de-breadcrumb__sep-icon");
+                    crumbs.appendChild(sep);
+                }
+            });
+
+            addressEl.appendChild(crumbs);
+            addressEl.addEventListener("click", (ev) => {
+                if (ev.target === addressEl || ev.target === crumbs) {
+                    this.editingAddress = true;
+                    this.renderNavBar();
+                }
+            });
+        }
+
+        // 右侧搜索框
+        const searchBox = this.doc.createElement("div");
+        searchBox.className = "de-search";
+
+        const searchIcon = createSvgIcon(this.doc, "iconSearch", "de-search__icon");
+        const searchInput = this.doc.createElement("input");
+        searchInput.type = "text";
+        searchInput.className = "de-search__input";
+        const scopeLabel =
+            tab.location.kind === "home" || tab.location.kind === "workspace"
+                ? this.t("searchScopeAll")
+                : getLocationLabel(
+                    tab.location.kind === "search" ? tab.location.scope : tab.location,
+                    {
+                        home: this.t("home"),
+                        workspace: this.t("workspace"),
+                        searchPrefix: this.t("searchPrefix"),
+                    },
+                );
+        searchInput.placeholder = this.t("searchPlaceholder", {scope: scopeLabel});
+        searchInput.value = tab.searchQuery;
+
+        searchInput.addEventListener("input", () => {
+            this.handleSearchInput(searchInput.value);
+        });
+        searchInput.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") {
+                ev.preventDefault();
+                this.triggerSearchImmediate(searchInput.value);
+            } else if (ev.key === "Escape") {
+                ev.preventDefault();
+                this.clearSearch();
+                this.shellEl.focus();
+            }
+        });
+
+        const modeBtn = this.doc.createElement("button");
+        modeBtn.type = "button";
+        modeBtn.className = `de-search__mode${tab.searchRecursive ? " is-active" : ""}`;
+        modeBtn.title = this.t(tab.searchRecursive ? "searchModeRecursive" : "searchModeLocal");
+        modeBtn.appendChild(
+            createSvgIcon(this.doc, tab.searchRecursive ? "iconListTree" : "iconFilter", "de-search__mode-icon"),
+        );
+        modeBtn.addEventListener("click", () => {
+            tab.searchRecursive = !tab.searchRecursive;
+            if (tab.searchQuery.trim()) {
+                this.triggerSearchImmediate(tab.searchQuery);
+            } else {
+                this.renderNavBar();
+            }
+        });
+
+        searchBox.append(searchIcon, searchInput, modeBtn);
+
+        if (tab.searchQuery) {
+            const clearBtn = this.doc.createElement("button");
+            clearBtn.type = "button";
+            clearBtn.className = "de-search__clear";
+            clearBtn.title = this.t("clearSearch");
+            clearBtn.appendChild(createSvgIcon(this.doc, "iconClose", "de-search__clear-icon"));
+            clearBtn.addEventListener("click", () => {
+                this.clearSearch();
+            });
+            searchBox.appendChild(clearBtn);
+        }
+
+        this.navbarEl.append(navBtns, addressEl, searchBox);
+    }
+
+    private createNavButton(
+        iconId: string,
+        title: string,
+        disabled: boolean,
+        onClick: (btn: HTMLButtonElement) => void,
+    ): HTMLButtonElement {
+        const btn = this.doc.createElement("button");
+        btn.type = "button";
+        btn.className = "de-navbar__btn";
+        btn.title = title;
+        btn.setAttribute("aria-label", title);
+        btn.disabled = disabled;
+        btn.appendChild(createSvgIcon(this.doc, iconId, "de-navbar__icon"));
+        btn.addEventListener("click", () => {
+            if (!btn.disabled) {
+                onClick(btn);
+            }
+        });
+        return btn;
+    }
+
+    private formatLocationPathString(location: ExplorerLocation): string {
+        if (location.kind === "home") {
+            return "/";
+        }
+        if (location.kind === "workspace") {
+            return `/${this.t("workspace")}`;
+        }
+        if (location.kind === "notebook") {
+            return `/${location.notebookName}`;
+        }
+        if (location.kind === "doc") {
+            return `/${location.notebookName}${location.hPath}`;
+        }
+        return this.formatLocationPathString(location.scope);
+    }
+
+    private async navigateByPathString(raw: string): Promise<void> {
+        const trimmed = raw.trim();
+        if (!trimmed || trimmed === "/" || trimmed === this.t("home") || trimmed.toLowerCase() === "home") {
+            await this.navigateTo({kind: "home"});
+            return;
+        }
+        const parts = trimmed.split("/").filter(Boolean);
+        if (parts.length === 0) {
+            await this.navigateTo({kind: "home"});
+            return;
+        }
+        if (parts[0] === this.t("workspace") || parts[0].toLowerCase() === "workspace") {
+            if (parts.length === 1) {
+                await this.navigateTo({kind: "workspace"});
+                return;
+            }
+            parts.shift();
+        }
+        const nbSeg = parts[0].toLowerCase();
+        const nb = this.notebooks.find(
+            (n) => n.name.toLowerCase() === nbSeg || n.id.toLowerCase() === nbSeg,
+        );
+        if (!nb) {
+            showMessage(this.t("msgAddressNotFound", {path: raw}), 4000, "error");
+            this.renderNavBar();
+            return;
+        }
+        if (parts.length === 1 || nb.closed) {
+            await this.navigateTo({
+                kind: "notebook",
+                notebookId: nb.id,
+                notebookName: nb.name,
+            });
+            return;
+        }
+
+        let currentPath = "/";
+        let matched: ExplorerEntry | null = null;
+        for (let i = 1; i < parts.length; i++) {
+            const targetSeg = parts[i].toLowerCase();
+            const res = await api.listDocsByPath(nb.id, nb.name, currentPath, this.settings.showHiddenDocs);
+            const found = res.entries.find(
+                (entry) => entry.name.toLowerCase() === targetSeg || entry.id.toLowerCase() === targetSeg,
+            );
+            if (!found) {
+                showMessage(this.t("msgAddressNotFound", {path: raw}), 4000, "error");
+                this.renderNavBar();
+                return;
+            }
+            matched = found;
+            currentPath = found.path;
+        }
+
+        if (matched) {
+            await this.navigateTo({
+                kind: "doc",
+                notebookId: nb.id,
+                notebookName: nb.name,
+                docId: matched.id,
+                docPath: matched.path,
+                docName: matched.name,
+                hPath: matched.hPath,
+            });
+        }
+    }
+
+    private openHistoryMenu(anchor: HTMLElement): void {
+        const tab = this.getActiveTab();
+        const labels = {
+            home: this.t("home"),
+            workspace: this.t("workspace"),
+            searchPrefix: this.t("searchPrefix"),
+        };
+        const items = tab.history
+            .map((loc, idx) => ({loc, idx}))
+            .reverse()
+            .map(({loc, idx}) => ({
+                icon: getLocationIcon(loc),
+                label: getLocationLabel(loc, labels),
+                checked: idx === tab.historyIndex,
+                click: () => {
+                    tab.historyIndex = idx;
+                    tab.location = loc;
+                    tab.selectedIds = [];
+                    tab.selectionAnchorId = null;
+                    void this.loadTabContent(tab);
+                },
+            }));
+        openPopupMenuAtElement(anchor, items, "docs-explorer-history-menu");
+    }
+
+    private async openBreadcrumbChildrenMenu(anchor: HTMLElement, seg: BreadcrumbSegment): Promise<void> {
+        const scope = seg.childrenScope;
+        if (!scope) {
+            return;
+        }
+        try {
+            let items: Array<{icon?: string; label: string; click: () => void}> = [];
+            if (scope.kind === "workspace") {
+                items = this.notebooks.map((nb) => ({
+                    icon: "iconNotebook",
+                    label: nb.closed ? `${nb.name} (${this.t("typeNotebookClosed")})` : nb.name,
+                    click: () => {
+                        void this.navigateTo({
+                            kind: "notebook",
+                            notebookId: nb.id,
+                            notebookName: nb.name,
+                        });
+                    },
+                }));
+            } else if (scope.notebookId) {
+                const nb = this.notebooks.find((n) => n.id === scope.notebookId);
+                if (nb && !nb.closed) {
+                    const res = await api.listDocsByPath(
+                        nb.id,
+                        nb.name,
+                        scope.docPath || "/",
+                        this.settings.showHiddenDocs,
+                    );
+                    items = res.entries.map((entry) => ({
+                        icon: entry.subFileCount > 0 ? "iconFolder" : "iconFile",
+                        label: entry.name,
+                        click: () => {
+                            void this.navigateTo({
+                                kind: "doc",
+                                notebookId: entry.notebookId,
+                                notebookName: entry.notebookName,
+                                docId: entry.id,
+                                docPath: entry.path,
+                                docName: entry.name,
+                                hPath: entry.hPath,
+                            });
+                        },
+                    }));
+                }
+            }
+            if (items.length === 0) {
+                items = [{label: this.t("emptyFolder"), click: () => {}}];
+            }
+            openPopupMenuAtElement(anchor, items, "docs-explorer-crumb-menu");
+        } catch (error) {
+            logger.warn("Breadcrumb children load failed:", error);
+        }
+    }
+
+    private handleSearchInput(value: string): void {
+        const tab = this.getActiveTab();
+        tab.searchQuery = value;
+        if (this.searchDebounceTimer !== null) {
+            window.clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
+
+        if (!value.trim()) {
+            this.clearSearch();
+            return;
+        }
+
+        if (!tab.searchRecursive) {
+            // 仅当前层实时过滤：直接本地重渲染，不发起内核请求
+            this.renderMainPane();
+            this.renderStatusBar();
+            return;
+        }
+
+        this.searchDebounceTimer = window.setTimeout(() => {
+            this.searchDebounceTimer = null;
+            this.triggerSearchImmediate(value);
+        }, 280);
+    }
+
+    private triggerSearchImmediate(rawQuery: string): void {
+        const tab = this.getActiveTab();
+        const query = rawQuery.trim();
+        tab.searchQuery = rawQuery;
+        if (!query) {
+            this.clearSearch();
+            return;
+        }
+        const scope = tab.location.kind === "search" ? tab.location.scope : tab.location;
+        if (!tab.searchRecursive) {
+            if (tab.location.kind === "search") {
+                tab.location = scope;
+                void this.loadTabContent(tab);
+            } else {
+                this.renderMainPane();
+                this.renderStatusBar();
+            }
+            return;
+        }
+
+        const nextLocation: ExplorerLocation = {
+            kind: "search",
+            query,
+            recursive: true,
+            scope,
+        };
+        if (tab.location.kind === "search") {
+            tab.location = nextLocation;
+            tab.history[tab.historyIndex] = nextLocation;
+        } else {
+            const pushed = pushTabHistory(tab.history, tab.historyIndex, nextLocation);
+            tab.history = pushed.history;
+            tab.historyIndex = pushed.historyIndex;
+            tab.location = nextLocation;
+        }
+        void this.loadTabContent(tab);
+    }
+
+    private clearSearch(): void {
+        const tab = this.getActiveTab();
+        if (this.searchDebounceTimer !== null) {
+            window.clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
+        }
+        tab.searchQuery = "";
+        if (tab.location.kind === "search") {
+            const backScope = tab.location.scope;
+            tab.location = backScope;
+            void this.loadTabContent(tab);
+        } else {
+            this.renderNavBar();
+            this.renderMainPane();
+            this.renderStatusBar();
+        }
+    }
+
+    // ==================== 3. Win11 命令栏 ====================
+
+    private renderCommandBar(): void {
+        const tab = this.getActiveTab();
+        const selected = this.getSelectedEntries();
+        const selectedDocs = selected.filter((e) => e.kind === "doc");
+        const single = selected.length === 1 ? selected[0] : null;
+        const canCreateDoc = this.canCreateDocInCurrentLocation();
+
+        this.cmdbarEl.replaceChildren();
+
+        const leftGroup = this.doc.createElement("div");
+        leftGroup.className = "de-cmdbar__group";
+
+        // 新建下拉按钮
+        const newBtn = this.doc.createElement("button");
+        newBtn.type = "button";
+        newBtn.className = "de-cmdbar__btn de-cmdbar__btn--primary";
+        newBtn.appendChild(createSvgIcon(this.doc, "iconAdd", "de-cmdbar__icon"));
+        const newLabel = this.doc.createElement("span");
+        newLabel.textContent = this.t("newItem");
+        newBtn.appendChild(newLabel);
+        newBtn.appendChild(createSvgIcon(this.doc, "iconDown", "de-cmdbar__caret"));
+        newBtn.addEventListener("click", () => {
+            const items = [
+                {
+                    icon: "iconAddDoc",
+                    label: this.t("newDoc"),
+                    disabled: !canCreateDoc,
+                    click: () => void this.promptCreateDoc(),
+                },
+                {
+                    icon: "iconAddDoc",
+                    label: this.t("newSubDoc"),
+                    disabled: !(single && single.kind === "doc"),
+                    click: () => {
+                        if (single && single.kind === "doc") {
+                            void this.promptCreateDoc(single);
+                        }
+                    },
+                },
+                {type: "separator" as const},
+                {
+                    icon: "iconNewNoteBook",
+                    label: this.t("newNotebook"),
+                    click: () => void this.promptCreateNotebook(),
+                },
+            ];
+            openPopupMenuAtElement(newBtn, items, "docs-explorer-new-menu");
+        });
+        leftGroup.appendChild(newBtn);
+
+        leftGroup.appendChild(this.createCmdSeparator());
+
+        // 剪切、复制、粘贴、重命名、打开、复制链接、删除
+        leftGroup.append(
+            this.createCmdIconBtn("iconCut", this.t("cut"), selectedDocs.length === 0, () => {
+                this.setClipboard("cut", selectedDocs);
+            }),
+            this.createCmdIconBtn("iconCopy", this.t("copy"), selectedDocs.length === 0, () => {
+                this.setClipboard("copy", selectedDocs);
+            }),
+            this.createCmdIconBtn(
+                "iconPaste",
+                this.t("paste"),
+                !this.canPaste() || !canCreateDoc,
+                () => {
+                    void this.pasteItems();
+                },
+            ),
+            this.createCmdIconBtn(
+                "iconEdit",
+                this.t("rename"),
+                !(single && (single.kind === "doc" || !single.closed)),
+                () => {
+                    if (single) {
+                        this.startRename(single);
+                    }
+                },
+            ),
+            this.createCmdIconBtn(
+                "iconFile",
+                this.t("openDoc"),
+                !(single && single.kind === "doc"),
+                () => {
+                    if (single && single.kind === "doc") {
+                        this.openDocInSiYuan(single, "default");
+                    }
+                },
+            ),
+            this.createCmdIconBtn(
+                "iconLink",
+                this.t("copyLink"),
+                !(single && single.kind === "doc"),
+                () => {
+                    if (single && single.kind === "doc") {
+                        void this.copyDocLink(single);
+                    }
+                },
+            ),
+            this.createCmdIconBtn(
+                "iconTrashcan",
+                this.t("delete"),
+                selectedDocs.length === 0,
+                () => {
+                    void this.deleteDocs(selectedDocs);
+                },
+                true,
+            ),
+        );
+
+        leftGroup.appendChild(this.createCmdSeparator());
+
+        const actions = this.buildContextMenuActions();
+
+        // 排序菜单按钮
+        const sortBtn = this.createCmdTextBtn("iconSort", this.t("sortMenu"), true, () => {
+            openPopupMenuAtElement(
+                sortBtn,
+                buildSortSubmenu(tab.sortField, tab.sortOrder, tab.groupBy, actions),
+                "docs-explorer-sort-menu",
+            );
+        });
+
+        // 视图菜单按钮
+        const viewBtn = this.createCmdTextBtn("iconLayoutGrid", this.t("viewMenu"), true, () => {
+            openPopupMenuAtElement(
+                viewBtn,
+                buildViewSubmenu(tab.viewMode, tab.compactMode, actions),
+                "docs-explorer-view-menu",
+            );
+        });
+
+        // 更多操作菜单
+        const moreBtn = this.createCmdIconBtn("iconMore", this.t("moreMenu"), false, () => {
+            openPopupMenuAtElement(
+                moreBtn,
+                [
+                    {
+                        icon: "iconSelectAll",
+                        label: this.t("selectAll"),
+                        accelerator: "Ctrl+A",
+                        click: () => this.selectAll(),
+                    },
+                    {
+                        icon: "iconCheck",
+                        label: this.t("invertSelection"),
+                        click: () => this.invertSelection(),
+                    },
+                    {type: "separator"},
+                    {
+                        icon: "iconFocus",
+                        label: this.t("locateInFileTree"),
+                        disabled: !(single && single.kind === "doc"),
+                        click: () => {
+                            if (single && single.kind === "doc") {
+                                void expandDocTree({id: single.id, isSetCurrent: true});
+                            }
+                        },
+                    },
+                    {type: "separator"},
+                    {
+                        icon: "iconSettings",
+                        label: this.t("openSettings"),
+                        click: () => this.onOpenSettings(),
+                    },
+                ],
+                "docs-explorer-more-menu",
+            );
+        });
+
+        leftGroup.append(sortBtn, viewBtn, moreBtn);
+
+        const rightGroup = this.doc.createElement("div");
+        rightGroup.className = "de-cmdbar__group";
+        const detailsBtn = this.createCmdTextBtn(
+            "iconPanelRight",
+            this.t("detailsPane"),
+            false,
+            () => {
+                this.showDetailsPane = !this.showDetailsPane;
+                this.applyPaneWidths();
+                this.renderCommandBar();
+                this.renderDetailsPane();
+                void this.refreshDetailsForSelection();
+            },
+        );
+        if (this.showDetailsPane) {
+            detailsBtn.classList.add("is-active");
+        }
+        rightGroup.appendChild(detailsBtn);
+
+        this.cmdbarEl.append(leftGroup, rightGroup);
+    }
+
+    private createCmdSeparator(): HTMLElement {
+        const sep = this.doc.createElement("span");
+        sep.className = "de-cmdbar__sep";
+        return sep;
+    }
+
+    private createCmdIconBtn(
+        iconId: string,
+        title: string,
+        disabled: boolean,
+        onClick: () => void,
+        danger = false,
+    ): HTMLButtonElement {
+        const btn = this.doc.createElement("button");
+        btn.type = "button";
+        btn.className = `de-cmdbar__btn de-cmdbar__btn--icon${danger ? " de-cmdbar__btn--danger" : ""}`;
+        btn.title = title;
+        btn.setAttribute("aria-label", title);
+        btn.disabled = disabled;
+        btn.appendChild(createSvgIcon(this.doc, iconId, "de-cmdbar__icon"));
+        btn.addEventListener("click", () => {
+            if (!btn.disabled) {
+                onClick();
+            }
+        });
+        return btn;
+    }
+
+    private createCmdTextBtn(
+        iconId: string,
+        label: string,
+        withCaret: boolean,
+        onClick: () => void,
+    ): HTMLButtonElement {
+        const btn = this.doc.createElement("button");
+        btn.type = "button";
+        btn.className = "de-cmdbar__btn";
+        btn.title = label;
+        btn.appendChild(createSvgIcon(this.doc, iconId, "de-cmdbar__icon"));
+        const span = this.doc.createElement("span");
+        span.textContent = label;
+        btn.appendChild(span);
+        if (withCaret) {
+            btn.appendChild(createSvgIcon(this.doc, "iconDown", "de-cmdbar__caret"));
+        }
+        btn.addEventListener("click", onClick);
+        return btn;
+    }
+
+    // ==================== 4. 左侧导航窗格 ====================
+
+    private renderNavPane(): void {
+        const tab = this.getActiveTab();
+        this.navPaneEl.replaceChildren();
+
+        // 主页入口
+        const homeGroup = this.doc.createElement("div");
+        homeGroup.className = "de-nav__section";
+        homeGroup.appendChild(
+            this.createNavRow({
+                label: this.t("home"),
+                icon: "iconStar",
+                isActive: tab.location.kind === "home",
+                depth: 0,
+                onClick: () => void this.navigateTo({kind: "home"}),
+            }),
+        );
+        this.navPaneEl.appendChild(homeGroup);
+
+        // 快速访问固定项
+        if (this.settings.pinnedItems.length > 0) {
+            const qaSection = this.doc.createElement("div");
+            qaSection.className = "de-nav__section";
+
+            const qaTitle = this.doc.createElement("div");
+            qaTitle.className = "de-nav__heading";
+            qaTitle.textContent = this.t("quickAccess");
+            qaSection.appendChild(qaTitle);
+
+            for (const pin of this.settings.pinnedItems) {
+                const nb = this.notebooks.find((n) => n.id === pin.notebookId);
+                const loc: ExplorerLocation =
+                    pin.kind === "notebook"
+                        ? {kind: "notebook", notebookId: pin.notebookId, notebookName: nb?.name || pin.notebookName}
+                        : {
+                            kind: "doc",
+                            notebookId: pin.notebookId,
+                            notebookName: nb?.name || pin.notebookName,
+                            docId: pin.id,
+                            docPath: pin.path,
+                            docName: pin.name,
+                            hPath: pin.hPath,
+                        };
+                const entry: ExplorerEntry = {
+                    id: pin.id,
+                    kind: pin.kind,
+                    notebookId: pin.notebookId,
+                    notebookName: nb?.name || pin.notebookName,
+                    name: pin.kind === "notebook" ? nb?.name || pin.name : pin.name,
+                    path: pin.path,
+                    hPath: pin.hPath,
+                    icon: pin.kind === "notebook" ? nb?.icon || pin.icon : pin.icon,
+                    subFileCount: 0,
+                    size: 0,
+                    hSize: "",
+                    mtime: 0,
+                    ctime: 0,
+                    hMtime: "",
+                    hCtime: "",
+                    sort: 0,
+                    alias: "",
+                    memo: "",
+                    bookmark: "",
+                    tags: [],
+                    closed: pin.kind === "notebook" ? nb?.closed : false,
+                };
+                qaSection.appendChild(
+                    this.createNavRow({
+                        label: entry.name,
+                        customIcon: entry.icon,
+                        icon: pin.kind === "notebook" ? "iconNotebook" : "iconFolder",
+                        isActive: isSameLocation(tab.location, loc),
+                        depth: 0,
+                        dropTarget: {notebookId: pin.notebookId, docPath: pin.path, docId: pin.id, kind: pin.kind},
+                        onClick: () => void this.navigateTo(loc),
+                        onMiddleClick: () => this.openNewExplorerTab(loc),
+                        onContextMenu: (ev) => {
+                            showEntryContextMenu(
+                                this.doc,
+                                {x: ev.clientX, y: ev.clientY},
+                                [entry],
+                                this.buildContextMenuActions(),
+                            );
+                        },
+                    }),
+                );
+            }
+            this.navPaneEl.appendChild(qaSection);
+        }
+
+        // 此工作空间（全部笔记本 + 懒加载文档树）
+        const wsSection = this.doc.createElement("div");
+        wsSection.className = "de-nav__section";
+
+        wsSection.appendChild(
+            this.createNavRow({
+                label: this.t("thisWorkspace"),
+                icon: "iconWorkspace",
+                isActive: tab.location.kind === "workspace",
+                depth: 0,
+                onClick: () => void this.navigateTo({kind: "workspace"}),
+                onMiddleClick: () => this.openNewExplorerTab({kind: "workspace"}),
+            }),
+        );
+
+        for (const nb of this.notebooks) {
+            const expanded = this.expandedNotebookIds.has(nb.id);
+            const nbLoc: ExplorerLocation = {
+                kind: "notebook",
+                notebookId: nb.id,
+                notebookName: nb.name,
+            };
+            const nbEntry = api.notebookToEntry(nb);
+            const nbKey = `nb:${nb.id}`;
+            const nbState = this.navTreeState.get(nbKey);
+
+            wsSection.appendChild(
+                this.createNavRow({
+                    label: nb.closed ? `${nb.name}` : nb.name,
+                    customIcon: nb.icon,
+                    icon: "iconNotebook",
+                    isActive: isSameLocation(tab.location, nbLoc),
+                    depth: 1,
+                    muted: nb.closed,
+                    hasExpander: !nb.closed,
+                    expanded,
+                    dropTarget: nb.closed
+                        ? undefined
+                        : {notebookId: nb.id, docPath: "/", docId: nb.id, kind: "notebook"},
+                    onToggleExpand: () => void this.toggleNotebookNavNode(nb),
+                    onClick: () => void this.navigateTo(nbLoc),
+                    onMiddleClick: () => this.openNewExplorerTab(nbLoc),
+                    onContextMenu: (ev) => {
+                        showEntryContextMenu(
+                            this.doc,
+                            {x: ev.clientX, y: ev.clientY},
+                            [nbEntry],
+                            this.buildContextMenuActions(),
+                        );
+                    },
+                }),
+            );
+
+            if (expanded && !nb.closed && nbState?.children) {
+                this.appendNavDocChildren(wsSection, nbState.children, 2);
+            }
+        }
+
+        this.navPaneEl.appendChild(wsSection);
+    }
+
+    private appendNavDocChildren(
+        parentEl: HTMLElement,
+        children: ExplorerEntry[],
+        depth: number,
+    ): void {
+        const tab = this.getActiveTab();
+        for (const child of children) {
+            const nodeKey = `doc:${child.id}`;
+            const state = this.navTreeState.get(nodeKey);
+            const expanded = Boolean(state?.expanded);
+            const loc: ExplorerLocation = {
+                kind: "doc",
+                notebookId: child.notebookId,
+                notebookName: child.notebookName,
+                docId: child.id,
+                docPath: child.path,
+                docName: child.name,
+                hPath: child.hPath,
+            };
+
+            parentEl.appendChild(
+                this.createNavRow({
+                    label: child.name,
+                    customIcon: child.icon,
+                    icon: child.subFileCount > 0 ? "iconFolder" : "iconFile",
+                    isActive: isSameLocation(tab.location, loc),
+                    depth,
+                    hasExpander: child.subFileCount > 0,
+                    expanded,
+                    dropTarget: {
+                        notebookId: child.notebookId,
+                        docPath: child.path,
+                        docId: child.id,
+                        kind: "doc",
+                    },
+                    onToggleExpand: () => void this.toggleDocNavNode(child),
+                    onClick: () => void this.navigateTo(loc),
+                    onMiddleClick: () => this.openNewExplorerTab(loc),
+                    onContextMenu: (ev) => {
+                        showEntryContextMenu(
+                            this.doc,
+                            {x: ev.clientX, y: ev.clientY},
+                            [child],
+                            this.buildContextMenuActions(),
+                        );
+                    },
+                }),
+            );
+
+            if (expanded && state?.children) {
+                this.appendNavDocChildren(parentEl, state.children, depth + 1);
+            }
+        }
+    }
+
+    private createNavRow(options: {
+        label: string;
+        icon: string;
+        customIcon?: string;
+        isActive: boolean;
+        depth: number;
+        muted?: boolean;
+        hasExpander?: boolean;
+        expanded?: boolean;
+        dropTarget?: {notebookId: string; docPath: string; docId: string; kind: "notebook" | "doc"};
+        onToggleExpand?: () => void;
+        onClick: () => void;
+        onMiddleClick?: () => void;
+        onContextMenu?: (ev: MouseEvent) => void;
+    }): HTMLElement {
+        const row = this.doc.createElement("div");
+        row.className = `de-nav__row${options.isActive ? " de-nav__row--active" : ""}${options.muted ? " is-muted" : ""}`;
+        row.style.paddingLeft = `${8 + options.depth * 14}px`;
+
+        const expander = this.doc.createElement("span");
+        expander.className = `de-nav__expander${options.expanded ? " is-expanded" : ""}`;
+        if (options.hasExpander) {
+            expander.appendChild(createSvgIcon(this.doc, "iconRight", "de-nav__expander-icon"));
+            expander.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                options.onToggleExpand?.();
+            });
+        }
+        row.appendChild(expander);
+
+        if (options.customIcon) {
+            row.appendChild(renderItemIconElement(this.doc, options.customIcon, options.icon, "de-nav__icon"));
+        } else {
+            const iconWrap = this.doc.createElement("span");
+            iconWrap.className = "de-nav__icon";
+            iconWrap.appendChild(createSvgIcon(this.doc, options.icon, "de-item-icon__svg"));
+            row.appendChild(iconWrap);
+        }
+
+        const labelEl = this.doc.createElement("span");
+        labelEl.className = "de-nav__label";
+        labelEl.textContent = options.label;
+        row.appendChild(labelEl);
+
+        row.addEventListener("click", options.onClick);
+        if (options.onMiddleClick) {
+            row.addEventListener("auxclick", (ev) => {
+                if (ev.button === 1) {
+                    ev.preventDefault();
+                    options.onMiddleClick?.();
+                }
+            });
+        }
+        if (options.onContextMenu) {
+            row.addEventListener("contextmenu", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                options.onContextMenu?.(ev);
+            });
+        }
+
+        if (options.dropTarget) {
+            const dt = options.dropTarget;
+            this.bindDropTarget(row, dt.notebookId, dt.docPath, dt.docId);
+        }
+
+        return row;
+    }
+
+    private async toggleNotebookNavNode(nb: NotebookSummary): Promise<void> {
+        if (nb.closed) {
+            return;
+        }
+        if (this.expandedNotebookIds.has(nb.id)) {
+            this.expandedNotebookIds.delete(nb.id);
+            this.renderNavPane();
+            return;
+        }
+        this.expandedNotebookIds.add(nb.id);
+        const key = `nb:${nb.id}`;
+        const existing = this.navTreeState.get(key);
+        if (!existing || existing.children === null) {
+            this.navTreeState.set(key, {expanded: true, loading: true, children: null});
+            this.renderNavPane();
+            try {
+                const res = await api.listDocsByPath(nb.id, nb.name, "/", this.settings.showHiddenDocs);
+                this.navTreeState.set(key, {expanded: true, loading: false, children: res.entries});
+            } catch (error) {
+                logger.warn("Nav notebook expand failed:", error);
+                this.navTreeState.set(key, {expanded: true, loading: false, children: []});
+            }
+        }
+        this.renderNavPane();
+    }
+
+    private async toggleDocNavNode(docEntry: ExplorerEntry): Promise<void> {
+        const key = `doc:${docEntry.id}`;
+        const current = this.navTreeState.get(key);
+        if (current?.expanded) {
+            current.expanded = false;
+            this.renderNavPane();
+            return;
+        }
+        const state: NavTreeNodeState = current ?? {expanded: true, loading: true, children: null};
+        state.expanded = true;
+        this.navTreeState.set(key, state);
+        if (state.children === null) {
+            state.loading = true;
+            this.renderNavPane();
+            try {
+                const res = await api.listDocsByPath(
+                    docEntry.notebookId,
+                    docEntry.notebookName,
+                    docEntry.path,
+                    this.settings.showHiddenDocs,
+                );
+                state.children = res.entries;
+            } catch (error) {
+                logger.warn("Nav doc expand failed:", error);
+                state.children = [];
+            } finally {
+                state.loading = false;
+            }
+        }
+        this.renderNavPane();
+    }
+
+    // ==================== 5. 主内容区（主页三分区 + 8 种视图 + 框选/拖拽） ====================
+
+    private renderMainPane(): void {
+        const tab = this.getActiveTab();
+        this.mainEl.replaceChildren();
+
+        // 若处于父文档目录下，顶部提供"打开当前父文档"便捷上下文条
+        if (tab.location.kind === "doc") {
+            const loc = tab.location;
+            const parentBar = this.doc.createElement("div");
+            parentBar.className = "de-parent-bar";
+
+            const info = this.doc.createElement("div");
+            info.className = "de-parent-bar__info";
+            info.appendChild(createSvgIcon(this.doc, "iconFileText", "de-parent-bar__icon"));
+            const title = this.doc.createElement("span");
+            title.textContent = loc.docName;
+            info.appendChild(title);
+
+            const btns = this.doc.createElement("div");
+            btns.className = "de-parent-bar__actions";
+
+            const openCurrentBtn = this.doc.createElement("button");
+            openCurrentBtn.type = "button";
+            openCurrentBtn.className = "b3-button b3-button--outline de-parent-bar__btn";
+            openCurrentBtn.textContent = this.t("openCurrentParentDoc");
+            openCurrentBtn.addEventListener("click", () => {
+                this.openDocById(loc.docId, "default");
+            });
+
+            const openSplitBtn = this.doc.createElement("button");
+            openSplitBtn.type = "button";
+            openSplitBtn.className = "b3-button b3-button--text de-parent-bar__btn";
+            openSplitBtn.textContent = this.t("openRightSplit");
+            openSplitBtn.addEventListener("click", () => {
+                this.openDocById(loc.docId, "split-right");
+            });
+
+            btns.append(openCurrentBtn, openSplitBtn);
+            parentBar.append(info, btns);
+            this.mainEl.appendChild(parentBar);
+        }
+
+        const contentArea = this.doc.createElement("div");
+        contentArea.className = `de-content${tab.compactMode ? " is-compact" : ""}`;
+        this.mainEl.appendChild(contentArea);
+
+        // 空白处点击清除选区 + 右键菜单 + 鼠标框选
+        this.bindMainAreaInteractions(contentArea, tab);
+
+        if (tab.loading) {
+            const loading = this.doc.createElement("div");
+            loading.className = "de-empty";
+            loading.textContent = this.t("loading");
+            contentArea.appendChild(loading);
+            return;
+        }
+
+        if (tab.error) {
+            const errBox = this.doc.createElement("div");
+            errBox.className = "de-empty";
+            errBox.textContent = tab.error;
+            contentArea.appendChild(errBox);
+            return;
+        }
+
+        if (tab.location.kind === "home" && tab.homeData) {
+            this.renderHomeContent(contentArea, tab, tab.homeData);
+            return;
+        }
+
+        const entries = this.getAllVisibleEntries(tab);
+        if (entries.length === 0) {
+            const empty = this.doc.createElement("div");
+            empty.className = "de-empty";
+            empty.textContent = this.t(tab.location.kind === "search" || tab.searchQuery ? "emptySearch" : "emptyFolder");
+            contentArea.appendChild(empty);
+            return;
+        }
+
+        const groups = groupEntries(entries, tab.groupBy, {
+            notebooks: this.t("groupNotebooks"),
+            folders: this.t("groupFolders"),
+            docs: this.t("groupDocs"),
+            today: this.t("groupToday"),
+            thisWeek: this.t("groupThisWeek"),
+            thisMonth: this.t("groupThisMonth"),
+            earlier: this.t("groupEarlier"),
+            unknownDate: this.t("groupUnknownDate"),
+        });
+
+        if (tab.viewMode === "details") {
+            this.renderDetailsTable(contentArea, tab, groups);
+        } else {
+            this.renderGridOrListView(contentArea, tab, groups);
+        }
+    }
+
+    private renderHomeContent(container: HTMLElement, tab: ExplorerTabState, home: HomeData): void {
+        const q = tab.searchQuery.trim();
+        const sections: Array<{key: string; title: string; items: ExplorerEntry[]; mode: "cards" | "rows"}> = [
+            {
+                key: "quickAccess",
+                title: this.t("quickAccess"),
+                items: q ? filterEntriesLocal(home.quickAccess, q) : home.quickAccess,
+                mode: "cards",
+            },
+            {
+                key: "favorites",
+                title: this.t("favorites"),
+                items: q ? filterEntriesLocal(home.favorites, q) : home.favorites,
+                mode: "rows",
+            },
+            {
+                key: "recent",
+                title: this.t("recentDocs"),
+                items: q ? filterEntriesLocal(home.recent, q) : home.recent,
+                mode: "rows",
+            },
+        ];
+
+        const wrap = this.doc.createElement("div");
+        wrap.className = "de-home";
+
+        for (const section of sections) {
+            const collapsed = this.homeCollapsedSections.has(section.key);
+            const secEl = this.doc.createElement("section");
+            secEl.className = "de-home__section";
+
+            const header = this.doc.createElement("button");
+            header.type = "button";
+            header.className = "de-home__header";
+            const chevron = createSvgIcon(
+                this.doc,
+                collapsed ? "iconRight" : "iconDown",
+                "de-home__chevron",
+            );
+            const title = this.doc.createElement("span");
+            title.textContent = `${section.title} (${section.items.length})`;
+            header.append(chevron, title);
+            header.addEventListener("click", () => {
+                if (this.homeCollapsedSections.has(section.key)) {
+                    this.homeCollapsedSections.delete(section.key);
+                } else {
+                    this.homeCollapsedSections.add(section.key);
+                }
+                this.renderMainPane();
+            });
+            secEl.appendChild(header);
+
+            if (!collapsed) {
+                if (section.items.length === 0) {
+                    const empty = this.doc.createElement("div");
+                    empty.className = "de-home__empty";
+                    empty.textContent = this.t("emptyHomeSection");
+                    secEl.appendChild(empty);
+                } else if (section.mode === "cards") {
+                    const grid = this.doc.createElement("div");
+                    grid.className = "de-view de-view--tiles";
+                    for (const item of section.items) {
+                        grid.appendChild(this.createItemCard(item, "tiles", tab));
+                    }
+                    secEl.appendChild(grid);
+                } else {
+                    const list = this.doc.createElement("div");
+                    list.className = "de-home__rows";
+                    for (const item of section.items) {
+                        list.appendChild(this.createHomeDocRow(item, tab));
+                    }
+                    secEl.appendChild(list);
+                }
+            }
+            wrap.appendChild(secEl);
+        }
+
+        container.appendChild(wrap);
+    }
+
+    private createHomeDocRow(entry: ExplorerEntry, tab: ExplorerTabState): HTMLElement {
+        const isSelected = tab.selectedIds.includes(entry.id);
+        const isCut = this.isEntryCut(entry);
+        const row = this.doc.createElement("div");
+        row.className = `de-home-row de-selectable${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
+        row.dataset.entryId = entry.id;
+
+        row.appendChild(
+            renderItemIconElement(
+                this.doc,
+                entry.icon,
+                entry.kind === "notebook" ? "iconNotebook" : "iconFile",
+                "de-home-row__icon",
+            ),
+        );
+
+        const nameCol = this.doc.createElement("div");
+        nameCol.className = "de-home-row__name";
+        nameCol.textContent = entry.name;
+
+        const pathCol = this.doc.createElement("div");
+        pathCol.className = "de-home-row__path";
+        pathCol.textContent = `${entry.notebookName}${entry.hPath}`;
+
+        const timeCol = this.doc.createElement("div");
+        timeCol.className = "de-home-row__time";
+        timeCol.textContent = entry.hMtime;
+
+        row.append(nameCol, pathCol, timeCol);
+        this.bindEntryInteractions(row, entry);
+        return row;
+    }
+
+    private renderDetailsTable(
+        container: HTMLElement,
+        tab: ExplorerTabState,
+        groups: Array<{key: string; label: string; entries: ExplorerEntry[]}>,
+    ): void {
+        const isSearch = tab.location.kind === "search";
+        const cols = isSearch
+            ? [
+                ...DEFAULT_DETAIL_COL_ORDER,
+                {key: "path" as const, labelKey: "colPath"},
+            ]
+            : DEFAULT_DETAIL_COL_ORDER;
+
+        const table = this.doc.createElement("div");
+        table.className = "de-details-table";
+
+        const thead = this.doc.createElement("div");
+        thead.className = `de-details-table__head${isSearch ? " has-path-col" : ""}`;
+        for (const col of cols) {
+            const cell = this.doc.createElement("button");
+            cell.type = "button";
+            cell.className = `de-details-table__th de-col--${col.key}`;
+            const span = this.doc.createElement("span");
+            span.textContent = this.t(col.labelKey);
+            cell.appendChild(span);
+
+            if (col.field) {
+                if (tab.sortField === col.field) {
+                    cell.classList.add("is-sorted");
+                    cell.appendChild(
+                        createSvgIcon(
+                            this.doc,
+                            tab.sortOrder === "asc" ? "iconUp" : "iconDown",
+                            "de-details-table__sort-icon",
+                        ),
+                    );
+                }
+                const field = col.field;
+                cell.addEventListener("click", () => {
+                    const nextOrder: SortOrder =
+                        tab.sortField === field && tab.sortOrder === "asc" ? "desc" : "asc";
+                    tab.sortField = field;
+                    tab.sortOrder = nextOrder;
+                    this.renderMainPane();
+                });
+            }
+            thead.appendChild(cell);
+        }
+        table.appendChild(thead);
+
+        for (const group of groups) {
+            if (group.label) {
+                table.appendChild(this.createGroupHeader(group.label, group.entries.length));
+            }
+            for (const entry of group.entries) {
+                const isSelected = tab.selectedIds.includes(entry.id);
+                const isCut = this.isEntryCut(entry);
+                const row = this.doc.createElement("div");
+                row.className = `de-details-table__row de-selectable${isSearch ? " has-path-col" : ""}${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
+                row.dataset.entryId = entry.id;
+
+                // 名称列（支持原地重命名）
+                const nameCell = this.doc.createElement("div");
+                nameCell.className = "de-details-table__td de-col--name";
+                nameCell.appendChild(
+                    renderItemIconElement(
+                        this.doc,
+                        entry.icon,
+                        this.getDefaultEntryIcon(entry),
+                        "de-details-table__icon",
+                    ),
+                );
+                nameCell.appendChild(this.createEntryTitleNode(entry));
+
+                const mtimeCell = this.doc.createElement("div");
+                mtimeCell.className = "de-details-table__td de-col--mtime";
+                mtimeCell.textContent = entry.hMtime;
+
+                const typeCell = this.doc.createElement("div");
+                typeCell.className = "de-details-table__td de-col--type";
+                typeCell.textContent = this.getEntryTypeLabel(entry);
+
+                const subCell = this.doc.createElement("div");
+                subCell.className = "de-details-table__td de-col--subFileCount";
+                subCell.textContent = entry.subFileCount > 0 ? String(entry.subFileCount) : "";
+
+                const sizeCell = this.doc.createElement("div");
+                sizeCell.className = "de-details-table__td de-col--size";
+                sizeCell.textContent = entry.kind === "doc" ? entry.hSize : "";
+
+                row.append(nameCell, mtimeCell, typeCell, subCell, sizeCell);
+
+                if (isSearch) {
+                    const pathCell = this.doc.createElement("div");
+                    pathCell.className = "de-details-table__td de-col--path";
+                    pathCell.textContent = `${entry.notebookName}${entry.hPath}`;
+                    pathCell.title = pathCell.textContent;
+                    row.appendChild(pathCell);
+                }
+
+                this.bindEntryInteractions(row, entry);
+                table.appendChild(row);
+            }
+        }
+
+        container.appendChild(table);
+    }
+
+    private renderGridOrListView(
+        container: HTMLElement,
+        tab: ExplorerTabState,
+        groups: Array<{key: string; label: string; entries: ExplorerEntry[]}>,
+    ): void {
+        for (const group of groups) {
+            if (group.label) {
+                container.appendChild(this.createGroupHeader(group.label, group.entries.length));
+            }
+            const grid = this.doc.createElement("div");
+            grid.className = `de-view de-view--${tab.viewMode}`;
+            for (const entry of group.entries) {
+                grid.appendChild(this.createItemCard(entry, tab.viewMode, tab));
+            }
+            container.appendChild(grid);
+        }
+    }
+
+    private createItemCard(entry: ExplorerEntry, viewMode: ViewMode, tab: ExplorerTabState): HTMLElement {
+        const isSelected = tab.selectedIds.includes(entry.id);
+        const isCut = this.isEntryCut(entry);
+        const card = this.doc.createElement("div");
+        card.className = `de-card de-card--${viewMode} de-selectable${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
+        card.dataset.entryId = entry.id;
+
+        const iconWrap = renderItemIconElement(
+            this.doc,
+            entry.icon,
+            this.getDefaultEntryIcon(entry),
+            "de-card__icon",
+        );
+        if (entry.subFileCount > 0 && entry.kind === "doc") {
+            const badge = this.doc.createElement("span");
+            badge.className = "de-card__badge";
+            badge.textContent = String(entry.subFileCount);
+            iconWrap.appendChild(badge);
+        }
+        card.appendChild(iconWrap);
+
+        const body = this.doc.createElement("div");
+        body.className = "de-card__body";
+        body.appendChild(this.createEntryTitleNode(entry, "de-card__name"));
+
+        if (viewMode === "tiles" || viewMode === "content") {
+            const meta = this.doc.createElement("div");
+            meta.className = "de-card__meta";
+            if (entry.kind === "notebook") {
+                meta.textContent = this.getEntryTypeLabel(entry);
+            } else {
+                const parts = [
+                    entry.subFileCount > 0 ? this.t("subDocCount", {count: entry.subFileCount}) : this.t("typeDoc"),
+                    entry.hSize,
+                    entry.hMtime,
+                ].filter(Boolean);
+                meta.textContent = parts.join(" · ");
+            }
+            body.appendChild(meta);
+        }
+
+        if (viewMode === "content" && (entry.hPath || entry.memo)) {
+            const extra = this.doc.createElement("div");
+            extra.className = "de-card__extra";
+            extra.textContent = entry.memo || `${entry.notebookName}${entry.hPath}`;
+            body.appendChild(extra);
+        }
+
+        card.appendChild(body);
+        this.bindEntryInteractions(card, entry);
+        return card;
+    }
+
+    private createGroupHeader(label: string, count: number): HTMLElement {
+        const header = this.doc.createElement("div");
+        header.className = "de-group-header";
+        const text = this.doc.createElement("span");
+        text.className = "de-group-header__title";
+        text.textContent = `${label} (${count})`;
+        const line = this.doc.createElement("span");
+        line.className = "de-group-header__line";
+        header.append(text, line);
+        return header;
+    }
+
+    private createEntryTitleNode(entry: ExplorerEntry, className = "de-item-name"): HTMLElement {
+        if (this.renamingId === entry.id) {
+            const input = this.doc.createElement("input");
+            input.type = "text";
+            input.className = "de-rename-input";
+            input.value = entry.name;
+
+            let finished = false;
+            const commit = (): void => {
+                if (finished) {
+                    return;
+                }
+                finished = true;
+                const nextTitle = input.value.trim();
+                this.renamingId = null;
+                if (!nextTitle || nextTitle === entry.name) {
+                    if (!nextTitle) {
+                        showMessage(this.t("msgCannotRenameEmpty"), 3000, "error");
+                    }
+                    this.renderMainPane();
+                    return;
+                }
+                void this.performRename(entry, nextTitle);
+            };
+
+            input.addEventListener("click", (ev) => ev.stopPropagation());
+            input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+            input.addEventListener("keydown", (ev) => {
+                ev.stopPropagation();
+                if (ev.key === "Enter") {
+                    ev.preventDefault();
+                    commit();
+                } else if (ev.key === "Escape") {
+                    ev.preventDefault();
+                    finished = true;
+                    this.renamingId = null;
+                    this.renderMainPane();
+                }
+            });
+            input.addEventListener("blur", commit);
+            queueMicrotask(() => {
+                input.focus();
+                input.select();
+            });
+            return input;
+        }
+
+        const span = this.doc.createElement("span");
+        span.className = className;
+        span.textContent = entry.name;
+        span.title = entry.name;
+        return span;
+    }
+
+    private getDefaultEntryIcon(entry: ExplorerEntry): string {
+        if (entry.kind === "notebook") {
+            return "iconNotebook";
+        }
+        return entry.subFileCount > 0 ? "iconFolder" : "iconFile";
+    }
+
+    private getEntryTypeLabel(entry: ExplorerEntry): string {
+        if (entry.kind === "notebook") {
+            return this.t(entry.closed ? "typeNotebookClosed" : "typeNotebook");
+        }
+        return this.t(entry.subFileCount > 0 ? "typeFolderDoc" : "typeDoc");
+    }
+
+    private isEntryCut(entry: ExplorerEntry): boolean {
+        return Boolean(
+            this.clipboard
+            && this.clipboard.mode === "cut"
+            && this.clipboard.items.some((item) => item.id === entry.id),
+        );
+    }
+
+    private bindEntryInteractions(el: HTMLElement, entry: ExplorerEntry): void {
+        el.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (this.renamingId && this.renamingId !== entry.id) {
+                return;
+            }
+            this.handleEntryClick(entry, ev);
+            this.shellEl.focus();
+        });
+
+        el.addEventListener("dblclick", (ev) => {
+            ev.stopPropagation();
+            this.handleEntryDoubleClick(entry);
+        });
+
+        el.addEventListener("auxclick", (ev) => {
+            if (ev.button === 1) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (entry.kind === "doc") {
+                    this.openDocInSiYuan(entry, "new-tab");
+                } else {
+                    this.openNewExplorerTab({
+                        kind: "notebook",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.notebookName,
+                    });
+                }
+            }
+        });
+
+        el.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const tab = this.getActiveTab();
+            if (!tab.selectedIds.includes(entry.id)) {
+                tab.selectedIds = [entry.id];
+                tab.selectionAnchorId = entry.id;
+                this.syncSelectionClasses();
+                this.renderCommandBar();
+                this.renderStatusBar();
+                void this.refreshDetailsForSelection();
+            }
+            const selected = this.getSelectedEntries();
+            showEntryContextMenu(
+                this.doc,
+                {x: ev.clientX, y: ev.clientY},
+                selected.length > 0 ? selected : [entry],
+                this.buildContextMenuActions(),
+            );
+        });
+
+        // HTML5 拖拽移动（仅对文档开放）
+        if (entry.kind === "doc") {
+            el.draggable = true;
+            el.addEventListener("dragstart", (ev) => {
+                const tab = this.getActiveTab();
+                if (!tab.selectedIds.includes(entry.id)) {
+                    tab.selectedIds = [entry.id];
+                    tab.selectionAnchorId = entry.id;
+                }
+                const selectedDocs = this.getSelectedEntries().filter((item) => item.kind === "doc");
+                this.dragSelectionIds = selectedDocs.map((item) => item.id);
+                if (ev.dataTransfer) {
+                    ev.dataTransfer.effectAllowed = "move";
+                    ev.dataTransfer.setData("text/plain", this.dragSelectionIds.join(","));
+                }
+            });
+            el.addEventListener("dragend", () => {
+                this.dragSelectionIds = [];
+                this.clearDropHighlights();
+            });
+        }
+
+        if (entry.kind === "doc" || (entry.kind === "notebook" && !entry.closed)) {
+            this.bindDropTarget(
+                el,
+                entry.notebookId,
+                entry.kind === "notebook" ? "/" : entry.path,
+                entry.kind === "notebook" ? entry.notebookId : entry.id,
+            );
+        }
+    }
+
+    private bindDropTarget(
+        el: HTMLElement,
+        targetNotebookId: string,
+        targetDocPath: string,
+        targetId: string,
+    ): void {
+        el.addEventListener("dragover", (ev) => {
+            if (this.dragSelectionIds.length === 0) {
+                return;
+            }
+            const sources = this.resolveEntriesByIds(this.dragSelectionIds);
+            if (isInvalidMoveTarget(sources, targetNotebookId, targetDocPath)) {
+                return;
+            }
+            ev.preventDefault();
+            if (ev.dataTransfer) {
+                ev.dataTransfer.dropEffect = "move";
+            }
+            el.classList.add("is-drop-target");
+        });
+
+        el.addEventListener("dragleave", () => {
+            el.classList.remove("is-drop-target");
+        });
+
+        el.addEventListener("drop", (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            el.classList.remove("is-drop-target");
+            const ids = [...this.dragSelectionIds];
+            this.dragSelectionIds = [];
+            if (ids.length === 0) {
+                return;
+            }
+            const sources = this.resolveEntriesByIds(ids);
+            if (isInvalidMoveTarget(sources, targetNotebookId, targetDocPath)) {
+                showMessage(this.t("msgMoveInvalid"), 3000, "error");
+                return;
+            }
+            void this.moveDocsToTarget(sources, targetId);
+        });
+    }
+
+    private clearDropHighlights(): void {
+        this.shellEl.querySelectorAll(".is-drop-target").forEach((node) => {
+            node.classList.remove("is-drop-target");
+        });
+    }
+
+    private resolveEntriesByIds(ids: string[]): ExplorerEntry[] {
+        const tab = this.getActiveTab();
+        const visible = this.getAllVisibleEntries(tab);
+        const map = new Map(visible.map((item) => [item.id, item]));
+        return ids.map((id) => map.get(id)).filter((item): item is ExplorerEntry => Boolean(item));
+    }
+
+    private bindMainAreaInteractions(contentArea: HTMLElement, tab: ExplorerTabState): void {
+        contentArea.addEventListener("contextmenu", (ev) => {
+            ev.preventDefault();
+            showBlankContextMenu(
+                {x: ev.clientX, y: ev.clientY},
+                {
+                    location: tab.location,
+                    viewMode: tab.viewMode,
+                    compactMode: tab.compactMode,
+                    sortField: tab.sortField,
+                    sortOrder: tab.sortOrder,
+                    groupBy: tab.groupBy,
+                },
+                this.buildContextMenuActions(),
+            );
+        });
+
+        // 鼠标左键框选（Marquee）
+        contentArea.addEventListener("mousedown", (downEvent) => {
+            if (downEvent.button !== 0) {
+                return;
+            }
+            const target = downEvent.target as HTMLElement | null;
+            if (target?.closest(".de-selectable, .de-home__header, .de-details-table__head, input, button")) {
+                return;
+            }
+
+            this.shellEl.focus();
+            const additive = downEvent.ctrlKey || downEvent.metaKey;
+            const baseSelected = additive ? new Set(tab.selectedIds) : new Set<string>();
+            if (!additive) {
+                tab.selectedIds = [];
+                tab.selectionAnchorId = null;
+                this.syncSelectionClasses();
+                this.renderCommandBar();
+                this.renderStatusBar();
+            }
+
+            const startClientX = downEvent.clientX;
+            const startClientY = downEvent.clientY;
+            let marqueeEl: HTMLElement | null = null;
+            let active = false;
+
+            const onMouseMove = (moveEvent: MouseEvent): void => {
+                const dx = moveEvent.clientX - startClientX;
+                const dy = moveEvent.clientY - startClientY;
+                if (!active && Math.hypot(dx, dy) < 6) {
+                    return;
+                }
+                if (!active) {
+                    active = true;
+                    marqueeEl = this.doc.createElement("div");
+                    marqueeEl.className = "de-marquee";
+                    this.doc.body.appendChild(marqueeEl);
+                }
+                const left = Math.min(startClientX, moveEvent.clientX);
+                const top = Math.min(startClientY, moveEvent.clientY);
+                const width = Math.abs(dx);
+                const height = Math.abs(dy);
+                if (marqueeEl) {
+                    marqueeEl.style.left = `${left}px`;
+                    marqueeEl.style.top = `${top}px`;
+                    marqueeEl.style.width = `${width}px`;
+                    marqueeEl.style.height = `${height}px`;
+                }
+
+                const nextSet = new Set(baseSelected);
+                const itemEls = contentArea.querySelectorAll<HTMLElement>(".de-selectable");
+                itemEls.forEach((itemEl) => {
+                    const rect = itemEl.getBoundingClientRect();
+                    const intersects = !(
+                        rect.right < left
+                        || rect.left > left + width
+                        || rect.bottom < top
+                        || rect.top > top + height
+                    );
+                    const entryId = itemEl.dataset.entryId;
+                    if (intersects && entryId) {
+                        nextSet.add(entryId);
+                    }
+                });
+                tab.selectedIds = [...nextSet];
+                this.syncSelectionClasses();
+                this.renderStatusBar();
+            };
+
+            const onMouseUp = (): void => {
+                this.doc.removeEventListener("mousemove", onMouseMove);
+                this.doc.removeEventListener("mouseup", onMouseUp);
+                if (marqueeEl) {
+                    marqueeEl.remove();
+                    marqueeEl = null;
+                }
+                this.renderCommandBar();
+                this.renderStatusBar();
+                void this.refreshDetailsForSelection();
+            };
+
+            this.doc.addEventListener("mousemove", onMouseMove);
+            this.doc.addEventListener("mouseup", onMouseUp);
+        });
+    }
+
+    private handleEntryClick(entry: ExplorerEntry, event: MouseEvent): void {
+        const tab = this.getActiveTab();
+        const orderedIds = this.getAllVisibleEntries(tab).map((e) => e.id);
+        const isCtrl = event.ctrlKey || event.metaKey;
+
+        if (event.shiftKey) {
+            tab.selectedIds = computeRangeSelection(orderedIds, tab.selectionAnchorId, entry.id);
+            if (!tab.selectionAnchorId) {
+                tab.selectionAnchorId = entry.id;
+            }
+        } else if (isCtrl) {
+            if (tab.selectedIds.includes(entry.id)) {
+                tab.selectedIds = tab.selectedIds.filter((id) => id !== entry.id);
+            } else {
+                tab.selectedIds = [...tab.selectedIds, entry.id];
+            }
+            tab.selectionAnchorId = entry.id;
+        } else {
+            tab.selectedIds = [entry.id];
+            tab.selectionAnchorId = entry.id;
+        }
+
+        this.syncSelectionClasses();
+        this.renderCommandBar();
+        this.renderStatusBar();
+        void this.refreshDetailsForSelection();
+    }
+
+    private handleEntryDoubleClick(entry: ExplorerEntry): void {
+        if (entry.kind === "notebook") {
+            if (entry.closed) {
+                void this.openClosedNotebook(entry);
+                return;
+            }
+            void this.navigateTo({
+                kind: "notebook",
+                notebookId: entry.notebookId,
+                notebookName: entry.notebookName,
+            });
+            return;
+        }
+
+        if (entry.subFileCount > 0 && this.settings.doubleClickMode === "enter-folder") {
+            void this.navigateTo({
+                kind: "doc",
+                notebookId: entry.notebookId,
+                notebookName: entry.notebookName,
+                docId: entry.id,
+                docPath: entry.path,
+                docName: entry.name,
+                hPath: entry.hPath,
+            });
+            return;
+        }
+
+        this.openDocInSiYuan(entry, "default");
+    }
+
+    private syncSelectionClasses(): void {
+        const tab = this.getActiveTab();
+        const selected = new Set(tab.selectedIds);
+        this.mainEl.querySelectorAll<HTMLElement>(".de-selectable").forEach((el) => {
+            const id = el.dataset.entryId || "";
+            el.classList.toggle("is-selected", selected.has(id));
+        });
+    }
+
+    // ==================== 6. 右侧详情与摘要预览窗格 ====================
+
+    private async refreshDetailsForSelection(): Promise<void> {
+        if (!this.showDetailsPane || this.destroyed) {
+            return;
+        }
+        const selected = this.getSelectedEntries();
+        if (selected.length !== 1) {
+            this.currentDetail = null;
+            this.currentDetailEntry = null;
+            this.detailLoading = false;
+            this.renderDetailsPane();
+            return;
+        }
+
+        const single = selected[0];
+        this.currentDetailEntry = single;
+        if (single.kind === "notebook") {
+            this.currentDetail = null;
+            this.detailLoading = false;
+            this.renderDetailsPane();
+            return;
+        }
+
+        const seq = ++this.detailRequestSeq;
+        this.detailLoading = true;
+        this.renderDetailsPane();
+        try {
+            const detail = await api.getDocDetail(single.id, single);
+            if (this.destroyed || seq !== this.detailRequestSeq) {
+                return;
+            }
+            this.currentDetail = detail;
+        } catch (error) {
+            logger.warn("Failed to load doc detail:", error);
+            if (seq === this.detailRequestSeq) {
+                this.currentDetail = null;
+            }
+        } finally {
+            if (!this.destroyed && seq === this.detailRequestSeq) {
+                this.detailLoading = false;
+                this.renderDetailsPane();
+            }
+        }
+    }
+
+    private renderDetailsPane(): void {
+        if (!this.showDetailsPane) {
+            return;
+        }
+        this.detailsPaneEl.replaceChildren();
+        const selected = this.getSelectedEntries();
+
+        if (selected.length === 0) {
+            const empty = this.doc.createElement("div");
+            empty.className = "de-details__empty";
+            empty.appendChild(createSvgIcon(this.doc, "iconInfo", "de-details__empty-icon"));
+            const text = this.doc.createElement("p");
+            text.textContent = this.t("detailsNoSelection");
+            empty.appendChild(text);
+            this.detailsPaneEl.appendChild(empty);
+            return;
+        }
+
+        if (selected.length > 1) {
+            const multi = this.doc.createElement("div");
+            multi.className = "de-details__multi";
+            multi.appendChild(createSvgIcon(this.doc, "iconFiles", "de-details__hero-icon"));
+            const title = this.doc.createElement("h3");
+            title.textContent = this.t("detailsMultiSelected", {count: selected.length});
+            const totalBytes = selected.reduce((sum, item) => sum + item.size, 0);
+            const sub = this.doc.createElement("p");
+            sub.className = "de-details__muted";
+            sub.textContent = this.t("detailsMultiTotalSize", {
+                size: totalBytes > 0 ? `${Math.round(totalBytes / 1024)} KB` : "0 B",
+            });
+            multi.append(title, sub);
+            this.detailsPaneEl.appendChild(multi);
+            return;
+        }
+
+        const entry = this.currentDetailEntry ?? selected[0];
+        const header = this.doc.createElement("div");
+        header.className = "de-details__header";
+        header.appendChild(
+            renderItemIconElement(
+                this.doc,
+                this.currentDetail?.icon || entry.icon,
+                this.getDefaultEntryIcon(entry),
+                "de-details__hero",
+            ),
+        );
+
+        const titleEl = this.doc.createElement("h3");
+        titleEl.className = "de-details__title";
+        titleEl.textContent = this.currentDetail?.title || entry.name;
+        header.appendChild(titleEl);
+
+        const subType = this.doc.createElement("div");
+        subType.className = "de-details__subtitle";
+        subType.textContent = this.getEntryTypeLabel(entry);
+        header.appendChild(subType);
+
+        if (entry.kind === "doc") {
+            const actions = this.doc.createElement("div");
+            actions.className = "de-details__actions";
+
+            const openBtn = this.doc.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "b3-button b3-button--outline de-details__action-btn";
+            openBtn.textContent = this.t("openDoc");
+            openBtn.addEventListener("click", () => this.openDocInSiYuan(entry, "default"));
+            actions.appendChild(openBtn);
+
+            if (entry.subFileCount > 0) {
+                const enterBtn = this.doc.createElement("button");
+                enterBtn.type = "button";
+                enterBtn.className = "b3-button b3-button--text de-details__action-btn";
+                enterBtn.textContent = this.t("enterFolder");
+                enterBtn.addEventListener("click", () => {
+                    void this.navigateTo({
+                        kind: "doc",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.notebookName,
+                        docId: entry.id,
+                        docPath: entry.path,
+                        docName: entry.name,
+                        hPath: entry.hPath,
+                    });
+                });
+                actions.appendChild(enterBtn);
+            }
+            header.appendChild(actions);
+        }
+
+        this.detailsPaneEl.appendChild(header);
+
+        // 元信息属性表
+        const propsSection = this.doc.createElement("div");
+        propsSection.className = "de-details__section";
+        const propsHeading = this.doc.createElement("div");
+        propsHeading.className = "de-details__section-title";
+        propsHeading.textContent = this.t("detailsProperties");
+        propsSection.appendChild(propsHeading);
+
+        const propList = this.doc.createElement("dl");
+        propList.className = "de-details__props";
+
+        const detail = this.currentDetail;
+        const rows: Array<[string, string]> =
+            entry.kind === "notebook"
+                ? [
+                    [this.t("detailsNotebook"), entry.notebookName],
+                    [this.t("detailsDocId"), entry.id],
+                ]
+                : [
+                    [this.t("detailsNotebook"), detail?.notebookName || entry.notebookName],
+                    [this.t("detailsPath"), detail?.hPath || entry.hPath],
+                    [this.t("detailsModified"), detail?.hMtime || entry.hMtime],
+                    [this.t("detailsCreated"), detail?.hCtime || entry.hCtime],
+                    [this.t("colSubDocs"), String(detail?.subFileCount ?? entry.subFileCount)],
+                    [this.t("detailsRefs"), detail ? String(detail.refCount) : "—"],
+                    [this.t("detailsAlias"), detail?.alias || entry.alias],
+                    [this.t("detailsBookmark"), detail?.bookmark || entry.bookmark],
+                    [this.t("detailsMemo"), detail?.memo || entry.memo],
+                    [this.t("detailsDocId"), entry.id],
+                ];
+
+        for (const [k, v] of rows) {
+            if (!v) {
+                continue;
+            }
+            const dt = this.doc.createElement("dt");
+            dt.textContent = k;
+            const dd = this.doc.createElement("dd");
+            dd.textContent = v;
+            dd.title = v;
+            propList.append(dt, dd);
+        }
+
+        const tags = detail?.tags ?? entry.tags;
+        if (tags.length > 0) {
+            const dt = this.doc.createElement("dt");
+            dt.textContent = this.t("detailsTags");
+            const dd = this.doc.createElement("dd");
+            dd.className = "de-details__tags";
+            for (const tag of tags) {
+                const chip = this.doc.createElement("span");
+                chip.className = "de-tag-chip";
+                chip.textContent = `#${tag}`;
+                dd.appendChild(chip);
+            }
+            propList.append(dt, dd);
+        }
+
+        propsSection.appendChild(propList);
+        this.detailsPaneEl.appendChild(propsSection);
+
+        // 正文摘要预览
+        if (entry.kind === "doc") {
+            const previewSection = this.doc.createElement("div");
+            previewSection.className = "de-details__section de-details__section--preview";
+            const previewTitle = this.doc.createElement("div");
+            previewTitle.className = "de-details__section-title";
+            previewTitle.textContent = this.t("detailsPreview");
+            previewSection.appendChild(previewTitle);
+
+            const body = this.doc.createElement("div");
+            body.className = "de-details__preview-text";
+            if (this.detailLoading) {
+                body.textContent = this.t("loading");
+            } else {
+                body.textContent = detail?.previewText || this.t("detailsNoPreview");
+            }
+            previewSection.appendChild(body);
+            this.detailsPaneEl.appendChild(previewSection);
+        }
+    }
+
+    // ==================== 7. 底部状态栏 ====================
+
+    private renderStatusBar(): void {
+        const tab = this.getActiveTab();
+        const visible = this.getAllVisibleEntries(tab);
+        this.statusbarEl.replaceChildren();
+
+        const left = this.doc.createElement("div");
+        left.className = "de-statusbar__left";
+        const parts = [this.t("itemsCount", {count: visible.length})];
+        if (tab.selectedIds.length > 0) {
+            parts.push(this.t("selectedCount", {count: tab.selectedIds.length}));
+        }
+        if (tab.loading) {
+            parts.push(this.t("loading"));
+        }
+        left.textContent = parts.join("  |  ");
+
+        const right = this.doc.createElement("div");
+        right.className = "de-statusbar__right";
+
+        const detailsBtn = this.doc.createElement("button");
+        detailsBtn.type = "button";
+        detailsBtn.className = `de-statusbar__view-btn${tab.viewMode === "details" ? " is-active" : ""}`;
+        detailsBtn.title = this.t("viewDetails");
+        detailsBtn.appendChild(createSvgIcon(this.doc, "iconList", "de-statusbar__icon"));
+        detailsBtn.addEventListener("click", () => {
+            tab.viewMode = "details";
+            this.renderMainPane();
+            this.renderStatusBar();
+        });
+
+        const largeBtn = this.doc.createElement("button");
+        largeBtn.type = "button";
+        largeBtn.className = `de-statusbar__view-btn${tab.viewMode === "large-icons" ? " is-active" : ""}`;
+        largeBtn.title = this.t("viewLargeIcons");
+        largeBtn.appendChild(createSvgIcon(this.doc, "iconLayoutGrid", "de-statusbar__icon"));
+        largeBtn.addEventListener("click", () => {
+            tab.viewMode = "large-icons";
+            this.renderMainPane();
+            this.renderStatusBar();
+        });
+
+        right.append(detailsBtn, largeBtn);
+        this.statusbarEl.append(left, right);
+    }
+
+    // ==================== 导航与操作动作 ====================
+
+    private async navigateTo(location: ExplorerLocation): Promise<void> {
+        const tab = this.getActiveTab();
+        this.editingAddress = false;
+        this.renamingId = null;
+        if (location.kind !== "search") {
+            tab.searchQuery = "";
+        }
+        const pushed = pushTabHistory(tab.history, tab.historyIndex, location);
+        tab.history = pushed.history;
+        tab.historyIndex = pushed.historyIndex;
+        tab.location = location;
+        tab.selectedIds = [];
+        tab.selectionAnchorId = null;
+        await this.loadTabContent(tab);
+    }
+
+    private goBack(): void {
+        const tab = this.getActiveTab();
+        if (!canGoBack(tab.historyIndex)) {
+            return;
+        }
+        tab.historyIndex -= 1;
+        tab.location = tab.history[tab.historyIndex];
+        tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
+        tab.selectedIds = [];
+        tab.selectionAnchorId = null;
+        void this.loadTabContent(tab);
+    }
+
+    private goForward(): void {
+        const tab = this.getActiveTab();
+        if (!canGoForward(tab.history, tab.historyIndex)) {
+            return;
+        }
+        tab.historyIndex += 1;
+        tab.location = tab.history[tab.historyIndex];
+        tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
+        tab.selectedIds = [];
+        tab.selectionAnchorId = null;
+        void this.loadTabContent(tab);
+    }
+
+    private goUp(): void {
+        const tab = this.getActiveTab();
+        const parent = getParentLocation(tab.location);
+        if (parent) {
+            void this.navigateTo(parent);
+        }
+    }
+
+    private async refreshActiveTab(): Promise<void> {
+        await this.reloadNotebooks();
+        await this.loadTabContent(this.getActiveTab());
+    }
+
+    private canCreateDocInCurrentLocation(): boolean {
+        const loc = this.getActiveTab().location;
+        if (loc.kind === "notebook") {
+            const nb = this.notebooks.find((n) => n.id === loc.notebookId);
+            return Boolean(nb && !nb.closed);
+        }
+        return loc.kind === "doc";
+    }
+
+    private canPaste(): boolean {
+        return Boolean(this.clipboard && this.clipboard.items.length > 0);
+    }
+
+    private setClipboard(mode: "copy" | "cut", items: ExplorerEntry[]): void {
+        if (items.length === 0) {
+            return;
+        }
+        this.clipboard = {mode, items: [...items]};
+        showMessage(
+            this.t(mode === "copy" ? "msgCopiedItems" : "msgCutItems", {count: items.length}),
+            2500,
+        );
+        this.renderCommandBar();
+        this.renderMainPane();
+    }
+
+    private selectAll(): void {
+        const tab = this.getActiveTab();
+        const ordered = this.getAllVisibleEntries(tab);
+        tab.selectedIds = ordered.map((e) => e.id);
+        tab.selectionAnchorId = ordered[0]?.id ?? null;
+        this.syncSelectionClasses();
+        this.renderCommandBar();
+        this.renderStatusBar();
+        void this.refreshDetailsForSelection();
+    }
+
+    private invertSelection(): void {
+        const tab = this.getActiveTab();
+        const current = new Set(tab.selectedIds);
+        const ordered = this.getAllVisibleEntries(tab);
+        tab.selectedIds = ordered.filter((e) => !current.has(e.id)).map((e) => e.id);
+        tab.selectionAnchorId = tab.selectedIds[0] ?? null;
+        this.syncSelectionClasses();
+        this.renderCommandBar();
+        this.renderStatusBar();
+        void this.refreshDetailsForSelection();
+    }
+
+    private openDocInSiYuan(entry: ExplorerEntry, mode: "default" | "new-tab" | "split-right"): void {
+        this.openDocById(entry.id, mode);
+    }
+
+    private openDocById(docId: string, mode: "default" | "new-tab" | "split-right"): void {
+        if (mode === "split-right") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, position: "right"});
+        } else if (mode === "new-tab") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, openNewTab: true});
+        } else {
+            void openTab({app: this.plugin.app, doc: {id: docId}});
+        }
+        if (this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+            this.onRequestClose?.();
+        }
+    }
+
+    private async openClosedNotebook(entry: ExplorerEntry): Promise<void> {
+        try {
+            await api.openNotebook(entry.notebookId);
+            await this.reloadNotebooks();
+            await this.navigateTo({
+                kind: "notebook",
+                notebookId: entry.notebookId,
+                notebookName: entry.notebookName,
+            });
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private closeNotebookWithConfirm(entry: ExplorerEntry): void {
+        confirm(
+            this.t("confirmCloseNotebookTitle"),
+            this.t("confirmCloseNotebook", {name: entry.name}),
+            () => {
+                void (async () => {
+                    try {
+                        await api.closeNotebook(entry.notebookId);
+                        await this.refreshActiveTab();
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                    }
+                })();
+            },
+        );
+    }
+
+    private async promptCreateDoc(targetEntry?: ExplorerEntry): Promise<void> {
+        let notebookId = "";
+        let parentPath = "/";
+
+        if (targetEntry) {
+            notebookId = targetEntry.notebookId;
+            parentPath = targetEntry.kind === "notebook" ? "/" : targetEntry.path;
+        } else {
+            const loc = this.getActiveTab().location;
+            if (loc.kind === "notebook") {
+                notebookId = loc.notebookId;
+                parentPath = "/";
+            } else if (loc.kind === "doc") {
+                notebookId = loc.notebookId;
+                parentPath = loc.docPath;
+            }
+        }
+
+        if (!notebookId) {
+            return;
+        }
+        const nb = this.notebooks.find((n) => n.id === notebookId);
+        if (nb?.closed) {
+            showMessage(this.t("msgReadOnlyNotebookClosed"), 3500, "error");
+            return;
+        }
+
+        openInputDialog({
+            title: this.t("promptNewDocTitle"),
+            value: this.t("promptDefaultDocName"),
+            onConfirm: (value, dialog) => {
+                const title = value.trim();
+                if (!title) {
+                    showMessage(this.t("msgCannotRenameEmpty"), 3000, "error");
+                    return;
+                }
+                void (async () => {
+                    try {
+                        await api.createDoc(notebookId, parentPath, title, "");
+                        dialog.destroy();
+                        showMessage(this.t("msgCreatedDoc", {name: title}), 2500);
+                        await this.loadTabContent(this.getActiveTab());
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                    }
+                })();
+            },
+        });
+    }
+
+    private promptCreateNotebook(): void {
+        openInputDialog({
+            title: this.t("promptNewNotebookTitle"),
+            value: this.t("promptDefaultNotebookName"),
+            onConfirm: (value, dialog) => {
+                const name = value.trim();
+                if (!name) {
+                    showMessage(this.t("msgCannotRenameEmpty"), 3000, "error");
+                    return;
+                }
+                void (async () => {
+                    try {
+                        await api.createNotebook(name);
+                        dialog.destroy();
+                        showMessage(this.t("msgCreatedNotebook", {name}), 2500);
+                        await this.refreshActiveTab();
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                    }
+                })();
+            },
+        });
+    }
+
+    private startRename(entry: ExplorerEntry): void {
+        if (entry.kind === "notebook" && entry.closed) {
+            showMessage(this.t("msgReadOnlyNotebookClosed"), 3000, "error");
+            return;
+        }
+        this.renamingId = entry.id;
+        this.renderMainPane();
+    }
+
+    private async performRename(entry: ExplorerEntry, nextTitle: string): Promise<void> {
+        try {
+            if (entry.kind === "notebook") {
+                await api.renameNotebook(entry.notebookId, nextTitle);
+                await this.reloadNotebooks();
+            } else {
+                await api.renameDoc(entry.notebookId, entry.path, nextTitle);
+            }
+            showMessage(this.t("msgRenamed", {name: nextTitle}), 2500);
+            await this.loadTabContent(this.getActiveTab());
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            this.renderMainPane();
+        }
+    }
+
+    private deleteDocs(entries: ExplorerEntry[]): void {
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (docs.length === 0) {
+            return;
+        }
+        const message =
+            docs.length === 1
+                ? this.t("confirmDeleteSingle", {name: docs[0].name})
+                : this.t("confirmDeleteMulti", {count: docs.length});
+        confirm(
+            this.t("confirmDeleteTitle"),
+            message,
+            () => {
+                void (async () => {
+                    try {
+                        for (const item of docs) {
+                            await api.removeDoc(item.notebookId, item.path);
+                        }
+                        showMessage(this.t("msgDeleted", {count: docs.length}), 2500);
+                        await this.loadTabContent(this.getActiveTab());
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                    }
+                })();
+            },
+            undefined,
+            true,
+        );
+    }
+
+    private async pasteItems(targetEntry?: ExplorerEntry): Promise<void> {
+        if (!this.clipboard || this.clipboard.items.length === 0) {
+            return;
+        }
+        let targetNotebookId = "";
+        let targetParentPath = "/";
+        let targetDocId: string | undefined;
+
+        if (targetEntry) {
+            targetNotebookId = targetEntry.notebookId;
+            if (targetEntry.kind === "notebook") {
+                targetParentPath = "/";
+                targetDocId = targetEntry.notebookId;
+            } else {
+                targetParentPath = targetEntry.path;
+                targetDocId = targetEntry.id;
+            }
+        } else {
+            const loc = this.getActiveTab().location;
+            if (loc.kind === "notebook") {
+                targetNotebookId = loc.notebookId;
+                targetParentPath = "/";
+                targetDocId = loc.notebookId;
+            } else if (loc.kind === "doc") {
+                targetNotebookId = loc.notebookId;
+                targetParentPath = loc.docPath;
+                targetDocId = loc.docId;
+            }
+        }
+
+        if (!targetNotebookId || !targetDocId) {
+            return;
+        }
+
+        const items = this.clipboard.items.filter((e) => e.kind === "doc");
+        if (items.length === 0) {
+            return;
+        }
+
+        try {
+            if (this.clipboard.mode === "cut") {
+                if (isInvalidMoveTarget(items, targetNotebookId, targetParentPath)) {
+                    showMessage(this.t("msgMoveInvalid"), 3500, "error");
+                    return;
+                }
+                await api.moveDocsByID(
+                    items.map((i) => i.id),
+                    targetDocId,
+                );
+                this.clipboard = null;
+                showMessage(this.t("msgMoved", {count: items.length}), 2500);
+            } else {
+                const res = await api.pasteCopiedDocs(
+                    items,
+                    targetNotebookId,
+                    targetParentPath,
+                    targetDocId,
+                );
+                if (res.childrenSkipped) {
+                    showMessage(this.t("msgPasteChildrenSkipped"), 4500);
+                } else {
+                    showMessage(this.t("msgPasted"), 2500);
+                }
+            }
+            this.navTreeState.clear();
+            await this.loadTabContent(this.getActiveTab());
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private async moveDocsToTarget(sources: ExplorerEntry[], targetId: string): Promise<void> {
+        try {
+            await api.moveDocsByID(
+                sources.map((s) => s.id),
+                targetId,
+            );
+            this.navTreeState.clear();
+            showMessage(this.t("msgMoved", {count: sources.length}), 2500);
+            await this.loadTabContent(this.getActiveTab());
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private async copyDocLink(entry: ExplorerEntry): Promise<void> {
+        const ok = await copyPlainText(this.doc, `[${entry.name}](siyuan://blocks/${entry.id})`);
+        if (ok) {
+            showMessage(this.t("msgLinkCopied"), 2000);
+        }
+    }
+
+    private async copyBlockRef(entry: ExplorerEntry): Promise<void> {
+        const ok = await copyPlainText(this.doc, `((${entry.id} '${entry.name}'))`);
+        if (ok) {
+            showMessage(this.t("msgRefCopied"), 2000);
+        }
+    }
+
+    private isPinned(entry: ExplorerEntry): boolean {
+        return this.settings.pinnedItems.some(
+            (pin) => pin.kind === entry.kind && pin.id === entry.id,
+        );
+    }
+
+    private async togglePin(entry: ExplorerEntry): Promise<void> {
+        const exists = this.isPinned(entry);
+        let nextPins: PinnedItem[];
+        if (exists) {
+            nextPins = this.settings.pinnedItems.filter(
+                (pin) => !(pin.kind === entry.kind && pin.id === entry.id),
+            );
+        } else {
+            nextPins = [
+                ...this.settings.pinnedItems,
+                {
+                    kind: entry.kind,
+                    id: entry.id,
+                    notebookId: entry.notebookId,
+                    notebookName: entry.notebookName,
+                    name: entry.name,
+                    path: normalizeDocPath(entry.path),
+                    hPath: entry.hPath,
+                    icon: entry.icon,
+                },
+            ];
+        }
+        try {
+            const next = await this.store.update({pinnedItems: nextPins});
+            this.settings = next;
+            showMessage(this.t(exists ? "msgUnpinned" : "msgPinned"), 2000);
+            this.renderNavPane();
+            if (this.getActiveTab().location.kind === "home") {
+                await this.loadTabContent(this.getActiveTab());
+            }
+        } catch {
+            // 写盘失败已在 SettingsStore 提示
+        }
+    }
+
+    private buildContextMenuActions(): ContextMenuActions {
+        const tab = this.getActiveTab();
+        return {
+            t: (key) => this.t(key),
+            canCreateDoc: () => this.canCreateDocInCurrentLocation(),
+            canPaste: () => this.canPaste(),
+            isPinned: (entry) => this.isPinned(entry),
+            onOpenDoc: (entry, mode) => this.openDocInSiYuan(entry, mode),
+            onEnterFolder: (entry) => {
+                if (entry.kind === "notebook") {
+                    void this.navigateTo({
+                        kind: "notebook",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.notebookName,
+                    });
+                } else {
+                    void this.navigateTo({
+                        kind: "doc",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.notebookName,
+                        docId: entry.id,
+                        docPath: entry.path,
+                        docName: entry.name,
+                        hPath: entry.hPath,
+                    });
+                }
+            },
+            onCreateDoc: (asChildOf) => void this.promptCreateDoc(asChildOf),
+            onCreateNotebook: () => this.promptCreateNotebook(),
+            onCut: (entries) => this.setClipboard("cut", entries),
+            onCopy: (entries) => this.setClipboard("copy", entries),
+            onPaste: (target) => void this.pasteItems(target),
+            onRename: (entry) => this.startRename(entry),
+            onDelete: (entries) => this.deleteDocs(entries),
+            onCopyLink: (entry) => void this.copyDocLink(entry),
+            onCopyBlockRef: (entry) => void this.copyBlockRef(entry),
+            onTogglePin: (entry) => void this.togglePin(entry),
+            onRevealInTree: (entry) => void expandDocTree({id: entry.id, isSetCurrent: true}),
+            onOpenNotebook: (entry) => void this.openClosedNotebook(entry),
+            onCloseNotebook: (entry) => this.closeNotebookWithConfirm(entry),
+            onRefresh: () => void this.refreshActiveTab(),
+            onSelectAll: () => this.selectAll(),
+            onInvertSelection: () => this.invertSelection(),
+            onSetViewMode: (mode: ViewMode) => {
+                tab.viewMode = mode;
+                this.renderMainPane();
+                this.renderStatusBar();
+            },
+            onToggleCompact: () => {
+                tab.compactMode = !tab.compactMode;
+                this.renderMainPane();
+            },
+            onSetSort: (field: SortField, order: SortOrder) => {
+                tab.sortField = field;
+                tab.sortOrder = order;
+                this.renderMainPane();
+            },
+            onSetGroupBy: (groupBy: GroupBy) => {
+                tab.groupBy = groupBy;
+                this.renderMainPane();
+            },
+            onOpenSettings: () => this.onOpenSettings(),
+        };
+    }
+
+    /** 辅助：保留对 createSimpleMenu 的引用校验（如有其他菜单场景可扩展）。 */
+    public static readonly createMenuHelper = createSimpleMenu;
+}
+
+export {stripSyExt};

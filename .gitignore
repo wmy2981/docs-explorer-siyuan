@@ -1,0 +1,12 @@
+node_modules/
+dist/
+package.zip
+/index.js
+/index.css
+/kernel.js
+/i18n/
+*.local.md
+.DS_Store
+Thumbs.db
+coverage/
+RELEASE_NOTES.md

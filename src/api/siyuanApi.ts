@@ -1,0 +1,506 @@
+import {fetchSyncPost, type Bookmark, type FileTreeFile, type Notebook, type SearchBlock} from "siyuan";
+import {buildRecursiveSearchSql} from "../state/explorerLogic";
+import type {
+    DocDetailData,
+    ExplorerEntry,
+    ExplorerLocation,
+    NotebookSummary,
+} from "../types";
+import {
+    escapeSqlString,
+    extractMarkdownSummary,
+    formatBytes,
+    formatTimestamp,
+    normalizeDocPath,
+    parseIalAttributes,
+    parseSiyuanTime,
+    stripSyExt,
+} from "../utils/format";
+import {logger} from "../utils/logger";
+
+type ApiResponse<T> = {
+    code: number;
+    msg: string;
+    data: T;
+};
+
+async function postApi<T>(url: string, data?: Record<string, unknown>): Promise<T> {
+    const syncPost = fetchSyncPost as unknown as (
+        endpoint: string,
+        payload?: Record<string, unknown>,
+    ) => Promise<ApiResponse<T> | undefined>;
+    const res = await syncPost(url, data ?? {});
+    if (!res || typeof res.code !== "number") {
+        throw new Error(`Invalid response from ${url}`);
+    }
+    if (res.code !== 0) {
+        throw new Error(res.msg || `API ${url} failed with code ${res.code}`);
+    }
+    return res.data;
+}
+
+function mapNotebook(nb: Notebook): NotebookSummary {
+    return {
+        id: nb.id,
+        name: nb.name,
+        icon: nb.icon || "",
+        closed: Boolean(nb.closed),
+        encrypted: Boolean(nb.encrypted),
+        sort: nb.sort ?? 0,
+        sortMode: nb.sortMode ?? 0,
+    };
+}
+
+export function notebookToEntry(nb: NotebookSummary): ExplorerEntry {
+    return {
+        id: nb.id,
+        kind: "notebook",
+        notebookId: nb.id,
+        notebookName: nb.name,
+        name: nb.name,
+        path: "/",
+        hPath: `/${nb.name}`,
+        icon: nb.icon || "",
+        subFileCount: 0,
+        size: 0,
+        hSize: "",
+        mtime: 0,
+        ctime: 0,
+        hMtime: "",
+        hCtime: "",
+        sort: nb.sort,
+        alias: "",
+        memo: "",
+        bookmark: "",
+        tags: [],
+        closed: nb.closed,
+        encrypted: nb.encrypted,
+    };
+}
+
+function mapFileTreeFile(
+    file: FileTreeFile,
+    notebookId: string,
+    notebookName: string,
+    parentHPath: string,
+    parentPath: string,
+): ExplorerEntry {
+    const cleanName = stripSyExt(file.name || "") || file.id;
+    const prefix = parentHPath && parentHPath !== "/" ? parentHPath : "";
+    const hPath = `${prefix}/${cleanName}`;
+    return {
+        id: file.id,
+        kind: "doc",
+        notebookId,
+        notebookName,
+        name: cleanName,
+        path: normalizeDocPath(file.path),
+        hPath,
+        icon: file.icon || "",
+        subFileCount: file.subFileCount ?? 0,
+        size: file.size ?? 0,
+        hSize: file.hSize || formatBytes(file.size ?? 0),
+        mtime: parseSiyuanTime(file.mtime),
+        ctime: parseSiyuanTime(file.ctime),
+        hMtime: file.hMtime || formatTimestamp(file.mtime),
+        hCtime: file.hCtime || formatTimestamp(file.ctime),
+        sort: file.sort ?? 0,
+        alias: file.alias || "",
+        memo: file.memo || "",
+        bookmark: file.bookmark || "",
+        tags: [],
+        parentPath: normalizeDocPath(parentPath),
+    };
+}
+
+function mapSqlDocRow(
+    row: Record<string, unknown>,
+    notebookNames: Map<string, string>,
+): ExplorerEntry {
+    const id = String(row.id ?? "");
+    const notebookId = String(row.box ?? "");
+    const docPath = normalizeDocPath(String(row.path ?? "/"));
+    const hPath = String(row.hpath ?? "");
+    const titleFromHPath = hPath.split("/").filter(Boolean).pop() || "";
+    const name = stripSyExt(String(row.content ?? "") || titleFromHPath || id);
+    const ial = parseIalAttributes(typeof row.ial === "string" ? row.ial : "");
+    const updatedRaw = typeof row.updated === "string" || typeof row.updated === "number" ? row.updated : "";
+    const createdRaw = typeof row.created === "string" || typeof row.created === "number" ? row.created : "";
+    const tagStr = String(row.tag ?? ial.tags ?? "");
+    const tags = tagStr
+        .split(/[\s,]+/)
+        .map((t) => t.replace(/^#/, "").replace(/#$/, "").trim())
+        .filter(Boolean);
+    const slashIdx = docPath.lastIndexOf("/");
+    const parentStem = slashIdx > 0 ? docPath.slice(0, slashIdx) : "/";
+    const parentPath = parentStem === "/" ? "/" : `${parentStem}.sy`;
+
+    return {
+        id,
+        kind: "doc",
+        notebookId,
+        notebookName: notebookNames.get(notebookId) || notebookId,
+        name,
+        path: docPath,
+        hPath: hPath || `/${name}`,
+        icon: ial.icon || "",
+        subFileCount: 0,
+        size: 0,
+        hSize: "",
+        mtime: parseSiyuanTime(updatedRaw),
+        ctime: parseSiyuanTime(createdRaw),
+        hMtime: formatTimestamp(updatedRaw),
+        hCtime: formatTimestamp(createdRaw),
+        sort: 0,
+        alias: String(row.alias ?? ""),
+        memo: String(row.memo ?? ""),
+        bookmark: ial.bookmark || "",
+        tags,
+        parentPath,
+    };
+}
+
+/** 列出工作空间内所有笔记本。 */
+export async function listNotebooks(): Promise<NotebookSummary[]> {
+    const data = await postApi<{notebooks?: Array<Notebook | null> | null}>("/api/notebook/lsNotebooks");
+    const list = (data?.notebooks ?? []).filter((nb): nb is Notebook => Boolean(nb));
+    return list.map(mapNotebook);
+}
+
+/** 创建新笔记本（安全笔记本管理）。 */
+export async function createNotebook(name: string): Promise<NotebookSummary> {
+    const data = await postApi<{notebook?: Notebook | null}>("/api/notebook/createNotebook", {name});
+    if (!data?.notebook) {
+        throw new Error("Notebook creation returned empty payload");
+    }
+    return mapNotebook(data.notebook);
+}
+
+/** 重命名笔记本。 */
+export async function renameNotebook(notebook: string, name: string): Promise<void> {
+    await postApi("/api/notebook/renameNotebook", {notebook, name});
+}
+
+/** 打开已关闭的笔记本。 */
+export async function openNotebook(notebook: string): Promise<void> {
+    await postApi("/api/notebook/openNotebook", {notebook});
+}
+
+/** 关闭笔记本（不删除数据）。 */
+export async function closeNotebook(notebook: string): Promise<void> {
+    await postApi("/api/notebook/closeNotebook", {notebook});
+}
+
+/** 读取指定路径的人类可读路径。 */
+export async function getHPathByPath(notebook: string, docPath: string): Promise<string> {
+    const data = await postApi<string>("/api/filetree/getHPathByPath", {
+        notebook,
+        path: normalizeDocPath(docPath),
+    });
+    return typeof data === "string" ? data : "/";
+}
+
+/** 按文档 ID 读取人类可读路径。 */
+export async function getHPathByID(id: string): Promise<string> {
+    const data = await postApi<string>("/api/filetree/getHPathByID", {id});
+    return typeof data === "string" ? data : "";
+}
+
+/** 列出指定笔记本或父文档下的直接子文档。 */
+export async function listDocsByPath(
+    notebookId: string,
+    notebookName: string,
+    docPath: string,
+    showHidden = false,
+): Promise<{entries: ExplorerEntry[]; parentHPath: string}> {
+    const normalizedPath = normalizeDocPath(docPath);
+    const [listData, parentHPath] = await Promise.all([
+        postApi<{files?: Array<FileTreeFile | null> | null}>("/api/filetree/listDocsByPath", {
+            notebook: notebookId,
+            path: normalizedPath,
+            ignoreMaxListHint: true,
+            showHidden,
+        }),
+        normalizedPath === "/" ? Promise.resolve("") : getHPathByPath(notebookId, normalizedPath).catch(() => ""),
+    ]);
+
+    const files = (listData?.files ?? []).filter((f): f is FileTreeFile => Boolean(f));
+    const entries = files.map((file) =>
+        mapFileTreeFile(file, notebookId, notebookName, parentHPath, normalizedPath),
+    );
+    return {entries, parentHPath};
+}
+
+/** 在指定笔记本与父文档路径下新建空白文档。 */
+export async function createDoc(
+    notebookId: string,
+    parentPath: string,
+    title: string,
+    markdown = "",
+): Promise<string> {
+    const safeTitle = title.trim().replace(/[\\/]/g, " ") || "Untitled";
+    const normalizedParent = normalizeDocPath(parentPath);
+    let targetHPath = `/${safeTitle}`;
+    if (normalizedParent !== "/") {
+        const parentHPath = await getHPathByPath(notebookId, normalizedParent);
+        const cleanParent = parentHPath.replace(/\/+$/, "");
+        targetHPath = cleanParent ? `${cleanParent}/${safeTitle}` : `/${safeTitle}`;
+    }
+    const result = await postApi<string | {reason?: string}>("/api/filetree/createDocWithMd", {
+        notebook: notebookId,
+        path: targetHPath,
+        markdown,
+    });
+    if (typeof result !== "string") {
+        throw new Error(result?.reason || "createDocWithMd returned unsupported target");
+    }
+    return result;
+}
+
+/** 重命名文档。 */
+export async function renameDoc(notebookId: string, docPath: string, title: string): Promise<void> {
+    await postApi("/api/filetree/renameDoc", {
+        notebook: notebookId,
+        path: normalizeDocPath(docPath),
+        title,
+    });
+}
+
+/** 删除文档（及子文档，由调用方负责前置二次确认）。 */
+export async function removeDoc(notebookId: string, docPath: string): Promise<void> {
+    await postApi("/api/filetree/removeDoc", {
+        notebook: notebookId,
+        path: normalizeDocPath(docPath),
+    });
+}
+
+/** 通过文档 ID 移动文档到目标文档或目标笔记本根目录。 */
+export async function moveDocsByID(fromIDs: string[], toID: string): Promise<void> {
+    if (fromIDs.length === 0) {
+        return;
+    }
+    await postApi("/api/filetree/moveDocsByID", {fromIDs, toID});
+}
+
+/** 复制单篇文档或文档树，兼容不支持 duplicateDocTree 的版本。 */
+export async function duplicateDoc(
+    id: string,
+    hasChildren: boolean,
+): Promise<{id: string; notebook: string; path: string; hPath: string; childrenSkipped: boolean}> {
+    if (hasChildren) {
+        try {
+            const treeData = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+                "/api/filetree/duplicateDocTree",
+                {id},
+            );
+            return {...treeData, childrenSkipped: false};
+        } catch (error) {
+            logger.warn("duplicateDocTree failed, falling back to duplicateDoc:", error);
+            const single = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+                "/api/filetree/duplicateDoc",
+                {id},
+            );
+            return {...single, childrenSkipped: true};
+        }
+    }
+    const single = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+        "/api/filetree/duplicateDoc",
+        {id},
+    );
+    return {...single, childrenSkipped: false};
+}
+
+/** 将剪贴板复制的文档粘贴到目标笔记本或目标父文档下。 */
+export async function pasteCopiedDocs(
+    items: readonly ExplorerEntry[],
+    targetNotebookId: string,
+    targetParentPath: string,
+    targetDocId?: string,
+): Promise<{createdIds: string[]; childrenSkipped: boolean}> {
+    const createdIds: string[] = [];
+    let childrenSkipped = false;
+    const normalizedTargetParent = normalizeDocPath(targetParentPath);
+
+    for (const item of items) {
+        if (item.kind !== "doc") {
+            continue;
+        }
+        const dup = await duplicateDoc(item.id, item.subFileCount > 0);
+        if (dup.childrenSkipped) {
+            childrenSkipped = true;
+        }
+        createdIds.push(dup.id);
+
+        const dupParent = (() => {
+            const norm = normalizeDocPath(dup.path);
+            const idx = norm.lastIndexOf("/");
+            return idx <= 0 ? "/" : `${norm.slice(0, idx)}.sy`;
+        })();
+        const needMove = dup.notebook !== targetNotebookId || dupParent !== normalizedTargetParent;
+        if (needMove) {
+            const destinationId = normalizedTargetParent === "/" ? targetNotebookId : targetDocId || targetNotebookId;
+            await moveDocsByID([dup.id], destinationId);
+        }
+    }
+    return {createdIds, childrenSkipped};
+}
+
+/** 通过 SQL 查询文档行并补全列表项信息。 */
+async function querySqlDocs(
+    sqlStmt: string,
+    notebookNames: Map<string, string>,
+): Promise<ExplorerEntry[]> {
+    const rows = await postApi<Array<Record<string, unknown> | null>>("/api/query/sql", {stmt: sqlStmt});
+    const validRows = (rows ?? []).filter((row): row is Record<string, unknown> => Boolean(row));
+    return validRows.map((row) => mapSqlDocRow(row, notebookNames));
+}
+
+/** 获取思源书签关联的文档列表（映射到主页“收藏夹”）。 */
+export async function getBookmarkDocs(notebookNames: Map<string, string>): Promise<ExplorerEntry[]> {
+    const bookmarks = await postApi<Array<Bookmark | null> | null>("/api/bookmark/getBookmark");
+    const docSeedMap = new Map<string, {bookmarkLabel: string; fallbackBlock: SearchBlock}>();
+
+    const walkBlocks = (blocks: Array<SearchBlock | null> | null | undefined, label: string): void => {
+        if (!blocks) {
+            return;
+        }
+        for (const block of blocks) {
+            if (!block) {
+                continue;
+            }
+            const docId = block.rootID || block.id;
+            if (docId && !docSeedMap.has(docId)) {
+                docSeedMap.set(docId, {bookmarkLabel: label, fallbackBlock: block});
+            }
+            if (block.children && block.children.length > 0) {
+                walkBlocks(block.children, label);
+            }
+        }
+    };
+
+    for (const group of bookmarks ?? []) {
+        if (group) {
+            walkBlocks(group.blocks, group.name);
+        }
+    }
+
+    if (docSeedMap.size === 0) {
+        return [];
+    }
+
+    const ids = [...docSeedMap.keys()].slice(0, 80);
+    const inList = ids.map((id) => `'${escapeSqlString(id)}'`).join(",");
+    try {
+        const docs = await querySqlDocs(
+            `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE type = 'd' AND id IN (${inList}) ORDER BY updated DESC LIMIT 80`,
+            notebookNames,
+        );
+        for (const doc of docs) {
+            const seed = docSeedMap.get(doc.id);
+            if (seed && !doc.bookmark) {
+                doc.bookmark = seed.bookmarkLabel;
+            }
+        }
+        return docs;
+    } catch (error) {
+        logger.warn("SQL enrichment for bookmark docs failed, using bookmark payload:", error);
+        return ids.map((docId) => {
+            const seed = docSeedMap.get(docId)!;
+            const block = seed.fallbackBlock;
+            const hPath = block.hPath || "";
+            const title = stripSyExt(hPath.split("/").filter(Boolean).pop() || block.content || docId);
+            return {
+                id: docId,
+                kind: "doc",
+                notebookId: block.box,
+                notebookName: notebookNames.get(block.box) || block.box,
+                name: title,
+                path: normalizeDocPath(block.path || `/${docId}.sy`),
+                hPath: hPath || `/${title}`,
+                icon: block.ial?.icon || "",
+                subFileCount: 0,
+                size: 0,
+                hSize: "",
+                mtime: parseSiyuanTime(block.updated),
+                ctime: parseSiyuanTime(block.created),
+                hMtime: formatTimestamp(block.updated),
+                hCtime: formatTimestamp(block.created),
+                sort: 0,
+                alias: block.alias || "",
+                memo: block.memo || "",
+                bookmark: seed.bookmarkLabel,
+                tags: [],
+            };
+        });
+    }
+}
+
+/** 获取最近修改的文档列表（映射到主页“最近使用”）。 */
+export async function getRecentDocs(
+    limit: number,
+    notebookNames: Map<string, string>,
+): Promise<ExplorerEntry[]> {
+    const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+    const stmt = `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${safeLimit}`;
+    return querySqlDocs(stmt, notebookNames);
+}
+
+/** 在指定范围（当前文档/笔记本/全库）内递归搜索文档。 */
+export async function searchDocsRecursive(
+    query: string,
+    scope: ExplorerLocation,
+    notebookNames: Map<string, string>,
+): Promise<ExplorerEntry[]> {
+    const stmt = buildRecursiveSearchSql(query, scope, 200);
+    return querySqlDocs(stmt, notebookNames);
+}
+
+/** 获取单篇文档完整属性与正文摘要，用于右侧详情窗格展示。 */
+export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Promise<DocDetailData> {
+    const [docInfoRes, mdRes] = await Promise.allSettled([
+        postApi<{
+            ial?: Record<string, string> | null;
+            icon?: string;
+            name?: string;
+            refCount?: number;
+            subFileCount?: number;
+        } | null>("/api/block/getDocInfo", {id: docId}),
+        postApi<{content?: string; hPath?: string}>("/api/export/exportMdContent", {
+            id: docId,
+            fillCSSVar: false,
+            addTitle: false,
+        }),
+    ]);
+
+    const docInfo = docInfoRes.status === "fulfilled" ? docInfoRes.value : null;
+    const mdData = mdRes.status === "fulfilled" ? mdRes.value : null;
+    const ial = docInfo?.ial ?? {};
+    const tagsRaw = ial.tags || baseEntry.tags.join(",");
+    const tags = tagsRaw
+        .split(/[\s,]+/)
+        .map((t) => t.replace(/^#/, "").replace(/#$/, "").trim())
+        .filter(Boolean);
+
+    return {
+        id: docId,
+        title: stripSyExt(docInfo?.name || baseEntry.name),
+        hPath: mdData?.hPath || baseEntry.hPath,
+        notebookName: baseEntry.notebookName,
+        icon: docInfo?.icon || baseEntry.icon,
+        titleImg: ial["title-img"] || "",
+        subFileCount: docInfo?.subFileCount ?? baseEntry.subFileCount,
+        blockCount: 0,
+        size: baseEntry.size,
+        hSize: baseEntry.hSize,
+        mtime: baseEntry.mtime,
+        ctime: baseEntry.ctime,
+        hMtime: baseEntry.hMtime,
+        hCtime: baseEntry.hCtime,
+        alias: ial.alias || baseEntry.alias,
+        memo: ial.memo || baseEntry.memo,
+        bookmark: ial.bookmark || baseEntry.bookmark,
+        tags,
+        refCount: docInfo?.refCount ?? 0,
+        previewText: extractMarkdownSummary(mdData?.content || ""),
+    };
+}

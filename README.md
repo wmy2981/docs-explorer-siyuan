@@ -1,0 +1,79 @@
+[English](./README.md) · [简体中文](./README.zh-CN.md)
+
+# Docs Explorer for SiYuan
+
+A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3log.org/siyuan), built natively on SiYuan's UI design system (`--b3-*` theme variables, built-in icons, and native dialogs/menus).
+
+![Preview](https://gcore.jsdelivr.net/gh/wmy2981/docs-explorer-siyuan@dev/assets/preview.png)
+
+## Features
+
+- **Workspace Tab & Floating Window**: Open Docs Explorer as a workspace tab (supporting split panes and independent windows) or as a resizable floating dialog from the top bar icon, right-click menu, or commands.
+- **Windows 11 24H2 Explorer Layout**:
+  - **Built-in Multi-Tab Strip**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings.
+  - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable path mode (`Ctrl+L`), and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering.
+  - **Command Bar**: New document / child document / notebook, cut, copy, paste, rename, open, copy SiYuan link, delete, sort & group menu, view layout switcher, and details pane toggle.
+  - **Resizable Navigation Pane**: Home, Quick Access (user-pinned notebooks/docs), and This Workspace (all notebooks with lazy-loaded expandable document trees and drag-and-drop targets).
+  - **8 View Modes & Grouping**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting), Tiles, and Content views, plus compact spacing and grouping by type or modified date.
+  - **Folder-like Document Navigation**: By default, double-clicking a document with child documents opens its child list (with a top bar to open the current document directly or split right), while leaf documents open directly in SiYuan. Configurable in settings.
+  - **Details & Preview Pane**: Collapsible and resizable right pane displaying document properties, tags, reference count, and a read-only Markdown summary preview.
+  - **Home View**: Three collapsible sections — Quick Access (pinned items), Favorites (synced from SiYuan bookmarks), and Recent Documents.
+- **Productivity & Safe Management**:
+  - Multi-selection via click, `Ctrl+Click`, `Shift+Click`, and marquee box selection.
+  - Drag-and-drop moving across the main list and navigation tree (with self/descendant cycle prevention).
+  - Inline `F2` renaming, SiYuan-native confirmation dialogs before deleting documents, and safe notebook management (create, rename, open, close; notebook deletion is intentionally omitted to prevent accidental data loss).
+  - Context menus using native SiYuan `Menu` with a Win11-style quick action icon bar on top.
+
+## Supported Platforms
+
+- `desktop`, `desktop-window`, `browser-desktop` (SiYuan `>= 3.1.0`)
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Alt+Cmd/Ctrl+E` | Open Docs Explorer (configured default container) |
+| `Shift+Alt+E` | Open Docs Explorer in floating window |
+| `F5` / `Ctrl+R` | Refresh current view |
+| `F2` | Rename selected notebook or document inline |
+| `Delete` | Delete selected documents (with confirmation) |
+| `Enter` | Enter child list or open selected document |
+| `Backspace` / `Alt+↑` | Go up one level |
+| `Alt+←` / `Alt+→` | Back / Forward |
+| `Ctrl+A` | Select all visible items |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / Cut / Paste documents |
+| `Ctrl+L` | Edit address path |
+| `Ctrl+F` | Focus search box |
+| `Ctrl+T` / `Ctrl+W` | Open / close built-in explorer tab |
+
+## Settings
+
+- **Default window mode**: Workspace Tab or Floating Window.
+- **Show built-in Win11 tab bar**: Show or hide the internal tab strip.
+- **Show details pane by default**: Expand the right properties & preview pane for new tabs.
+- **Double-click on parent document**: Enter child list or open directly in editor.
+- **Close floating window after opening doc**: Automatically dismiss dialog when opening a document.
+- **Default view layout & Compact view**: Customize initial view and spacing.
+- **Show parent docs before leaf docs**: Keep documents with child documents ahead of leaf documents.
+- **Show hidden documents** & **Home recent items limit** (8–100).
+
+## Limitations
+
+- Designed for desktop and desktop browser layouts; mobile frontends are not targeted.
+- Copying a document with child documents uses `/api/filetree/duplicateDocTree` when supported by the kernel and falls back to single-document duplication on older kernel builds.
+
+## Development & Manual Verification
+
+```bash
+pnpm install
+pnpm run typecheck
+pnpm test
+pnpm run build
+pnpm run verify:package
+```
+
+To test locally in SiYuan, symlink or copy the `dist/` output directory (or run `pnpm run dev` in a development workspace plugin directory) into `<workspace>/data/plugins/docs-explorer-siyuan` and enable the plugin in SiYuan Settings -> Marketplace -> Downloaded.
+
+## License
+
+[MIT](./LICENSE)

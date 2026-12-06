@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Docs Explorer Preview</title>
+  <!--PREVIEW_STYLES-->
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: var(--b3-theme-background);
+    }
+    body {
+      width: 1024px;
+      height: 768px;
+      display: flex;
+      flex-direction: column;
+    }
+  </style>
+</head>
+<body>
+  <script src="icon.js"></script>
+  <div class="de-shell de-shell--tab">
+    <!-- 1. 多标签栏 -->
+    <div class="de-tabbar">
+      <div class="de-tabbar__strip">
+        <div class="de-tabbar__tab de-tabbar__tab--active">
+          <svg class="de-tabbar__icon"><use xlink:href="#iconFolder"></use></svg>
+          <span class="de-tabbar__title">产品研发与架构设计</span>
+          <button type="button" class="de-tabbar__close">
+            <svg class="de-tabbar__close-icon"><use xlink:href="#iconClose"></use></svg>
+          </button>
+        </div>
+        <div class="de-tabbar__tab">
+          <svg class="de-tabbar__icon"><use xlink:href="#iconStar"></use></svg>
+          <span class="de-tabbar__title">主页</span>
+          <button type="button" class="de-tabbar__close">
+            <svg class="de-tabbar__close-icon"><use xlink:href="#iconClose"></use></svg>
+          </button>
+        </div>
+        <div class="de-tabbar__tab">
+          <svg class="de-tabbar__icon"><use xlink:href="#iconNotebook"></use></svg>
+          <span class="de-tabbar__title">读书笔记</span>
+          <button type="button" class="de-tabbar__close">
+            <svg class="de-tabbar__close-icon"><use xlink:href="#iconClose"></use></svg>
+          </button>
+        </div>
+        <button type="button" class="de-tabbar__add">
+          <svg class="de-tabbar__add-icon"><use xlink:href="#iconAdd"></use></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. 导航与地址搜索栏 -->
+    <div class="de-navbar">
+      <div class="de-navbar__actions">
+        <button type="button" class="de-navbar__btn">
+          <svg class="de-navbar__icon"><use xlink:href="#iconLeft"></use></svg>
+        </button>
+        <button type="button" class="de-navbar__btn" disabled>
+          <svg class="de-navbar__icon"><use xlink:href="#iconRight"></use></svg>
+        </button>
+        <button type="button" class="de-navbar__btn de-navbar__btn--compact">
+          <svg class="de-navbar__icon"><use xlink:href="#iconDown"></use></svg>
+        </button>
+        <button type="button" class="de-navbar__btn">
+          <svg class="de-navbar__icon"><use xlink:href="#iconUp"></use></svg>
+        </button>
+        <button type="button" class="de-navbar__btn">
+          <svg class="de-navbar__icon"><use xlink:href="#iconRefresh"></use></svg>
+        </button>
+      </div>
+      <div class="de-address">
+        <svg class="de-address__lead-icon"><use xlink:href="#iconFolder"></use></svg>
+        <div class="de-breadcrumbs">
+          <button type="button" class="de-breadcrumb__btn">工作空间</button>
+          <button type="button" class="de-breadcrumb__sep"><svg class="de-breadcrumb__sep-icon"><use xlink:href="#iconRight"></use></svg></button>
+          <button type="button" class="de-breadcrumb__btn">知识库</button>
+          <button type="button" class="de-breadcrumb__sep"><svg class="de-breadcrumb__sep-icon"><use xlink:href="#iconRight"></use></svg></button>
+          <button type="button" class="de-breadcrumb__btn de-breadcrumb__btn--current">产品研发与架构设计</button>
+          <button type="button" class="de-breadcrumb__sep"><svg class="de-breadcrumb__sep-icon"><use xlink:href="#iconRight"></use></svg></button>
+        </div>
+      </div>
+      <div class="de-search">
+        <svg class="de-search__icon"><use xlink:href="#iconSearch"></use></svg>
+        <input type="text" class="de-search__input" placeholder="搜索 产品研发与架构设计..." value="" readonly />
+        <button type="button" class="de-search__mode is-active">
+          <svg class="de-search__mode-icon"><use xlink:href="#iconListTree"></use></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 3. 命令栏 -->
+    <div class="de-cmdbar">
+      <div class="de-cmdbar__group">
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--primary">
+          <svg class="de-cmdbar__icon"><use xlink:href="#iconAdd"></use></svg>
+          <span>新建</span>
+          <svg class="de-cmdbar__caret"><use xlink:href="#iconDown"></use></svg>
+        </button>
+        <span class="de-cmdbar__sep"></span>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconCut"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconCopy"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon" disabled><svg class="de-cmdbar__icon"><use xlink:href="#iconPaste"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconEdit"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconFile"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconLink"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon de-cmdbar__btn--danger"><svg class="de-cmdbar__icon"><use xlink:href="#iconTrashcan"></use></svg></button>
+        <span class="de-cmdbar__sep"></span>
+        <button type="button" class="de-cmdbar__btn">
+          <svg class="de-cmdbar__icon"><use xlink:href="#iconSort"></use></svg>
+          <span>排序</span>
+          <svg class="de-cmdbar__caret"><use xlink:href="#iconDown"></use></svg>
+        </button>
+        <button type="button" class="de-cmdbar__btn">
+          <svg class="de-cmdbar__icon"><use xlink:href="#iconLayoutGrid"></use></svg>
+          <span>查看</span>
+          <svg class="de-cmdbar__caret"><use xlink:href="#iconDown"></use></svg>
+        </button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconMore"></use></svg></button>
+      </div>
+      <div class="de-cmdbar__group">
+        <button type="button" class="de-cmdbar__btn is-active">
+          <svg class="de-cmdbar__icon"><use xlink:href="#iconPanelRight"></use></svg>
+          <span>详细信息</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 4. 三栏工作区 -->
+    <div class="de-body">
+      <aside class="de-nav" style="width: 210px;">
+        <div class="de-nav__section">
+          <div class="de-nav__row" style="padding-left: 8px;">
+            <span class="de-nav__expander"></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconStar"></use></svg></span>
+            <span class="de-nav__label">主页</span>
+          </div>
+        </div>
+        <div class="de-nav__section">
+          <div class="de-nav__heading">快速访问</div>
+          <div class="de-nav__row" style="padding-left: 8px;">
+            <span class="de-nav__expander"></span>
+            <span class="de-nav__icon"><span class="de-item-icon__emoji">📌</span></span>
+            <span class="de-nav__label">2026 Q4 季度目标</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 8px;">
+            <span class="de-nav__expander"></span>
+            <span class="de-nav__icon"><span class="de-item-icon__emoji">📚</span></span>
+            <span class="de-nav__label">技术专题沉淀</span>
+          </div>
+        </div>
+        <div class="de-nav__section">
+          <div class="de-nav__row" style="padding-left: 8px;">
+            <span class="de-nav__expander"></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconWorkspace"></use></svg></span>
+            <span class="de-nav__label">此工作空间</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 22px;">
+            <span class="de-nav__expander is-expanded"><svg class="de-nav__expander-icon"><use xlink:href="#iconRight"></use></svg></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconNotebook"></use></svg></span>
+            <span class="de-nav__label">知识库</span>
+          </div>
+          <div class="de-nav__row de-nav__row--active" style="padding-left: 36px;">
+            <span class="de-nav__expander is-expanded"><svg class="de-nav__expander-icon"><use xlink:href="#iconRight"></use></svg></span>
+            <span class="de-nav__icon"><span class="de-item-icon__emoji">🧩</span></span>
+            <span class="de-nav__label">产品研发与架构设计</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 50px;">
+            <span class="de-nav__expander"><svg class="de-nav__expander-icon"><use xlink:href="#iconRight"></use></svg></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFolder"></use></svg></span>
+            <span class="de-nav__label">前端工程规范</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 50px;">
+            <span class="de-nav__expander"></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFile"></use></svg></span>
+            <span class="de-nav__label">系统状态与事件总线</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 22px;">
+            <span class="de-nav__expander"><svg class="de-nav__expander-icon"><use xlink:href="#iconRight"></use></svg></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconNotebook"></use></svg></span>
+            <span class="de-nav__label">读书笔记</span>
+          </div>
+          <div class="de-nav__row" style="padding-left: 22px;">
+            <span class="de-nav__expander"><svg class="de-nav__expander-icon"><use xlink:href="#iconRight"></use></svg></span>
+            <span class="de-nav__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconNotebook"></use></svg></span>
+            <span class="de-nav__label">每日日记</span>
+          </div>
+        </div>
+      </aside>
+      <div class="de-splitter de-splitter--left"></div>
+      <main class="de-main">
+        <div class="de-parent-bar">
+          <div class="de-parent-bar__info">
+            <svg class="de-parent-bar__icon"><use xlink:href="#iconFileText"></use></svg>
+            <span>产品研发与架构设计</span>
+          </div>
+          <div class="de-parent-bar__actions">
+            <button type="button" class="b3-button b3-button--outline de-parent-bar__btn">打开当前文档</button>
+            <button type="button" class="b3-button b3-button--text de-parent-bar__btn">在右侧分屏打开</button>
+          </div>
+        </div>
+        <div class="de-content">
+          <div class="de-details-table">
+            <div class="de-details-table__head">
+              <button type="button" class="de-details-table__th is-sorted"><span>名称</span><svg class="de-details-table__sort-icon"><use xlink:href="#iconUp"></use></svg></button>
+              <button type="button" class="de-details-table__th"><span>修改日期</span></button>
+              <button type="button" class="de-details-table__th"><span>类型</span></button>
+              <button type="button" class="de-details-table__th"><span>子文档</span></button>
+              <button type="button" class="de-details-table__th"><span>大小</span></button>
+            </div>
+            <div class="de-details-table__row de-selectable">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFolder"></use></svg></span>
+                <span class="de-item-name">前端工程规范</span>
+              </div>
+              <div class="de-details-table__td">2026-12-06 16:40</div>
+              <div class="de-details-table__td">含子文档</div>
+              <div class="de-details-table__td">6</div>
+              <div class="de-details-table__td">14.2 KB</div>
+            </div>
+            <div class="de-details-table__row de-selectable">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFolder"></use></svg></span>
+                <span class="de-item-name">API 契约与错误码设计</span>
+              </div>
+              <div class="de-details-table__td">2026-12-05 21:18</div>
+              <div class="de-details-table__td">含子文档</div>
+              <div class="de-details-table__td">4</div>
+              <div class="de-details-table__td">9.8 KB</div>
+            </div>
+            <div class="de-details-table__row de-selectable is-selected">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><span class="de-item-icon__emoji">⚡</span></span>
+                <span class="de-item-name">系统状态与事件总线</span>
+              </div>
+              <div class="de-details-table__td">2026-12-06 17:12</div>
+              <div class="de-details-table__td">思源文档</div>
+              <div class="de-details-table__td"></div>
+              <div class="de-details-table__td">6.4 KB</div>
+            </div>
+            <div class="de-details-table__row de-selectable">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFile"></use></svg></span>
+                <span class="de-item-name">数据持久化与并发安全</span>
+              </div>
+              <div class="de-details-table__td">2026-12-04 14:05</div>
+              <div class="de-details-table__td">思源文档</div>
+              <div class="de-details-table__td"></div>
+              <div class="de-details-table__td">4.7 KB</div>
+            </div>
+            <div class="de-details-table__row de-selectable">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFile"></use></svg></span>
+                <span class="de-item-name">交互原型与快捷键清单</span>
+              </div>
+              <div class="de-details-table__td">2026-12-03 19:52</div>
+              <div class="de-details-table__td">思源文档</div>
+              <div class="de-details-table__td"></div>
+              <div class="de-details-table__td">5.1 KB</div>
+            </div>
+            <div class="de-details-table__row de-selectable">
+              <div class="de-details-table__td de-col--name">
+                <span class="de-item-icon de-details-table__icon"><svg class="de-item-icon__svg"><use xlink:href="#iconFile"></use></svg></span>
+                <span class="de-item-name">Release Checklist v1.0</span>
+              </div>
+              <div class="de-details-table__td">2026-12-01 10:20</div>
+              <div class="de-details-table__td">思源文档</div>
+              <div class="de-details-table__td"></div>
+              <div class="de-details-table__td">3.3 KB</div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <div class="de-splitter de-splitter--right"></div>
+      <aside class="de-details" style="width: 268px;">
+        <div class="de-details__header">
+          <span class="de-item-icon de-details__hero"><span class="de-item-icon__emoji">⚡</span></span>
+          <h3 class="de-details__title">系统状态与事件总线</h3>
+          <div class="de-details__subtitle">思源文档</div>
+          <div class="de-details__actions">
+            <button type="button" class="b3-button b3-button--outline de-details__action-btn">打开文档</button>
+          </div>
+        </div>
+        <div class="de-details__section">
+          <div class="de-details__section-title">属性</div>
+          <dl class="de-details__props">
+            <dt>所属笔记本</dt><dd>知识库</dd>
+            <dt>路径</dt><dd>/产品研发与架构设计/系统状态与事件总线</dd>
+            <dt>修改时间</dt><dd>2026-12-06 17:12</dd>
+            <dt>引用数</dt><dd>3</dd>
+            <dt>标签</dt>
+            <dd class="de-details__tags">
+              <span class="de-tag-chip">#架构</span>
+              <span class="de-tag-chip">#事件流</span>
+            </dd>
+          </dl>
+        </div>
+        <div class="de-details__section">
+          <div class="de-details__section-title">正文摘要</div>
+          <div class="de-details__preview-text">1. 状态分层与单向数据流
+资源管理器的每个内置标签页独立维护位置栈、排序字段与选区状态，写入配置时采用串行队列并执行读回校验。
+
+2. 实时同步策略
+监听内核 ws-main 事件流，对高频变更执行防抖合并，保证跨窗口视图一致。</div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- 7. 状态栏 -->
+    <footer class="de-statusbar">
+      <div class="de-statusbar__left">6 个项目  |  已选择 1 个项目</div>
+      <div class="de-statusbar__right">
+        <button type="button" class="de-statusbar__view-btn is-active"><svg class="de-statusbar__icon"><use xlink:href="#iconList"></use></svg></button>
+        <button type="button" class="de-statusbar__view-btn"><svg class="de-statusbar__icon"><use xlink:href="#iconLayoutGrid"></use></svg></button>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

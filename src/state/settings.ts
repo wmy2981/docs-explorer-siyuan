@@ -1,0 +1,200 @@
+import type {
+    DoubleClickMode,
+    GroupBy,
+    OpenContainerMode,
+    PinnedItem,
+    PluginSettings,
+    SortField,
+    SortOrder,
+    ViewMode,
+} from "../types";
+import {logger} from "../utils/logger";
+
+export const SETTINGS_STORAGE_KEY = "settings.json";
+
+const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog"]);
+const VALID_DOUBLE_CLICK_MODES = new Set<DoubleClickMode>(["enter-folder", "open-doc"]);
+const VALID_VIEW_MODES = new Set<ViewMode>([
+    "details",
+    "extra-large-icons",
+    "large-icons",
+    "medium-icons",
+    "small-icons",
+    "list",
+    "tiles",
+    "content",
+]);
+const VALID_SORT_FIELDS = new Set<SortField>(["sort", "name", "mtime", "ctime", "size", "subFileCount"]);
+const VALID_SORT_ORDERS = new Set<SortOrder>(["asc", "desc"]);
+const VALID_GROUP_BY = new Set<GroupBy>(["none", "kind", "mtime"]);
+
+export const DEFAULT_SETTINGS: PluginSettings = {
+    defaultContainer: "tab",
+    showTabBar: true,
+    showDetailsPane: true,
+    doubleClickMode: "enter-folder",
+    closeDialogOnOpen: true,
+    defaultViewMode: "details",
+    compactMode: false,
+    defaultSortField: "sort",
+    defaultSortOrder: "asc",
+    defaultGroupBy: "none",
+    foldersFirst: true,
+    showHiddenDocs: false,
+    navPaneWidth: 236,
+    detailsPaneWidth: 300,
+    recentLimit: 24,
+    pinnedItems: [],
+};
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+        return fallback;
+    }
+    const rounded = Math.round(value);
+    return Math.min(max, Math.max(min, rounded));
+}
+
+function normalizePinnedItems(raw: unknown): PinnedItem[] {
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const seen = new Set<string>();
+    const items: PinnedItem[] = [];
+    for (const candidate of raw) {
+        if (!candidate || typeof candidate !== "object") {
+            continue;
+        }
+        const record = candidate as Record<string, unknown>;
+        const kind = record.kind === "notebook" || record.kind === "doc" ? record.kind : null;
+        const id = typeof record.id === "string" ? record.id.trim() : "";
+        const notebookId = typeof record.notebookId === "string" ? record.notebookId.trim() : "";
+        if (!kind || !id || !notebookId) {
+            continue;
+        }
+        const dedupeKey = `${kind}:${id}`;
+        if (seen.has(dedupeKey)) {
+            continue;
+        }
+        seen.add(dedupeKey);
+        items.push({
+            kind,
+            id,
+            notebookId,
+            notebookName: typeof record.notebookName === "string" ? record.notebookName : "",
+            name: typeof record.name === "string" ? record.name : id,
+            path: typeof record.path === "string" && record.path ? record.path : "/",
+            hPath: typeof record.hPath === "string" ? record.hPath : "",
+            icon: typeof record.icon === "string" ? record.icon : "",
+        });
+    }
+    return items;
+}
+
+/** 归一化并校验配置对象，非法值回退默认值并剔除未知废弃字段。 */
+export function normalizeSettings(raw: unknown): PluginSettings {
+    const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const defaultContainer = VALID_CONTAINER_MODES.has(source.defaultContainer as OpenContainerMode)
+        ? (source.defaultContainer as OpenContainerMode)
+        : DEFAULT_SETTINGS.defaultContainer;
+    const doubleClickMode = VALID_DOUBLE_CLICK_MODES.has(source.doubleClickMode as DoubleClickMode)
+        ? (source.doubleClickMode as DoubleClickMode)
+        : DEFAULT_SETTINGS.doubleClickMode;
+    const defaultViewMode = VALID_VIEW_MODES.has(source.defaultViewMode as ViewMode)
+        ? (source.defaultViewMode as ViewMode)
+        : DEFAULT_SETTINGS.defaultViewMode;
+    const defaultSortField = VALID_SORT_FIELDS.has(source.defaultSortField as SortField)
+        ? (source.defaultSortField as SortField)
+        : DEFAULT_SETTINGS.defaultSortField;
+    const defaultSortOrder = VALID_SORT_ORDERS.has(source.defaultSortOrder as SortOrder)
+        ? (source.defaultSortOrder as SortOrder)
+        : DEFAULT_SETTINGS.defaultSortOrder;
+    const defaultGroupBy = VALID_GROUP_BY.has(source.defaultGroupBy as GroupBy)
+        ? (source.defaultGroupBy as GroupBy)
+        : DEFAULT_SETTINGS.defaultGroupBy;
+
+    return {
+        defaultContainer,
+        showTabBar: typeof source.showTabBar === "boolean" ? source.showTabBar : DEFAULT_SETTINGS.showTabBar,
+        showDetailsPane:
+            typeof source.showDetailsPane === "boolean" ? source.showDetailsPane : DEFAULT_SETTINGS.showDetailsPane,
+        doubleClickMode,
+        closeDialogOnOpen:
+            typeof source.closeDialogOnOpen === "boolean" ? source.closeDialogOnOpen : DEFAULT_SETTINGS.closeDialogOnOpen,
+        defaultViewMode,
+        compactMode: typeof source.compactMode === "boolean" ? source.compactMode : DEFAULT_SETTINGS.compactMode,
+        defaultSortField,
+        defaultSortOrder,
+        defaultGroupBy,
+        foldersFirst: typeof source.foldersFirst === "boolean" ? source.foldersFirst : DEFAULT_SETTINGS.foldersFirst,
+        showHiddenDocs:
+            typeof source.showHiddenDocs === "boolean" ? source.showHiddenDocs : DEFAULT_SETTINGS.showHiddenDocs,
+        navPaneWidth: clampInt(source.navPaneWidth, DEFAULT_SETTINGS.navPaneWidth, 160, 480),
+        detailsPaneWidth: clampInt(source.detailsPaneWidth, DEFAULT_SETTINGS.detailsPaneWidth, 220, 560),
+        recentLimit: clampInt(source.recentLimit, DEFAULT_SETTINGS.recentLimit, 8, 100),
+        pinnedItems: normalizePinnedItems(source.pinnedItems),
+    };
+}
+
+export interface SettingsHost {
+    data: Record<string, unknown>;
+    loadData(storageName: string): Promise<unknown>;
+    saveData(storageName: string, content: unknown): Promise<unknown>;
+    onSaveFailed?(error: Error): void;
+}
+
+/** 串行化持久化插件配置，并在写盘后执行读回校验。 */
+export class SettingsStore {
+    private current: PluginSettings = {...DEFAULT_SETTINGS, pinnedItems: []};
+    private writeQueue: Promise<PluginSettings> = Promise.resolve(this.current);
+    private readonly host: SettingsHost;
+
+    public constructor(host: SettingsHost) {
+        this.host = host;
+    }
+
+    public get(): PluginSettings {
+        return {
+            ...this.current,
+            pinnedItems: this.current.pinnedItems.map((item) => ({...item})),
+        };
+    }
+
+    public async load(): Promise<PluginSettings> {
+        delete this.host.data[SETTINGS_STORAGE_KEY];
+        const raw = await this.host.loadData(SETTINGS_STORAGE_KEY);
+        const normalized = normalizeSettings(raw);
+        this.current = normalized;
+        return this.get();
+    }
+
+    public async update(patch: Partial<PluginSettings>): Promise<PluginSettings> {
+        const nextPromise = this.writeQueue.then(async () => {
+            const snapshot = this.get();
+            const merged = normalizeSettings({
+                ...snapshot,
+                ...patch,
+            });
+            try {
+                await this.host.saveData(SETTINGS_STORAGE_KEY, merged);
+                // 清除内存会话缓存后读回，确保真正落盘
+                delete this.host.data[SETTINGS_STORAGE_KEY];
+                const readBack = await this.host.loadData(SETTINGS_STORAGE_KEY);
+                if (!readBack || typeof readBack !== "object") {
+                    throw new Error("settings read-back verification failed");
+                }
+                const verified = normalizeSettings(readBack);
+                this.current = verified;
+                return this.get();
+            } catch (error) {
+                this.current = snapshot;
+                const err = error instanceof Error ? error : new Error(String(error));
+                logger.error("Failed to save settings:", err);
+                this.host.onSaveFailed?.(err);
+                throw err;
+            }
+        });
+        this.writeQueue = nextPromise.catch(() => this.get());
+        return nextPromise;
+    }
+}

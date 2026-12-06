@@ -1,0 +1,45 @@
+{
+  "name": "docs-explorer-siyuan",
+  "author": "wmy2981",
+  "url": "https://github.com/wmy2981/docs-explorer-siyuan",
+  "version": "0.1.0",
+  "minAppVersion": "3.1.0",
+  "backends": [
+    "all"
+  ],
+  "frontends": [
+    "desktop",
+    "desktop-window",
+    "browser-desktop"
+  ],
+  "disabledInPublish": true,
+  "displayName": {
+    "default": "Docs Explorer",
+    "zh-CN": "文档资源管理器"
+  },
+  "description": {
+    "default": "Manage SiYuan notebooks and documents in a Windows 11 Explorer-style window with native SiYuan UI.",
+    "zh-CN": "以 Windows 11 资源管理器布局管理思源笔记本与文档，支持多标签、多种视图、详情预览与快捷文件操作。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.zh-CN.md"
+  },
+  "icon": "icon.png",
+  "preview": "preview.png",
+  "funding": {
+    "custom": [
+      "https://afdian.com/a/wmy2981"
+    ]
+  },
+  "keywords": [
+    "file explorer",
+    "document manager",
+    "windows 11",
+    "file tree",
+    "资源管理器",
+    "文档管理",
+    "文档树",
+    "文件管理器"
+  ]
+}

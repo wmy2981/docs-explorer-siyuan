@@ -1,0 +1,175 @@
+/** 浏览器支持的视图模式（完整对应 Win11 资源管理器 8 种视图）。 */
+export type ViewMode =
+    | "details"
+    | "extra-large-icons"
+    | "large-icons"
+    | "medium-icons"
+    | "small-icons"
+    | "list"
+    | "tiles"
+    | "content";
+
+/** 列表排序字段。 */
+export type SortField = "sort" | "name" | "mtime" | "ctime" | "size" | "subFileCount";
+
+/** 排序方向。 */
+export type SortOrder = "asc" | "desc";
+
+/** 分组方式。 */
+export type GroupBy = "none" | "kind" | "mtime";
+
+/** 双击有子文档的条目时的默认行为。 */
+export type DoubleClickMode = "enter-folder" | "open-doc";
+
+/** 点击顶栏图标或命令时的默认打开方式。 */
+export type OpenContainerMode = "tab" | "dialog";
+
+/** 资源管理器当前定位目标。 */
+export type ExplorerLocation =
+    | { kind: "home" }
+    | { kind: "workspace" }
+    | { kind: "notebook"; notebookId: string; notebookName: string }
+    | {
+        kind: "doc";
+        notebookId: string;
+        notebookName: string;
+        docId: string;
+        docPath: string;
+        docName: string;
+        hPath: string;
+    }
+    | {
+        kind: "search";
+        query: string;
+        recursive: boolean;
+        scope: ExplorerLocation;
+    };
+
+/** 列表中展示的单条资源项（笔记本或文档）。 */
+export interface ExplorerEntry {
+    id: string;
+    kind: "notebook" | "doc";
+    notebookId: string;
+    notebookName: string;
+    name: string;
+    path: string;
+    hPath: string;
+    icon: string;
+    subFileCount: number;
+    size: number;
+    hSize: string;
+    mtime: number;
+    ctime: number;
+    hMtime: string;
+    hCtime: string;
+    sort: number;
+    alias: string;
+    memo: string;
+    bookmark: string;
+    tags: string[];
+    closed?: boolean;
+    encrypted?: boolean;
+    /** 当前条目所在的父级文档路径（仅用于树形移动校验）。 */
+    parentPath?: string;
+}
+
+/** 左侧快速访问与主页固定项。 */
+export interface PinnedItem {
+    kind: "notebook" | "doc";
+    id: string;
+    notebookId: string;
+    notebookName: string;
+    name: string;
+    path: string;
+    hPath: string;
+    icon: string;
+}
+
+/** 主页三分区数据。 */
+export interface HomeData {
+    quickAccess: ExplorerEntry[];
+    favorites: ExplorerEntry[];
+    recent: ExplorerEntry[];
+}
+
+/** 右侧详情与正文摘要预览数据。 */
+export interface DocDetailData {
+    id: string;
+    title: string;
+    hPath: string;
+    notebookName: string;
+    icon: string;
+    titleImg: string;
+    subFileCount: number;
+    blockCount: number;
+    size: number;
+    hSize: string;
+    mtime: number;
+    ctime: number;
+    hMtime: string;
+    hCtime: string;
+    alias: string;
+    memo: string;
+    bookmark: string;
+    tags: string[];
+    refCount: number;
+    previewText: string;
+}
+
+/** 单个内置标签页的状态。 */
+export interface ExplorerTabState {
+    id: string;
+    location: ExplorerLocation;
+    history: ExplorerLocation[];
+    historyIndex: number;
+    viewMode: ViewMode;
+    compactMode: boolean;
+    sortField: SortField;
+    sortOrder: SortOrder;
+    groupBy: GroupBy;
+    searchQuery: string;
+    searchRecursive: boolean;
+    selectedIds: string[];
+    selectionAnchorId: string | null;
+    entries: ExplorerEntry[];
+    homeData: HomeData | null;
+    loading: boolean;
+    error: string | null;
+}
+
+/** 资源管理器剪贴板状态（仅在本插件内部文档操作中流转）。 */
+export interface ExplorerClipboard {
+    mode: "copy" | "cut";
+    items: ExplorerEntry[];
+}
+
+/** 插件持久化配置。 */
+export interface PluginSettings {
+    defaultContainer: OpenContainerMode;
+    showTabBar: boolean;
+    showDetailsPane: boolean;
+    doubleClickMode: DoubleClickMode;
+    closeDialogOnOpen: boolean;
+    defaultViewMode: ViewMode;
+    compactMode: boolean;
+    defaultSortField: SortField;
+    defaultSortOrder: SortOrder;
+    defaultGroupBy: GroupBy;
+    foldersFirst: boolean;
+    showHiddenDocs: boolean;
+    navPaneWidth: number;
+    detailsPaneWidth: number;
+    recentLimit: number;
+    pinnedItems: PinnedItem[];
+}
+
+/** 笔记本元信息。 */
+export interface NotebookSummary {
+    id: string;
+    name: string;
+    icon: string;
+    closed: boolean;
+    encrypted: boolean;
+    sort: number;
+    sortMode: number;
+}
