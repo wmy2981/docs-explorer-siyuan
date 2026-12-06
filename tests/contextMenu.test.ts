@@ -6,6 +6,7 @@ type RecordedEntry = {
     label?: string;
     icon?: string;
     isQuickBar?: boolean;
+    submenu?: Array<{type?: string; label?: string}>;
 };
 
 const menuInstances: Array<{id?: string; entries: RecordedEntry[]}> = [];
@@ -16,7 +17,13 @@ vi.mock("siyuan", () => {
         public constructor(id?: string) {
             menuInstances.push({id, entries: this.entries});
         }
-        public addItem(option: {type?: string; label?: string; icon?: string; element?: unknown}): void {
+        public addItem(option: {
+            type?: string;
+            label?: string;
+            icon?: string;
+            element?: unknown;
+            submenu?: Array<{type?: string; label?: string}>;
+        }): void {
             if (option.type === "separator") {
                 this.entries.push({type: "separator"});
                 return;
@@ -26,6 +33,7 @@ vi.mock("siyuan", () => {
                 label: option.label,
                 icon: option.icon,
                 isQuickBar: Boolean(option.element),
+                submenu: option.submenu,
             });
         }
         public addSeparator(): void {
@@ -86,7 +94,7 @@ function makeDoc(overrides: Partial<ExplorerEntry> = {}): ExplorerEntry {
     };
 }
 
-function makeNotebook(closed: boolean): ExplorerEntry {
+function makeNotebook(closed: boolean, overrides: Partial<ExplorerEntry> = {}): ExplorerEntry {
     return makeDoc({
         id: "nb-1",
         kind: "notebook",
@@ -94,6 +102,7 @@ function makeNotebook(closed: boolean): ExplorerEntry {
         path: "/",
         hPath: "/Notes",
         closed,
+        ...overrides,
     });
 }
 
@@ -103,23 +112,38 @@ function makeActions(overrides: Partial<ContextMenuActions> = {}): ContextMenuAc
         canCreateDoc: () => true,
         canPaste: () => false,
         canUndo: () => false,
+        canOpenWindow: () => true,
+        canChangeIcon: () => true,
+        isHelpNotebook: () => false,
+        getNotebookSortMode: () => 0,
         getUndoLabel: () => "undo",
         isPinned: () => false,
         onOpenDoc: vi.fn(),
         onEnterFolder: vi.fn(),
         onCreateDoc: vi.fn(),
+        onCreateSiblingDoc: vi.fn(),
+        onCreateDailyNote: vi.fn(),
         onCreateNotebook: vi.fn(),
         onCut: vi.fn(),
         onCopy: vi.fn(),
         onPaste: vi.fn(),
         onRename: vi.fn(),
         onDelete: vi.fn(),
-        onCopyLink: vi.fn(),
-        onCopyBlockRef: vi.fn(),
+        onDeleteNotebooks: vi.fn(),
+        onDuplicate: vi.fn(),
+        onMoveTo: vi.fn(),
+        onChangeIcon: vi.fn(),
+        onCopyAs: vi.fn(),
+        onStartFlashcard: vi.fn(),
+        onSearchInScope: vi.fn(),
         onTogglePin: vi.fn(),
         onRevealInTree: vi.fn(),
         onOpenNotebook: vi.fn(),
         onCloseNotebook: vi.fn(),
+        onOpenNotebookConfig: vi.fn(),
+        onSetNotebookSortMode: vi.fn(),
+        onImportZip: vi.fn(),
+        onExportEntries: vi.fn(),
         onRefresh: vi.fn(),
         onUndo: vi.fn(),
         onSelectAll: vi.fn(),
@@ -189,33 +213,141 @@ describe("contextMenu builders", () => {
         expect(entries[entries.length - 1].label).toBe("properties");
     });
 
-    it("deduplicates single doc items against quick action bar and places properties at bottom", () => {
+    it("includes full native doc actions without duplicating quickbar and places properties at bottom", () => {
         const fakeDoc = createFakeDocument();
-        showEntryContextMenu(fakeDoc, {x: 10, y: 20}, [makeDoc()], makeActions());
+        showEntryContextMenu(fakeDoc, {x: 10, y: 20}, [makeDoc({subFileCount: 2})], makeActions());
 
         const entries = menuInstances[0].entries;
         assertCleanSeparators(entries);
         expect(entries[0].isQuickBar).toBe(true);
-        const labels = entries.filter((e) => e.type === "item").map((e) => e.label);
+
+        const items = entries.filter((e) => e.type === "item");
+        const labels = items.map((e) => e.label);
         expect(labels).not.toContain("copyLink");
         expect(labels).not.toContain("rename");
         expect(labels).not.toContain("delete");
+        expect(labels).toEqual(
+            expect.arrayContaining([
+                "enterFolder",
+                "openDoc",
+                "openByMenu",
+                "newSiblingDoc",
+                "newSubDoc",
+                "copyAsMenu",
+                "moveTo",
+                "changeIcon",
+                "flashcardReview",
+                "searchInScope",
+                "replaceInScope",
+                "locateInFileTree",
+                "pinToQuickAccess",
+                "importMenu",
+                "exportMenu",
+                "properties",
+            ]),
+        );
         expect(labels[labels.length - 1]).toBe("properties");
+
+        const copyAsItem = items.find((i) => i.label === "copyAsMenu");
+        const copySubLabels = copyAsItem?.submenu?.map((s) => s.label) ?? [];
+        expect(copySubLabels).not.toContain("copyLink");
+        expect(copySubLabels).toContain("duplicateDocTree");
+
+        const exportItem = items.find((i) => i.label === "exportMenu");
+        const exportSubLabels = exportItem?.submenu?.map((s) => s.label) ?? [];
+        expect(exportSubLabels).toContain("exportSaveAsTemplate");
+        expect(exportSubLabels).toContain("moreMenu");
     });
 
-    it("shows only quickbar without trailing separator on multi-doc selection", () => {
+    it("shows batch open/copy/move/export submenus on multi-doc selection", () => {
         const fakeDoc = createFakeDocument();
         showEntryContextMenu(
             fakeDoc,
             {x: 10, y: 20},
             [makeDoc({id: "d1"}), makeDoc({id: "d2"})],
-            makeActions(),
+            makeActions({canOpenWindow: () => false}),
         );
 
         const entries = menuInstances[0].entries;
         assertCleanSeparators(entries);
-        expect(entries).toHaveLength(1);
         expect(entries[0].isQuickBar).toBe(true);
+
+        const items = entries.filter((e) => e.type === "item");
+        const labels = items.map((e) => e.label);
+        expect(labels).toEqual(
+            expect.arrayContaining(["openByMenu", "copyAsMenu", "moveTo", "exportMenu"]),
+        );
+
+        const openSubLabels = items.find((i) => i.label === "openByMenu")?.submenu?.map((s) => s.label) ?? [];
+        expect(openSubLabels).not.toContain("openInNewWindow");
+        const copySubLabels = items.find((i) => i.label === "copyAsMenu")?.submenu?.map((s) => s.label) ?? [];
+        expect(copySubLabels).toContain("copyLink");
+    });
+
+    it("includes full notebook actions and hides deleteNotebook for help notebooks", () => {
+        const fakeDoc = createFakeDocument();
+        showEntryContextMenu(fakeDoc, {x: 0, y: 0}, [makeNotebook(false)], makeActions());
+        showEntryContextMenu(fakeDoc, {x: 0, y: 0}, [makeNotebook(true)], makeActions());
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeNotebook(false, {id: "help", notebookId: "help"})],
+            makeActions({isHelpNotebook: (id) => id === "help"}),
+        );
+
+        expect(menuInstances).toHaveLength(3);
+        for (const inst of menuInstances) {
+            assertCleanSeparators(inst.entries);
+            expect(inst.entries[inst.entries.length - 1].label).toBe("properties");
+        }
+
+        const openNbLabels = menuInstances[0].entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(openNbLabels).toEqual(
+            expect.arrayContaining([
+                "createDailyNote",
+                "changeIcon",
+                "notebookConfig",
+                "notebookSortMode",
+                "flashcardReview",
+                "searchInScope",
+                "replaceInScope",
+                "deleteNotebook",
+                "importMenu",
+                "exportMenu",
+            ]),
+        );
+
+        const closedNbLabels = menuInstances[1].entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(closedNbLabels).toEqual(["openNotebook", "deleteNotebook", "properties"]);
+
+        const helpNbLabels = menuInstances[2].entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(helpNbLabels).not.toContain("deleteNotebook");
+    });
+
+    it("supports multi-notebook and mixed doc+notebook selections with clean separators", () => {
+        const fakeDoc = createFakeDocument();
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [
+                makeNotebook(false, {id: "nb-1", notebookId: "nb-1"}),
+                makeNotebook(true, {id: "nb-2", notebookId: "nb-2"}),
+            ],
+            makeActions(),
+        );
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeNotebook(false), makeDoc({id: "d-1"})],
+            makeActions(),
+        );
+
+        expect(menuInstances).toHaveLength(2);
+        for (const inst of menuInstances) {
+            assertCleanSeparators(inst.entries);
+        }
+        const mixedLabels = menuInstances[1].entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(mixedLabels).toEqual(["delete"]);
     });
 
     it("includes undo item in blank context menu with dynamic label and separator hygiene", () => {
@@ -241,17 +373,5 @@ describe("contextMenu builders", () => {
         const labels = entries.filter((e) => e.type === "item").map((e) => e.label);
         expect(labels).toContain("Undo: Rename Doc");
         expect(labels.indexOf("Undo: Rename Doc")).toBeLessThan(labels.indexOf("refresh"));
-    });
-
-    it("includes properties at bottom for both open and closed notebook entries", () => {
-        const fakeDoc = createFakeDocument();
-        showEntryContextMenu(fakeDoc, {x: 0, y: 0}, [makeNotebook(false)], makeActions());
-        showEntryContextMenu(fakeDoc, {x: 0, y: 0}, [makeNotebook(true)], makeActions());
-
-        expect(menuInstances).toHaveLength(2);
-        for (const inst of menuInstances) {
-            assertCleanSeparators(inst.entries);
-            expect(inst.entries[inst.entries.length - 1].label).toBe("properties");
-        }
     });
 });

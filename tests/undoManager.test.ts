@@ -69,4 +69,30 @@ describe("undoManager", () => {
             "2026/nb-1/p1/p2/c2.sy",
         ]);
     });
+
+    it("stores and pops duplicate-docs, change-doc-icon, and change-notebook-icon actions", () => {
+        const manager = new UndoManager(10);
+        manager.push({
+            kind: "duplicate-docs",
+            createdIds: ["copy-1", "copy-2"],
+            label: "Duplicate 2 document(s)",
+        });
+        manager.push({
+            kind: "change-doc-icon",
+            docId: "doc-1",
+            previousIcon: "1f4dd",
+            label: "Change icon",
+        });
+        manager.push({
+            kind: "change-notebook-icon",
+            notebookId: "nb-1",
+            previousIcon: "1f4d6",
+            label: "Change nb icon",
+        });
+
+        expect(manager.size()).toBe(3);
+        expect(manager.pop()).toMatchObject({kind: "change-notebook-icon", notebookId: "nb-1", previousIcon: "1f4d6"});
+        expect(manager.pop()).toMatchObject({kind: "change-doc-icon", docId: "doc-1", previousIcon: "1f4dd"});
+        expect(manager.pop()).toMatchObject({kind: "duplicate-docs", createdIds: ["copy-1", "copy-2"]});
+    });
 });

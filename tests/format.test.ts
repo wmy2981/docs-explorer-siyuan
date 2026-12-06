@@ -9,6 +9,9 @@ import {
     normalizeDynamicIconSrc,
     parseIalAttributes,
     parseSiyuanTime,
+    renderFileTreeIconElement,
+    renderItemIconElement,
+    resolveAvailableIconId,
     stripSyExt,
     unicodeHexToEmoji,
 } from "../src/utils/format";
@@ -54,5 +57,56 @@ describe("format utilities", () => {
         const md = "---\ntitle: Test\n---\n# Heading\n- **Bold** item [link](https://example.com){: id=\"1\"}";
         const summary = extractMarkdownSummary(md, 100);
         expect(summary).toBe("Heading\n**Bold** item link");
+    });
+
+    it("preserves de-item-icon base class on rendered icon wrappers", () => {
+        const makeEl = () => ({
+            className: "",
+            style: {},
+            attributes: {} as Record<string, string>,
+            children: [] as unknown[],
+            setAttribute(k: string, v: string) {
+                this.attributes[k] = v;
+            },
+            setAttributeNS(_ns: string, k: string, v: string) {
+                this.attributes[k] = v;
+            },
+            appendChild(child: unknown) {
+                this.children.push(child);
+            },
+            addEventListener() {},
+        });
+        const fakeDoc = {
+            defaultView: null,
+            createElement: () => makeEl(),
+            createElementNS: () => makeEl(),
+            getElementById: () => null,
+        } as unknown as Document;
+
+        const el1 = renderItemIconElement(fakeDoc, "1f4d6", "iconFile", "de-details__hero");
+        expect(el1.className).toBe("de-item-icon de-details__hero");
+
+        const el2 = renderFileTreeIconElement(fakeDoc, "", "folder", "de-card__icon");
+        expect(el2.className).toBe("de-item-icon de-card__icon");
+
+        const el3 = renderItemIconElement(fakeDoc, "", "iconFile");
+        expect(el3.className).toBe("de-item-icon");
+    });
+
+    it("resolves fallback SVG symbol IDs when older icon packs miss newer icons", () => {
+        const mounted = new Set(["iconFolder", "iconFile", "iconLayout", "iconOpenWindow"]);
+        const docWithMaterialPack = {
+            getElementById: (id: string) => (mounted.has(id) ? ({id} as unknown as HTMLElement) : null),
+        } as unknown as Document;
+
+        expect(resolveAvailableIconId(docWithMaterialPack, "iconFolder")).toBe("iconFolder");
+        expect(resolveAvailableIconId(docWithMaterialPack, "iconAddDoc")).toBe("iconFile");
+        expect(resolveAvailableIconId(docWithMaterialPack, "iconLayoutGrid")).toBe("iconLayout");
+        expect(resolveAvailableIconId(docWithMaterialPack, "iconTabItem")).toBe("iconLayout");
+
+        const docWithoutSprite = {
+            getElementById: () => null,
+        } as unknown as Document;
+        expect(resolveAvailableIconId(docWithoutSprite, "iconAddDoc")).toBe("iconAddDoc");
     });
 });

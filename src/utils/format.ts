@@ -124,6 +124,50 @@ export function parseIalAttributes(ial: string | null | undefined): Record<strin
     return result;
 }
 
+/** 不同版本或第三方思源图标包缺失时的跨版本兼容回退表。 */
+const ICON_FALLBACK_MAP: Record<string, readonly string[]> = {
+    iconAddDoc: ["iconFile", "iconAdd"],
+    iconFileText: ["iconFolder", "iconFile"],
+    iconLayoutGrid: ["iconLayout", "iconList"],
+    iconListTree: ["iconSearch", "iconList"],
+    iconNewNoteBook: ["iconFilesRoot", "iconFolder", "iconAdd"],
+    iconNotebook: ["iconFilesRoot", "iconFolder"],
+    iconPanelRight: ["iconLayoutRight", "iconInfo"],
+    iconSelectAll: ["iconSelect", "iconCheck"],
+    iconTabItem: ["iconLayout", "iconOpenWindow"],
+    iconFiles: ["iconFilesRoot", "iconFolder", "iconFile"],
+    iconCalendarPlus: ["iconCalendar", "iconAddDoc", "iconAdd"],
+    iconLayoutBottom: ["iconLayout", "iconDown"],
+    iconOpenWindow: ["iconDock", "iconRight"],
+    iconPreview: ["iconEye", "iconInfo"],
+    iconEmoji: ["iconSparkles", "iconStar"],
+};
+
+/**
+ * 解析当前宿主的图标符号 ID：
+ * - 若文档尚未挂载思源图标精灵（如单元测试），直接返回原 ID；
+ * - 若目标 `<symbol>` 在当前图标包中缺失，则按兼容表回退到首个存在的通用图标。
+ */
+export function resolveAvailableIconId(doc: Document, iconId: string): string {
+    const cleanId = iconId.startsWith("#") ? iconId.slice(1) : iconId;
+    if (!cleanId || typeof doc.getElementById !== "function") {
+        return cleanId;
+    }
+    const spriteLoaded = Boolean(doc.getElementById("iconFolder") || doc.getElementById("iconFile"));
+    if (!spriteLoaded || doc.getElementById(cleanId)) {
+        return cleanId;
+    }
+    const fallbacks = ICON_FALLBACK_MAP[cleanId];
+    if (fallbacks) {
+        for (const candidate of fallbacks) {
+            if (doc.getElementById(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return cleanId;
+}
+
 /** 创建引用思源内置 `<symbol>` 的 SVG 节点（绝不向 `<svg>` 写入 `textContent`）。 */
 export function createSvgIcon(doc: Document, iconId: string, className = ""): SVGSVGElement {
     const svg = doc.createElementNS(SVG_NS, "svg");
@@ -132,7 +176,8 @@ export function createSvgIcon(doc: Document, iconId: string, className = ""): SV
     }
     svg.setAttribute("aria-hidden", "true");
     const use = doc.createElementNS(SVG_NS, "use");
-    const href = iconId.startsWith("#") ? iconId : `#${iconId}`;
+    const resolvedId = resolveAvailableIconId(doc, iconId);
+    const href = resolvedId.startsWith("#") ? resolvedId : `#${resolvedId}`;
     use.setAttribute("href", href);
     use.setAttributeNS(XLINK_NS, "xlink:href", href);
     svg.appendChild(use);
@@ -278,7 +323,9 @@ export function renderItemIconElement(
     targetId?: string,
 ): HTMLElement {
     const wrapper = doc.createElement("span");
-    wrapper.className = className;
+    wrapper.className = className && className !== "de-item-icon"
+        ? `de-item-icon ${className}`
+        : "de-item-icon";
 
     const raw = (iconValue ?? "").trim();
     const kind = classifyIconValue(raw);

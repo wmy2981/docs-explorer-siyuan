@@ -19,6 +19,7 @@ import type {
 } from "./types";
 import {ExplorerWindow} from "./ui/explorerWindow";
 import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
+import {resolveAvailableIconId} from "./utils/format";
 import {logger} from "./utils/logger";
 
 const EXPLORER_TAB_TYPE = "docs-explorer-tab";
@@ -285,6 +286,7 @@ export default class DocsExplorerPlugin extends Plugin {
 
         let containerEl: HTMLElement | null = null;
         let dialogWrapperEl: HTMLElement | null = null;
+        let maximizeAnimTimer: number | null = null;
         let savedRect: {
             wrapperDisplay: string;
             left: string;
@@ -310,9 +312,22 @@ export default class DocsExplorerPlugin extends Plugin {
             }
         };
 
-        const applyMaximized = (nextMaximized: boolean): void => {
+        const applyMaximized = (nextMaximized: boolean, animate = true): void => {
             if (!containerEl) {
                 return;
+            }
+            if (maximizeAnimTimer !== null) {
+                window.clearTimeout(maximizeAnimTimer);
+                maximizeAnimTimer = null;
+            }
+            if (animate) {
+                containerEl.classList.add("de-dialog--animating");
+                maximizeAnimTimer = window.setTimeout(() => {
+                    maximizeAnimTimer = null;
+                    containerEl?.classList.remove("de-dialog--animating");
+                }, 260);
+            } else {
+                containerEl.classList.remove("de-dialog--animating");
             }
             maximized = nextMaximized;
             if (nextMaximized) {
@@ -497,6 +512,10 @@ export default class DocsExplorerPlugin extends Plugin {
             containerClassName: "de-dialog-container",
             content: '<div class="de-tab-root"></div>',
             destroyCallback: () => {
+                if (maximizeAnimTimer !== null) {
+                    window.clearTimeout(maximizeAnimTimer);
+                    maximizeAnimTimer = null;
+                }
                 unbindResize();
                 unbindTouchDialogResize?.();
                 unbindTouchDialogResize = null;
@@ -514,6 +533,7 @@ export default class DocsExplorerPlugin extends Plugin {
 
         dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
         containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
+        containerEl?.classList.add("de-dialog--enter");
         unbindTouchDialogResize = bindDialogTouchMoveResize();
         const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
         if (!mountEl) {
@@ -522,7 +542,7 @@ export default class DocsExplorerPlugin extends Plugin {
         }
 
         if (maximized) {
-            applyMaximized(true);
+            applyMaximized(true, false);
         }
 
         explorer = new ExplorerWindow({
@@ -575,7 +595,7 @@ export default class DocsExplorerPlugin extends Plugin {
             },
             contextMenu: (menu) => {
                 menu.addItem({
-                    icon: "iconTabItem",
+                    icon: resolveAvailableIconId(document, "iconTabItem"),
                     label: i18n.openExplorerTab || "Open in Workspace Tab",
                     click: () => this.openInTab(),
                 });

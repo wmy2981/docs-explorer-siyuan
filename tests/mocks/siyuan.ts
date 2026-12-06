@@ -2,8 +2,13 @@ import {vi} from "vitest";
 
 export const fetchSyncPost = vi.fn(async () => ({code: 0, msg: "", data: null}));
 export const showMessage = vi.fn();
+export const hideMessage = vi.fn();
 export const confirm = vi.fn();
 export const openTab = vi.fn(async () => undefined);
+export const openWindow = vi.fn();
+export const openEmoji = vi.fn();
+export const saveExportFile = vi.fn(async () => ({status: "success"}));
+export const getFrontend = vi.fn(() => "desktop");
 export const expandDocTree = vi.fn(async () => undefined);
 export const openInputDialog = vi.fn();
 export const openAttributePanel = vi.fn();

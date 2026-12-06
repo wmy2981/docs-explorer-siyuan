@@ -157,4 +157,57 @@ describe("siyuanApi wrappers", () => {
             api.rollbackDeletedDoc("missing", "nb1", "/missing.sy", 1_700_000_200_000),
         ).rejects.toThrow("NO_DELETE_HISTORY");
     });
+
+    it("supports notebook config merge, icons, daily notes, removeNotebook, export and template conflicts", async () => {
+        mockFetchSyncPost
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {
+                    name: "Work",
+                    conf: {
+                        name: "Work",
+                        closed: false,
+                        dailyNoteSavePath: "/Daily/{{now}}",
+                        sortMode: 0,
+                    },
+                },
+            })
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+
+        await api.setNotebookConf("nb1", {sortMode: 6});
+        expect(mockFetchSyncPost).toHaveBeenNthCalledWith(2, "/api/notebook/setNotebookConf", {
+            notebook: "nb1",
+            conf: {
+                name: "Work",
+                closed: false,
+                dailyNoteSavePath: "/Daily/{{now}}",
+                sortMode: 6,
+            },
+        });
+
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {id: "daily-1"}})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {zip: "export/doc.sy.zip"}})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {content: "# Hello"}})
+            .mockResolvedValueOnce({code: 1, msg: "duplicate", data: null});
+
+        await api.setNotebookIcon("nb1", "1f4d6");
+        await api.setBlockIcon("doc-1", "1f4dd");
+        const daily = await api.createDailyNote("nb1");
+        expect(daily.id).toBe("daily-1");
+
+        await api.removeNotebook("nb1");
+        const zipRes = await api.exportDocSY("doc-1");
+        expect(zipRes.zip).toBe("export/doc.sy.zip");
+
+        const mdContent = await api.exportDocMdContent("doc-1");
+        expect(mdContent).toBe("# Hello");
+
+        const tplRes = await api.docSaveAsTemplate("doc-1", "MyTpl", false);
+        expect(tplRes.conflict).toBe(true);
+    });
 });

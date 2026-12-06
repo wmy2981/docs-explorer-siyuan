@@ -59,6 +59,23 @@ export type ExplorerUndoAction =
         notebookId: string;
         notebookName: string;
         label: string;
+    }
+    | {
+        kind: "duplicate-docs";
+        createdIds: string[];
+        label: string;
+    }
+    | {
+        kind: "change-doc-icon";
+        docId: string;
+        previousIcon: string;
+        label: string;
+    }
+    | {
+        kind: "change-notebook-icon";
+        notebookId: string;
+        previousIcon: string;
+        label: string;
     };
 
 /**

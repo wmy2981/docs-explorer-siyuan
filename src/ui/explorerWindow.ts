@@ -1,9 +1,13 @@
 import {
     Dialog,
     expandDocTree,
+    getFrontend,
+    hideMessage,
     openAttributePanel,
+    openEmoji,
     openInputDialog,
     openTab,
+    openWindow,
     showMessage,
     type Plugin,
 } from "siyuan";
@@ -69,8 +73,20 @@ import {
     showBlankContextMenu,
     showEntryContextMenu,
     type ContextMenuActions,
+    type CopyTextFormat,
+    type DocOpenMode,
+    type ExportActionKind,
+    type ImportZipFormat,
 } from "./contextMenu";
 import {formatI18n, type I18nMap} from "./settingsDialog";
+
+const HELP_NOTEBOOK_IDS = new Set([
+    "20210808180117-6v0mkxr",
+    "20240530133126-axarxgx",
+    "20261122113000-kt3e4wz",
+    "20211226090932-5lcq56f",
+    "20210808180117-czj9bvb",
+]);
 
 export interface ExplorerWindowOptions {
     container: HTMLElement;
@@ -156,6 +172,12 @@ export class ExplorerWindow {
     private currentDetailEntry: ExplorerEntry | null = null;
     private detailLoading = false;
     private homeCollapsedSections = new Set<string>();
+    private pendingContentTransition: "forward" | "back" | "tab" | "view" | "none" = "none";
+    private lastAddedTabId: string | null = null;
+    private lastExpandedNavKey: string | null = null;
+    private lastExpandedHomeSectionKey: string | null = null;
+    private lastDetailsSelectionKey = "";
+    private lastParentBarDocId: string | null = null;
 
     // DOM 引用
     private shellEl!: HTMLElement;
@@ -489,10 +511,12 @@ export class ExplorerWindow {
         );
         this.navPaneEl.style.width = `${clampedNav}px`;
         this.detailsPaneEl.style.width = `${clampedDetails}px`;
-        this.navPaneEl.classList.toggle("fn__none", !navVisible);
-        this.leftSplitterEl.classList.toggle("fn__none", !navVisible);
-        this.detailsPaneEl.classList.toggle("fn__none", !detailsVisible);
-        this.rightSplitterEl.classList.toggle("fn__none", !detailsVisible);
+        this.navPaneEl.classList.toggle("is-collapsed", !navVisible);
+        this.navPaneEl.setAttribute("aria-hidden", String(!navVisible));
+        this.leftSplitterEl.classList.toggle("is-collapsed", !navVisible);
+        this.detailsPaneEl.classList.toggle("is-collapsed", !detailsVisible);
+        this.detailsPaneEl.setAttribute("aria-hidden", String(!detailsVisible));
+        this.rightSplitterEl.classList.toggle("is-collapsed", !detailsVisible);
         if (this.statusbarEl) {
             this.statusbarEl.classList.toggle("fn__none", !this.settings.showStatusBar);
         }
@@ -524,6 +548,7 @@ export class ExplorerWindow {
                 : (this.detailsPaneEl.offsetWidth || this.settings.detailsPaneWidth);
             let latestWidth = currentPaneWidth;
             splitter.classList.add("de-splitter--dragging");
+            this.bodyEl?.classList.add("de-body--resizing");
 
             try {
                 splitter.setPointerCapture(pointerId);
@@ -556,6 +581,7 @@ export class ExplorerWindow {
                 }
                 finished = true;
                 splitter.classList.remove("de-splitter--dragging");
+                this.bodyEl?.classList.remove("de-body--resizing");
                 try {
                     if (splitter.hasPointerCapture(pointerId)) {
                         splitter.releasePointerCapture(pointerId);
@@ -1065,8 +1091,9 @@ export class ExplorerWindow {
         if (showTabs) {
             for (const tab of this.tabs) {
                 const isActive = tab.id === this.activeTabId;
+                const isEntering = tab.id === this.lastAddedTabId;
                 const tabEl = this.doc.createElement("div");
-                tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}`;
+                tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}${isEntering ? " de-tabbar__tab--enter" : ""}`;
                 tabEl.title = this.getTabTitle(tab);
 
                 const iconEl = createSvgIcon(this.doc, getLocationIcon(tab.location), "de-tabbar__icon");
@@ -1102,6 +1129,7 @@ export class ExplorerWindow {
 
                 tabsStrip.appendChild(tabEl);
             }
+            this.lastAddedTabId = null;
 
             const addBtn = this.doc.createElement("button");
             addBtn.type = "button";
@@ -1187,6 +1215,8 @@ export class ExplorerWindow {
         const nextTab = this.createTabState(location);
         this.tabs.push(nextTab);
         this.activeTabId = nextTab.id;
+        this.lastAddedTabId = nextTab.id;
+        this.pendingContentTransition = "tab";
         this.editingAddress = false;
         this.renamingId = null;
         this.renderAll();
@@ -1199,6 +1229,7 @@ export class ExplorerWindow {
             return;
         }
         this.activeTabId = tabId;
+        this.pendingContentTransition = "tab";
         this.editingAddress = false;
         this.renamingId = null;
         this.syncOuterTabTitle();
@@ -1219,6 +1250,7 @@ export class ExplorerWindow {
         if (this.activeTabId === tabId) {
             const nextIdx = Math.min(idx, this.tabs.length - 1);
             this.activeTabId = this.tabs[nextIdx].id;
+            this.pendingContentTransition = "tab";
         }
         this.editingAddress = false;
         this.renamingId = null;
@@ -1852,7 +1884,7 @@ export class ExplorerWindow {
                 !(single && single.kind === "doc"),
                 () => {
                     if (single && single.kind === "doc") {
-                        void this.copyDocLink(single);
+                        void this.copyEntriesAs([single], "protocolMd");
                     }
                 },
             ),
@@ -2146,6 +2178,9 @@ export class ExplorerWindow {
                 expanded: this.workspaceExpanded,
                 onToggleExpand: () => {
                     this.workspaceExpanded = !this.workspaceExpanded;
+                    if (this.workspaceExpanded) {
+                        this.lastExpandedNavKey = "workspace";
+                    }
                     this.renderNavPane();
                     this.emitStateChange();
                 },
@@ -2155,6 +2190,12 @@ export class ExplorerWindow {
         );
 
         if (this.workspaceExpanded) {
+            const wsChildren = this.doc.createElement("div");
+            const wsEntering = this.lastExpandedNavKey === "workspace";
+            wsChildren.className = `de-nav__children${wsEntering ? " de-nav__children--enter" : ""}`;
+            if (wsEntering) {
+                this.lastExpandedNavKey = null;
+            }
             for (const nb of this.notebooks) {
                 const expanded = this.expandedNotebookIds.has(nb.id);
                 const nbLoc: ExplorerLocation = {
@@ -2166,7 +2207,7 @@ export class ExplorerWindow {
                 const nbKey = `nb:${nb.id}`;
                 const nbState = this.navTreeState.get(nbKey);
 
-                wsSection.appendChild(
+                wsChildren.appendChild(
                     this.createNavRow({
                         label: nb.closed ? `${nb.name}` : nb.name,
                         customIcon: nb.icon,
@@ -2197,20 +2238,29 @@ export class ExplorerWindow {
                 );
 
                 if (expanded && !nb.closed && nbState?.children) {
-                    this.appendNavDocChildren(wsSection, nbState.children, 2);
+                    this.appendNavDocChildren(wsChildren, nbKey, nbState.children, 2);
                 }
             }
+            wsSection.appendChild(wsChildren);
         }
 
         this.navPaneEl.appendChild(wsSection);
+        this.lastExpandedNavKey = null;
     }
 
     private appendNavDocChildren(
         parentEl: HTMLElement,
+        parentKey: string,
         children: ExplorerEntry[],
         depth: number,
     ): void {
         const tab = this.getActiveTab();
+        const wrap = this.doc.createElement("div");
+        const isEntering = this.lastExpandedNavKey === parentKey;
+        wrap.className = `de-nav__children${isEntering ? " de-nav__children--enter" : ""}`;
+        if (isEntering) {
+            this.lastExpandedNavKey = null;
+        }
         for (const child of children) {
             const nodeKey = `doc:${child.id}`;
             const state = this.navTreeState.get(nodeKey);
@@ -2225,7 +2275,7 @@ export class ExplorerWindow {
                 hPath: child.hPath,
             };
 
-            parentEl.appendChild(
+            wrap.appendChild(
                 this.createNavRow({
                     label: child.name,
                     customIcon: child.icon,
@@ -2258,9 +2308,10 @@ export class ExplorerWindow {
             );
 
             if (expanded && state?.children) {
-                this.appendNavDocChildren(parentEl, state.children, depth + 1);
+                this.appendNavDocChildren(wrap, nodeKey, state.children, depth + 1);
             }
         }
+        parentEl.appendChild(wrap);
     }
 
     private createNavRow(options: {
@@ -2360,6 +2411,7 @@ export class ExplorerWindow {
         this.expandedNotebookIds.add(nb.id);
         this.emitStateChange();
         const key = `nb:${nb.id}`;
+        this.lastExpandedNavKey = key;
         const existing = this.navTreeState.get(key);
         if (!existing || existing.children === null) {
             this.navTreeState.set(key, {expanded: true, loading: true, children: null});
@@ -2367,6 +2419,7 @@ export class ExplorerWindow {
             try {
                 const res = await api.listDocsByPath(nb.id, nb.name, "/", this.settings.showHiddenDocs);
                 this.navTreeState.set(key, {expanded: true, loading: false, children: res.entries});
+                this.lastExpandedNavKey = key;
             } catch (error) {
                 logger.warn("Nav notebook expand failed:", error);
                 this.navTreeState.set(key, {expanded: true, loading: false, children: []});
@@ -2394,6 +2447,7 @@ export class ExplorerWindow {
         state.expanded = true;
         state.meta = meta;
         this.navTreeState.set(key, state);
+        this.lastExpandedNavKey = key;
         this.emitStateChange();
         if (state.children === null) {
             state.loading = true;
@@ -2406,6 +2460,7 @@ export class ExplorerWindow {
                     this.settings.showHiddenDocs,
                 );
                 state.children = res.entries;
+                this.lastExpandedNavKey = key;
             } catch (error) {
                 logger.warn("Nav doc expand failed:", error);
                 state.children = [];
@@ -2426,8 +2481,10 @@ export class ExplorerWindow {
         // 若处于父文档目录下，顶部提供"打开当前父文档"便捷上下文条
         if (tab.location.kind === "doc") {
             const loc = tab.location;
+            const parentEntering = this.lastParentBarDocId !== loc.docId;
+            this.lastParentBarDocId = loc.docId;
             const parentBar = this.doc.createElement("div");
-            parentBar.className = "de-parent-bar";
+            parentBar.className = `de-parent-bar${parentEntering ? " de-parent-bar--enter" : ""}`;
 
             const info = this.doc.createElement("div");
             info.className = "de-parent-bar__info";
@@ -2458,10 +2515,15 @@ export class ExplorerWindow {
             btns.append(openCurrentBtn, openSplitBtn);
             parentBar.append(info, btns);
             this.mainEl.appendChild(parentBar);
+        } else {
+            this.lastParentBarDocId = null;
         }
 
         const contentArea = this.doc.createElement("div");
-        contentArea.className = `de-content${tab.compactMode ? " is-compact" : ""}`;
+        const transition = !tab.loading && this.pendingContentTransition !== "none"
+            ? this.pendingContentTransition
+            : "none";
+        contentArea.className = `de-content${tab.compactMode ? " is-compact" : ""}${transition !== "none" ? ` de-anim-${transition}` : ""}`;
         this.mainEl.appendChild(contentArea);
 
         // 空白处点击清除选区 + 右键菜单 + 鼠标框选
@@ -2469,11 +2531,18 @@ export class ExplorerWindow {
 
         if (tab.loading) {
             const loading = this.doc.createElement("div");
-            loading.className = "de-empty";
-            loading.textContent = this.t("loading");
+            loading.className = "de-empty de-empty--loading";
+            const spinner = this.doc.createElement("span");
+            spinner.className = "de-spinner";
+            spinner.setAttribute("aria-hidden", "true");
+            const label = this.doc.createElement("span");
+            label.textContent = this.t("loading");
+            loading.append(spinner, label);
             contentArea.appendChild(loading);
             return;
         }
+
+        this.pendingContentTransition = "none";
 
         if (tab.error) {
             const errBox = this.doc.createElement("div");
@@ -2556,8 +2625,8 @@ export class ExplorerWindow {
             header.className = "de-home__header";
             const chevron = createSvgIcon(
                 this.doc,
-                collapsed ? "iconRight" : "iconDown",
-                "de-home__chevron",
+                "iconRight",
+                `de-home__chevron${collapsed ? "" : " is-expanded"}`,
             );
             const title = this.doc.createElement("span");
             title.textContent = `${section.title} (${section.items.length})`;
@@ -2565,6 +2634,7 @@ export class ExplorerWindow {
             header.addEventListener("click", () => {
                 if (this.homeCollapsedSections.has(section.key)) {
                     this.homeCollapsedSections.delete(section.key);
+                    this.lastExpandedHomeSectionKey = section.key;
                 } else {
                     this.homeCollapsedSections.add(section.key);
                 }
@@ -2574,21 +2644,25 @@ export class ExplorerWindow {
             secEl.appendChild(header);
 
             if (!collapsed) {
+                const bodyEntering = this.lastExpandedHomeSectionKey === section.key;
+                if (bodyEntering) {
+                    this.lastExpandedHomeSectionKey = null;
+                }
                 if (section.items.length === 0) {
                     const empty = this.doc.createElement("div");
-                    empty.className = "de-home__empty";
+                    empty.className = `de-home__empty${bodyEntering ? " de-home__body--enter" : ""}`;
                     empty.textContent = this.t("emptyHomeSection");
                     secEl.appendChild(empty);
                 } else if (tab.viewMode === "details") {
                     const list = this.doc.createElement("div");
-                    list.className = "de-home__rows";
+                    list.className = `de-home__rows${bodyEntering ? " de-home__body--enter" : ""}`;
                     for (const item of section.items) {
                         list.appendChild(this.createHomeDocRow(item, tab));
                     }
                     secEl.appendChild(list);
                 } else {
                     const grid = this.doc.createElement("div");
-                    grid.className = `de-view de-view--${tab.viewMode}`;
+                    grid.className = `de-view de-view--${tab.viewMode}${bodyEntering ? " de-home__body--enter" : ""}`;
                     for (const item of section.items) {
                         grid.appendChild(this.createItemCard(item, tab.viewMode, tab));
                     }
@@ -2598,6 +2672,7 @@ export class ExplorerWindow {
             wrap.appendChild(secEl);
         }
 
+        this.lastExpandedHomeSectionKey = null;
         container.appendChild(wrap);
     }
 
@@ -2681,6 +2756,7 @@ export class ExplorerWindow {
                         tab.sortField === field && tab.sortOrder === "asc" ? "desc" : "asc";
                     tab.sortField = field;
                     tab.sortOrder = nextOrder;
+                    this.pendingContentTransition = "view";
                     this.emitStateChange();
                     this.renderMainPane();
                 });
@@ -2783,7 +2859,8 @@ export class ExplorerWindow {
             "de-card__icon",
             entry.id,
         );
-        if (entry.subFileCount > 0 && entry.kind === "doc") {
+        const compactCardView = viewMode === "small-icons" || viewMode === "list";
+        if (entry.subFileCount > 0 && entry.kind === "doc" && !compactCardView) {
             const badge = this.doc.createElement("span");
             badge.className = "de-card__badge";
             badge.textContent = String(entry.subFileCount);
@@ -2794,6 +2871,12 @@ export class ExplorerWindow {
         const body = this.doc.createElement("div");
         body.className = "de-card__body";
         body.appendChild(this.createEntryTitleNode(entry, "de-card__name"));
+        if (entry.subFileCount > 0 && entry.kind === "doc" && compactCardView) {
+            const countPill = this.doc.createElement("span");
+            countPill.className = "de-card__count";
+            countPill.textContent = String(entry.subFileCount);
+            body.appendChild(countPill);
+        }
 
         if (viewMode === "tiles" || viewMode === "content") {
             const meta = this.doc.createElement("div");
@@ -3718,7 +3801,7 @@ export class ExplorerWindow {
     private handleEntryDoubleClick(entry: ExplorerEntry): void {
         if (entry.kind === "notebook") {
             if (entry.closed) {
-                void this.openClosedNotebook(entry);
+                void this.openClosedNotebooks([entry]);
                 return;
             }
             void this.navigateTo({
@@ -3802,10 +3885,17 @@ export class ExplorerWindow {
 
     private renderDetailsPane(): void {
         if (!this.showDetailsPane) {
+            this.lastDetailsSelectionKey = "";
             return;
         }
         this.detailsPaneEl.replaceChildren();
         const selected = this.getSelectedEntries();
+        const selectionKey = selected.map((e) => e.id).join(",");
+        const shouldAnimateDetails = selectionKey !== this.lastDetailsSelectionKey;
+        this.lastDetailsSelectionKey = selectionKey;
+        const detailsHost = this.doc.createElement("div");
+        detailsHost.className = `de-details__inner${shouldAnimateDetails ? " de-details__body--enter" : ""}`;
+        this.detailsPaneEl.appendChild(detailsHost);
 
         if (selected.length === 0) {
             const empty = this.doc.createElement("div");
@@ -3814,14 +3904,14 @@ export class ExplorerWindow {
             const text = this.doc.createElement("p");
             text.textContent = this.t("detailsNoSelection");
             empty.appendChild(text);
-            this.detailsPaneEl.appendChild(empty);
+            detailsHost.appendChild(empty);
             return;
         }
 
         if (selected.length > 1) {
             const multi = this.doc.createElement("div");
             multi.className = "de-details__multi";
-            multi.appendChild(createSvgIcon(this.doc, "iconFiles", "de-details__hero-icon"));
+            multi.appendChild(createSvgIcon(this.doc, "iconFilesRoot", "de-details__hero-icon"));
             const title = this.doc.createElement("h3");
             title.textContent = this.t("detailsMultiSelected", {count: selected.length});
             const totalBytes = selected.reduce((sum, item) => sum + item.size, 0);
@@ -3831,7 +3921,7 @@ export class ExplorerWindow {
                 size: totalBytes > 0 ? `${Math.round(totalBytes / 1024)} KB` : "0 B",
             });
             multi.append(title, sub);
-            this.detailsPaneEl.appendChild(multi);
+            detailsHost.appendChild(multi);
             return;
         }
 
@@ -3890,7 +3980,7 @@ export class ExplorerWindow {
             header.appendChild(actions);
         }
 
-        this.detailsPaneEl.appendChild(header);
+        detailsHost.appendChild(header);
 
         // 元信息属性表
         const propsSection = this.doc.createElement("div");
@@ -3951,7 +4041,7 @@ export class ExplorerWindow {
         }
 
         propsSection.appendChild(propList);
-        this.detailsPaneEl.appendChild(propsSection);
+        detailsHost.appendChild(propsSection);
 
         // 正文摘要预览
         if (entry.kind === "doc") {
@@ -3970,7 +4060,7 @@ export class ExplorerWindow {
                 body.textContent = detail?.previewText || this.t("detailsNoPreview");
             }
             previewSection.appendChild(body);
-            this.detailsPaneEl.appendChild(previewSection);
+            detailsHost.appendChild(previewSection);
         }
     }
 
@@ -4002,6 +4092,7 @@ export class ExplorerWindow {
         detailsBtn.appendChild(createSvgIcon(this.doc, "iconList", "de-statusbar__icon"));
         detailsBtn.addEventListener("click", () => {
             tab.viewMode = "details";
+            this.pendingContentTransition = "view";
             this.emitStateChange();
             this.renderMainPane();
             this.renderStatusBar();
@@ -4014,6 +4105,7 @@ export class ExplorerWindow {
         largeBtn.appendChild(createSvgIcon(this.doc, "iconLayoutGrid", "de-statusbar__icon"));
         largeBtn.addEventListener("click", () => {
             tab.viewMode = "large-icons";
+            this.pendingContentTransition = "view";
             this.emitStateChange();
             this.renderMainPane();
             this.renderStatusBar();
@@ -4025,7 +4117,10 @@ export class ExplorerWindow {
 
     // ==================== 导航与操作动作 ====================
 
-    private async navigateTo(location: ExplorerLocation): Promise<void> {
+    private async navigateTo(
+        location: ExplorerLocation,
+        transition: "forward" | "back" = "forward",
+    ): Promise<void> {
         const tab = this.getActiveTab();
         this.editingAddress = false;
         this.renamingId = null;
@@ -4038,6 +4133,7 @@ export class ExplorerWindow {
         tab.location = location;
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        this.pendingContentTransition = transition;
         this.emitStateChange();
         await this.loadTabContent(tab);
     }
@@ -4052,6 +4148,7 @@ export class ExplorerWindow {
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        this.pendingContentTransition = "back";
         this.emitStateChange();
         void this.loadTabContent(tab);
     }
@@ -4066,6 +4163,7 @@ export class ExplorerWindow {
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        this.pendingContentTransition = "forward";
         this.emitStateChange();
         void this.loadTabContent(tab);
     }
@@ -4074,7 +4172,7 @@ export class ExplorerWindow {
         const tab = this.getActiveTab();
         const parent = getParentLocation(tab.location);
         if (parent) {
-            void this.navigateTo(parent);
+            void this.navigateTo(parent, "back");
         }
     }
 
@@ -4132,58 +4230,148 @@ export class ExplorerWindow {
         void this.refreshDetailsForSelection();
     }
 
-    private openDocInSiYuan(entry: ExplorerEntry, mode: "default" | "new-tab" | "split-right"): void {
+    private openDocInSiYuan(entry: ExplorerEntry, mode: DocOpenMode): void {
         this.openDocById(entry.id, mode);
     }
 
-    private openDocById(docId: string, mode: "default" | "new-tab" | "split-right"): void {
-        if (mode === "split-right") {
-            void openTab({app: this.plugin.app, doc: {id: docId}, position: "right"});
-        } else if (mode === "new-tab") {
-            void openTab({app: this.plugin.app, doc: {id: docId}, openNewTab: true});
-        } else {
-            void openTab({app: this.plugin.app, doc: {id: docId}});
+    private openDocsInSiYuan(entries: ExplorerEntry[], mode: DocOpenMode): void {
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (docs.length === 0) {
+            return;
+        }
+        for (const doc of docs) {
+            this.openDocByIdImpl(doc.id, mode, false);
         }
         if (this.mode === "dialog" && this.settings.closeDialogOnOpen) {
             this.onRequestClose?.();
         }
     }
 
-    private async openClosedNotebook(entry: ExplorerEntry): Promise<void> {
+    private openDocById(docId: string, mode: DocOpenMode): void {
+        this.openDocByIdImpl(docId, mode, true);
+    }
+
+    private openDocByIdImpl(docId: string, mode: DocOpenMode, allowAutoClose: boolean): void {
+        if (mode === "new-window") {
+            if (typeof openWindow === "function") {
+                openWindow({doc: {id: docId}});
+            }
+        } else if (mode === "preview") {
+            void openTab({app: this.plugin.app, doc: {id: docId, mode: "preview"}});
+        } else if (mode === "split-right") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, position: "right"});
+        } else if (mode === "split-bottom") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, position: "bottom"});
+        } else if (mode === "new-tab") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, openNewTab: true});
+        } else {
+            void openTab({app: this.plugin.app, doc: {id: docId}});
+        }
+        if (allowAutoClose && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+            this.onRequestClose?.();
+        }
+    }
+
+    private async openClosedNotebooks(entries: ExplorerEntry[]): Promise<void> {
+        const closed = entries.filter((e) => e.kind === "notebook");
+        if (closed.length === 0) {
+            return;
+        }
         try {
-            await api.openNotebook(entry.notebookId);
-            this.undoManager.push({
-                kind: "open-notebook",
-                notebookId: entry.notebookId,
-                notebookName: entry.notebookName,
-                label: this.t("undoActionOpenNotebook", {name: entry.notebookName}),
-            });
+            for (const entry of closed) {
+                await api.openNotebook(entry.notebookId);
+                this.undoManager.push({
+                    kind: "open-notebook",
+                    notebookId: entry.notebookId,
+                    notebookName: entry.notebookName,
+                    label: this.t("undoActionOpenNotebook", {name: entry.notebookName}),
+                });
+            }
             this.renderCommandBar();
             await this.reloadNotebooks();
-            await this.navigateTo({
-                kind: "notebook",
-                notebookId: entry.notebookId,
-                notebookName: entry.notebookName,
-            });
+            if (closed.length === 1) {
+                await this.navigateTo({
+                    kind: "notebook",
+                    notebookId: closed[0].notebookId,
+                    notebookName: closed[0].notebookName,
+                });
+            } else {
+                await this.loadTabContent(this.getActiveTab());
+            }
         } catch (error) {
             showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
         }
     }
 
-    private closeNotebookWithConfirm(entry: ExplorerEntry): void {
+    private closeNotebooksWithConfirm(entries: ExplorerEntry[]): void {
+        const targets = entries.filter((e) => e.kind === "notebook");
+        if (targets.length === 0) {
+            return;
+        }
+        const names = targets.map((e) => e.name).join("、");
         this.openConfirmDialog({
             title: this.t("confirmCloseNotebookTitle"),
-            message: this.t("confirmCloseNotebook", {name: entry.name}),
+            message: this.t("confirmCloseNotebook", {name: names}),
             confirmLabel: this.t("confirm"),
             onConfirm: async () => {
-                await api.closeNotebook(entry.notebookId);
-                this.undoManager.push({
-                    kind: "close-notebook",
-                    notebookId: entry.notebookId,
-                    notebookName: entry.name,
-                    label: this.t("undoActionCloseNotebook", {name: entry.name}),
-                });
+                for (const entry of targets) {
+                    await api.closeNotebook(entry.notebookId);
+                    this.undoManager.push({
+                        kind: "close-notebook",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.name,
+                        label: this.t("undoActionCloseNotebook", {name: entry.name}),
+                    });
+                }
                 await this.refreshActiveTab();
+            },
+        });
+    }
+
+    private deleteNotebooksWithConfirm(entries: ExplorerEntry[]): void {
+        const targets = entries.filter((e) => e.kind === "notebook");
+        if (targets.length === 0) {
+            return;
+        }
+        if (targets.some((e) => HELP_NOTEBOOK_IDS.has(e.notebookId))) {
+            showMessage(this.t("msgHelpNotebookImmutable"), 3500, "error");
+            return;
+        }
+        const message =
+            targets.length === 1
+                ? this.t("confirmDeleteNotebookSingle", {name: targets[0].name})
+                : this.t("confirmDeleteNotebookMulti", {count: targets.length});
+        this.openConfirmDialog({
+            title: this.t("confirmDeleteNotebookTitle"),
+            message,
+            confirmLabel: this.t("delete"),
+            isDelete: true,
+            onConfirm: async () => {
+                const deletedIds = new Set(targets.map((n) => n.notebookId));
+                for (const nb of targets) {
+                    await api.removeNotebook(nb.notebookId);
+                    this.expandedNotebookIds.delete(nb.notebookId);
+                }
+                this.navTreeState.clear();
+                const remainingPins = this.settings.pinnedItems.filter((p) => !deletedIds.has(p.notebookId));
+                if (remainingPins.length !== this.settings.pinnedItems.length) {
+                    try {
+                        this.settings = await this.store.update({pinnedItems: remainingPins});
+                    } catch {
+                        // 清理固定项失败不影响删除结果
+                    }
+                }
+                await this.reloadNotebooks();
+                const tab = this.getActiveTab();
+                if (
+                    (tab.location.kind === "notebook" || tab.location.kind === "doc")
+                    && deletedIds.has(tab.location.notebookId)
+                ) {
+                    await this.navigateTo({kind: "home"}, "back");
+                } else {
+                    await this.loadTabContent(tab);
+                }
+                showMessage(this.t("msgNotebookDeleted", {count: targets.length}), 2500);
             },
         });
     }
@@ -4206,6 +4394,21 @@ export class ExplorerWindow {
             }
         }
 
+        this.promptCreateDocAt(notebookId, parentPath);
+    }
+
+    private promptCreateSiblingDoc(entry: ExplorerEntry): void {
+        if (entry.kind !== "doc") {
+            this.promptCreateDocAt(entry.notebookId, "/");
+            return;
+        }
+        const norm = normalizeDocPath(entry.path);
+        const idx = norm.lastIndexOf("/");
+        const parentPath = idx <= 0 ? "/" : `${norm.slice(0, idx)}.sy`;
+        this.promptCreateDocAt(entry.notebookId, parentPath);
+    }
+
+    private promptCreateDocAt(notebookId: string, parentPath: string): void {
         if (!notebookId) {
             return;
         }
@@ -4246,6 +4449,17 @@ export class ExplorerWindow {
                 })();
             },
         });
+    }
+
+    private async createDailyNoteForNotebook(entry: ExplorerEntry): Promise<void> {
+        try {
+            const {id} = await api.createDailyNote(entry.notebookId);
+            this.openDocById(id, "default");
+            this.navTreeState.clear();
+            await this.loadTabContent(this.getActiveTab());
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
     }
 
     private promptCreateNotebook(): void {
@@ -4652,18 +4866,639 @@ export class ExplorerWindow {
         }
     }
 
-    private async copyDocLink(entry: ExplorerEntry): Promise<void> {
-        const ok = await copyPlainText(this.doc, `[${entry.name}](siyuan://blocks/${entry.id})`);
-        if (ok) {
-            showMessage(this.t("msgLinkCopied"), 2000);
+    private async copyEntriesAs(entries: ExplorerEntry[], format: CopyTextFormat): Promise<void> {
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (docs.length === 0) {
+            return;
+        }
+        try {
+            let text = "";
+            if (format === "markdown") {
+                text = await api.exportDocMdContent(docs[0].id);
+            } else {
+                const lines: string[] = [];
+                for (const doc of docs) {
+                    let piece = "";
+                    if (format === "ref") {
+                        const refTitle = (await api.getRefText(doc.id).catch(() => "")) || doc.name;
+                        piece = `((${doc.id} '${refTitle}'))`;
+                    } else if (format === "blockEmbed") {
+                        piece = `{{select * from blocks where id='${doc.id}'}}`;
+                    } else if (format === "protocol") {
+                        piece = `siyuan://blocks/${doc.id}`;
+                    } else if (format === "protocolMd") {
+                        const refTitle = (await api.getRefText(doc.id).catch(() => "")) || doc.name;
+                        const escaped = refTitle.replace(/\[/g, "\\[").replace(/\]/g, "\\]");
+                        piece = `[${escaped}](siyuan://blocks/${doc.id})`;
+                    } else if (format === "hPath") {
+                        const hp = (await api.getHPathByID(doc.id).catch(() => "")) || doc.hPath;
+                        piece = hp;
+                    } else {
+                        piece = doc.id;
+                    }
+                    lines.push(docs.length > 1 ? `- ${piece}` : piece);
+                }
+                text = lines.join("\n");
+            }
+            const ok = await copyPlainText(this.doc, text);
+            if (ok) {
+                const msgKey =
+                    format === "protocolMd" || format === "protocol"
+                        ? "msgLinkCopied"
+                        : format === "ref"
+                            ? "msgRefCopied"
+                            : "msgCopiedGeneric";
+                showMessage(this.t(msgKey), 2000);
+            }
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 4500, "error");
         }
     }
 
-    private async copyBlockRef(entry: ExplorerEntry): Promise<void> {
-        const ok = await copyPlainText(this.doc, `((${entry.id} '${entry.name}'))`);
-        if (ok) {
-            showMessage(this.t("msgRefCopied"), 2000);
+    private async duplicateEntries(entries: ExplorerEntry[], withSubTree: boolean): Promise<void> {
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (docs.length === 0) {
+            return;
         }
+        try {
+            const createdIds: string[] = [];
+            let childrenSkipped = false;
+            for (const doc of docs) {
+                const res = await api.duplicateDoc(doc.id, withSubTree && doc.subFileCount > 0);
+                createdIds.push(res.id);
+                if (res.childrenSkipped) {
+                    childrenSkipped = true;
+                }
+            }
+            if (createdIds.length > 0) {
+                this.undoManager.push({
+                    kind: "duplicate-docs",
+                    createdIds,
+                    label: this.t("undoActionDuplicate", {count: createdIds.length}),
+                });
+            }
+            this.navTreeState.clear();
+            showMessage(
+                childrenSkipped
+                    ? this.t("msgPasteChildrenSkipped")
+                    : this.t("msgDuplicated", {count: createdIds.length}),
+                2800,
+            );
+            await this.loadTabContent(this.getActiveTab());
+            this.focusShellSafely();
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private openMoveTargetDialog(entries: ExplorerEntry[]): void {
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (docs.length === 0) {
+            return;
+        }
+
+        interface MoveTargetCandidate {
+            targetId: string;
+            notebookId: string;
+            docPath: string;
+            title: string;
+            subtitle: string;
+            icon: string;
+            kind: "notebook" | "doc";
+        }
+
+        let selectedTargetId: string | null = null;
+        let searchTimer: number | null = null;
+        let querySeq = 0;
+
+        const baseCandidates: MoveTargetCandidate[] = this.notebooks
+            .filter((nb) => !nb.closed)
+            .map((nb) => ({
+                targetId: nb.id,
+                notebookId: nb.id,
+                docPath: "/",
+                title: nb.name,
+                subtitle: this.t("moveTargetNotebookRoot"),
+                icon: nb.icon,
+                kind: "notebook",
+            }));
+
+        const activeTab = this.getActiveTab();
+        for (const item of activeTab.entries) {
+            if (item.kind === "doc") {
+                baseCandidates.push({
+                    targetId: item.id,
+                    notebookId: item.notebookId,
+                    docPath: item.path,
+                    title: item.name,
+                    subtitle: formatFullHPath(item.notebookName, item.hPath),
+                    icon: item.icon,
+                    kind: "doc",
+                });
+            }
+        }
+
+        const dialog = new Dialog({
+            title: this.t("moveTargetDialogTitle"),
+            width: "500px",
+            content: `<div class="b3-dialog__content de-move-picker">
+    <input type="text" class="b3-text-field fn__block de-move-picker__search" id="deMoveFilterInput">
+    <div class="de-move-picker__list" id="deMoveList"></div>
+</div>
+<div class="b3-dialog__action">
+    <button type="button" class="b3-button b3-button--cancel" id="deMoveCancelBtn"></button>
+    <div class="fn__space"></div>
+    <button type="button" class="b3-button b3-button--text" id="deMoveConfirmBtn" disabled></button>
+</div>`,
+            destroyCallback: () => {
+                if (searchTimer !== null) {
+                    window.clearTimeout(searchTimer);
+                    searchTimer = null;
+                }
+            },
+        });
+
+        const filterInput = dialog.element.querySelector<HTMLInputElement>("#deMoveFilterInput");
+        const listEl = dialog.element.querySelector<HTMLElement>("#deMoveList");
+        const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveCancelBtn");
+        const confirmBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveConfirmBtn");
+
+        if (filterInput) {
+            filterInput.placeholder = this.t("moveTargetFilterPlaceholder");
+        }
+        if (cancelBtn) {
+            cancelBtn.textContent = this.t("cancel");
+            cancelBtn.addEventListener("click", () => dialog.destroy());
+        }
+
+        const commitMove = (targetId: string): void => {
+            dialog.destroy();
+            void this.moveDocsToTarget(docs, targetId);
+        };
+
+        if (confirmBtn) {
+            confirmBtn.textContent = this.t("confirm");
+            confirmBtn.addEventListener("click", () => {
+                if (selectedTargetId) {
+                    commitMove(selectedTargetId);
+                }
+            });
+        }
+
+        const renderCandidates = (candidates: MoveTargetCandidate[], filterText: string): void => {
+            if (!listEl) {
+                return;
+            }
+            listEl.replaceChildren();
+            const q = filterText.trim().toLowerCase();
+            const seen = new Set<string>();
+            const filtered = candidates.filter((c) => {
+                if (seen.has(c.targetId)) {
+                    return false;
+                }
+                seen.add(c.targetId);
+                if (!q) {
+                    return true;
+                }
+                return `${c.title} ${c.subtitle}`.toLowerCase().includes(q);
+            });
+
+            if (filtered.length === 0) {
+                const empty = this.doc.createElement("div");
+                empty.className = "de-move-picker__empty";
+                empty.textContent = this.t("moveTargetEmpty");
+                listEl.appendChild(empty);
+                return;
+            }
+
+            for (const cand of filtered.slice(0, 80)) {
+                const invalid = isInvalidMoveTarget(docs, cand.notebookId, cand.docPath);
+                const row = this.doc.createElement("button");
+                row.type = "button";
+                row.className = `de-move-picker__item${selectedTargetId === cand.targetId ? " is-selected" : ""}`;
+                row.disabled = invalid;
+
+                row.appendChild(
+                    renderFileTreeIconElement(
+                        this.doc,
+                        cand.icon,
+                        cand.kind === "notebook" ? "notebook" : "folder",
+                        "de-move-picker__icon",
+                        cand.targetId,
+                    ),
+                );
+                const meta = this.doc.createElement("div");
+                meta.className = "de-move-picker__meta";
+                const titleEl = this.doc.createElement("div");
+                titleEl.className = "de-move-picker__title";
+                titleEl.textContent = cand.title;
+                const subEl = this.doc.createElement("div");
+                subEl.className = "de-move-picker__sub";
+                subEl.textContent = cand.subtitle;
+                meta.append(titleEl, subEl);
+                row.appendChild(meta);
+
+                row.addEventListener("click", () => {
+                    if (row.disabled) {
+                        return;
+                    }
+                    selectedTargetId = cand.targetId;
+                    if (confirmBtn) {
+                        confirmBtn.disabled = false;
+                    }
+                    for (const sibling of listEl.querySelectorAll(".de-move-picker__item")) {
+                        sibling.classList.toggle("is-selected", sibling === row);
+                    }
+                });
+                row.addEventListener("dblclick", () => {
+                    if (!row.disabled) {
+                        commitMove(cand.targetId);
+                    }
+                });
+
+                listEl.appendChild(row);
+            }
+        };
+
+        renderCandidates(baseCandidates, "");
+
+        filterInput?.addEventListener("input", () => {
+            const raw = filterInput.value;
+            renderCandidates(baseCandidates, raw);
+            if (searchTimer !== null) {
+                window.clearTimeout(searchTimer);
+            }
+            const trimmed = raw.trim();
+            if (!trimmed) {
+                return;
+            }
+            const seq = ++querySeq;
+            searchTimer = window.setTimeout(() => {
+                searchTimer = null;
+                void api.searchDocsRecursive(trimmed, {kind: "home"}, this.notebookNames)
+                    .then((hits) => {
+                        if (seq !== querySeq || !dialog.element.isConnected) {
+                            return;
+                        }
+                        const merged: MoveTargetCandidate[] = [
+                            ...baseCandidates,
+                            ...hits.map((h) => ({
+                                targetId: h.id,
+                                notebookId: h.notebookId,
+                                docPath: h.path,
+                                title: h.name,
+                                subtitle: formatFullHPath(h.notebookName, h.hPath),
+                                icon: h.icon,
+                                kind: "doc" as const,
+                            })),
+                        ];
+                        renderCandidates(merged, filterInput.value);
+                    })
+                    .catch(() => {
+                        // 搜索退化为仅展示本地候选
+                    });
+            }, 180);
+        });
+
+        filterInput?.focus({preventScroll: true});
+    }
+
+    private changeEntryIcon(entry: ExplorerEntry, position: {x: number; y: number}): void {
+        if (typeof openEmoji !== "function") {
+            return;
+        }
+        const previousIcon = entry.icon;
+        openEmoji({
+            position: {x: position.x, y: position.y, w: 0, h: 0},
+            targetID: entry.kind === "doc" ? entry.id : undefined,
+            selectedCB: (emoji) => {
+                void (async () => {
+                    try {
+                        if (entry.kind === "notebook") {
+                            await api.setNotebookIcon(entry.notebookId, emoji);
+                            this.undoManager.push({
+                                kind: "change-notebook-icon",
+                                notebookId: entry.notebookId,
+                                previousIcon,
+                                label: this.t("undoActionChangeIcon", {name: entry.name}),
+                            });
+                            await this.syncPinnedMeta(entry.notebookId, "notebook", {icon: emoji});
+                            await this.reloadNotebooks();
+                        } else {
+                            await api.setBlockIcon(entry.id, emoji);
+                            this.undoManager.push({
+                                kind: "change-doc-icon",
+                                docId: entry.id,
+                                previousIcon,
+                                label: this.t("undoActionChangeIcon", {name: entry.name}),
+                            });
+                            await this.syncPinnedMeta(entry.id, "doc", {icon: emoji});
+                        }
+                        this.navTreeState.clear();
+                        showMessage(this.t("msgIconUpdated"), 2000);
+                        await this.loadTabContent(this.getActiveTab());
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 4500, "error");
+                    }
+                })();
+            },
+        });
+    }
+
+    private openScopedSearch(entries: ExplorerEntry[], hasReplace: boolean): void {
+        if (entries.length === 0) {
+            return;
+        }
+        const isNotebooks = entries.every((e) => e.kind === "notebook");
+        const idPath = isNotebooks
+            ? entries.map((e) => e.notebookId)
+            : entries.map((e) => `${e.notebookId}${normalizeDocPath(e.path).replace(/\.sy$/i, "")}`);
+        const hPath = isNotebooks
+            ? entries.map((e) => e.name).join(" ")
+            : entries.map((e) => formatFullHPath(e.notebookName, e.hPath)).join(" ");
+        void openTab({
+            app: this.plugin.app,
+            search: {
+                k: "",
+                hasReplace,
+                idPath,
+                hPath,
+                page: 1,
+            },
+        });
+        if (this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+            this.onRequestClose?.();
+        }
+    }
+
+    private openFlashcardReview(entry: ExplorerEntry): void {
+        void openTab({
+            app: this.plugin.app,
+            card: {
+                type: entry.kind === "notebook" ? "notebook" : "doc",
+                id: entry.id,
+                title: entry.name,
+            },
+        });
+        if (this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+            this.onRequestClose?.();
+        }
+    }
+
+    private async openNotebookConfigDialog(entry: ExplorerEntry): Promise<void> {
+        const conf = await api.getNotebookConfRaw(entry.notebookId);
+        if (!conf || this.destroyed) {
+            showMessage(this.t("msgReadOnlyNotebookClosed"), 3500, "error");
+            return;
+        }
+
+        const dialog = new Dialog({
+            title: this.t("nbConfigTitle", {name: entry.name}),
+            width: "540px",
+            content: `<div class="b3-dialog__content de-nb-config">
+    <label class="b3-label b3-label--noborder">
+        <div class="de-nb-config__label" data-label="docCreateSavePath"></div>
+        <input class="b3-text-field fn__block" spellcheck="false" id="deCfgDocPath">
+    </label>
+    <label class="b3-label b3-label--noborder">
+        <div class="de-nb-config__label" data-label="docCreateTemplatePath"></div>
+        <input class="b3-text-field fn__block" spellcheck="false" id="deCfgDocTpl">
+    </label>
+    <label class="b3-label b3-label--noborder">
+        <div class="de-nb-config__label" data-label="refCreateSavePath"></div>
+        <input class="b3-text-field fn__block" spellcheck="false" id="deCfgRefPath">
+    </label>
+    <label class="b3-label b3-label--noborder">
+        <div class="de-nb-config__label" data-label="dailyNoteSavePath"></div>
+        <input class="b3-text-field fn__block" spellcheck="false" id="deCfgDailyPath">
+    </label>
+    <label class="b3-label b3-label--noborder">
+        <div class="de-nb-config__label" data-label="dailyNoteTemplatePath"></div>
+        <input class="b3-text-field fn__block" spellcheck="false" id="deCfgDailyTpl">
+    </label>
+</div>
+<div class="b3-dialog__action">
+    <button type="button" class="b3-button b3-button--cancel" id="deCfgCancel"></button>
+    <div class="fn__space"></div>
+    <button type="button" class="b3-button b3-button--text" id="deCfgSave"></button>
+</div>`,
+        });
+
+        const labelMap: Record<string, string> = {
+            docCreateSavePath: this.t("nbConfigDocCreateSavePath"),
+            docCreateTemplatePath: this.t("nbConfigDocCreateTemplatePath"),
+            refCreateSavePath: this.t("nbConfigRefCreateSavePath"),
+            dailyNoteSavePath: this.t("nbConfigDailyNoteSavePath"),
+            dailyNoteTemplatePath: this.t("nbConfigDailyNoteTemplatePath"),
+        };
+        for (const el of dialog.element.querySelectorAll<HTMLElement>("[data-label]")) {
+            const key = el.dataset.label || "";
+            el.textContent = labelMap[key] || key;
+        }
+
+        const docPathEl = dialog.element.querySelector<HTMLInputElement>("#deCfgDocPath");
+        const docTplEl = dialog.element.querySelector<HTMLInputElement>("#deCfgDocTpl");
+        const refPathEl = dialog.element.querySelector<HTMLInputElement>("#deCfgRefPath");
+        const dailyPathEl = dialog.element.querySelector<HTMLInputElement>("#deCfgDailyPath");
+        const dailyTplEl = dialog.element.querySelector<HTMLInputElement>("#deCfgDailyTpl");
+        if (docPathEl) docPathEl.value = conf.docCreateSavePath || "";
+        if (docTplEl) docTplEl.value = conf.docCreateTemplatePath || "";
+        if (refPathEl) refPathEl.value = conf.refCreateSavePath || "";
+        if (dailyPathEl) dailyPathEl.value = conf.dailyNoteSavePath || "";
+        if (dailyTplEl) dailyTplEl.value = conf.dailyNoteTemplatePath || "";
+
+        const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deCfgCancel");
+        const saveBtn = dialog.element.querySelector<HTMLButtonElement>("#deCfgSave");
+        if (cancelBtn) {
+            cancelBtn.textContent = this.t("cancel");
+            cancelBtn.addEventListener("click", () => dialog.destroy());
+        }
+        if (saveBtn) {
+            saveBtn.textContent = this.t("save");
+            saveBtn.addEventListener("click", () => {
+                saveBtn.disabled = true;
+                void api
+                    .setNotebookConf(entry.notebookId, {
+                        docCreateSavePath: docPathEl?.value || "",
+                        docCreateTemplatePath: docTplEl?.value || "",
+                        refCreateSavePath: refPathEl?.value || "",
+                        dailyNoteSavePath: dailyPathEl?.value || "",
+                        dailyNoteTemplatePath: dailyTplEl?.value || "",
+                    })
+                    .then(() => {
+                        showMessage(this.t("msgSavedConfig"), 2000);
+                        dialog.destroy();
+                    })
+                    .catch((error) => {
+                        saveBtn.disabled = false;
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 4500, "error");
+                    });
+            });
+        }
+    }
+
+    private async setNotebookSortMode(entry: ExplorerEntry, sortMode: number): Promise<void> {
+        try {
+            await api.setNotebookConf(entry.notebookId, {sortMode});
+            const nb = this.notebooks.find((n) => n.id === entry.notebookId);
+            if (nb) {
+                nb.sortMode = sortMode;
+            }
+            showMessage(this.t("msgNotebookSortUpdated"), 2000);
+        } catch (error) {
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 4500, "error");
+        }
+    }
+
+    private triggerImportZip(target: ExplorerEntry, format: ImportZipFormat): void {
+        const input = this.doc.createElement("input");
+        input.type = "file";
+        input.accept = ".zip,application/zip";
+        input.style.display = "none";
+
+        const cleanup = (): void => {
+            if (input.isConnected) {
+                input.remove();
+            }
+        };
+
+        input.addEventListener("change", () => {
+            const file = input.files?.[0];
+            cleanup();
+            if (!file) {
+                return;
+            }
+            const toPath = target.kind === "notebook" ? "/" : normalizeDocPath(target.path);
+            void (async () => {
+                try {
+                    if (format === "sy-zip") {
+                        await api.importSYZip(file, target.notebookId, toPath);
+                    } else {
+                        await api.importMarkdownZip(file, target.notebookId, toPath);
+                    }
+                    this.navTreeState.clear();
+                    showMessage(this.t("msgImported"), 2500);
+                    await this.refreshActiveTab();
+                } catch (error) {
+                    showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                }
+            })();
+        });
+
+        this.doc.body.appendChild(input);
+        input.click();
+    }
+
+    private async exportEntries(entries: ExplorerEntry[], kind: ExportActionKind): Promise<void> {
+        if (entries.length === 0) {
+            return;
+        }
+        if (kind === "template") {
+            const singleDoc = entries.find((e) => e.kind === "doc");
+            if (singleDoc) {
+                this.promptSaveAsTemplate(singleDoc);
+            }
+            return;
+        }
+
+        const notebooks = entries.filter((e) => e.kind === "notebook");
+        const docs = entries.filter((e) => e.kind === "doc");
+        if (notebooks.some((n) => n.encrypted) || docs.some((d) => d.encrypted)) {
+            showMessage(this.t("msgEncryptedNotebookNoExport"), 3500, "error");
+            return;
+        }
+
+        const msgId = showMessage(this.t("exportingMessage"), -1);
+        try {
+            let result: {zip: string};
+            if (notebooks.length === 1 && docs.length === 0) {
+                result =
+                    kind === "sy-zip"
+                        ? await api.exportNotebookSY(notebooks[0].notebookId)
+                        : await api.exportNotebookMd(notebooks[0].notebookId);
+            } else if (notebooks.length > 1 && docs.length === 0) {
+                const nbIds = notebooks.map((n) => n.notebookId);
+                result =
+                    kind === "sy-zip"
+                        ? await api.exportNotebooksSY(nbIds)
+                        : await api.exportNotebooksMd(nbIds);
+            } else if (docs.length > 1) {
+                const docIds = docs.map((d) => d.id);
+                result =
+                    kind === "sy-zip"
+                        ? await api.exportDocsSY(docIds)
+                        : await api.exportDocsMd(docIds);
+            } else if (docs.length === 1) {
+                const docId = docs[0].id;
+                if (kind === "sy-zip") {
+                    result = await api.exportDocSY(docId);
+                } else if (kind === "md-zip") {
+                    result = await api.exportDocMd(docId);
+                } else {
+                    const otherMap: Record<
+                        Exclude<ExportActionKind, "template" | "sy-zip" | "md-zip">,
+                        api.OtherExportFormat
+                    > = {
+                        rst: "exportReStructuredText",
+                        asciidoc: "exportAsciiDoc",
+                        textile: "exportTextile",
+                        opml: "exportOPML",
+                        org: "exportOrgMode",
+                        mediawiki: "exportMediaWiki",
+                        odt: "exportODT",
+                        rtf: "exportRTF",
+                        epub: "exportEPUB",
+                    };
+                    result = await api.exportDocOtherFormat(otherMap[kind], docId);
+                }
+            } else {
+                hideMessage?.(msgId);
+                return;
+            }
+            await api.saveExportZip(result.zip, msgId);
+            showMessage(this.t("msgExported"), 2500);
+        } catch (error) {
+            if (msgId) {
+                hideMessage?.(msgId);
+            }
+            showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+    }
+
+    private promptSaveAsTemplate(entry: ExplorerEntry): void {
+        const defaultName = entry.name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 32) || "template";
+        openInputDialog({
+            title: this.t("promptTemplateNameTitle"),
+            value: defaultName,
+            onConfirm: (value, dialog) => {
+                const cleanName = value.trim().replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
+                if (!cleanName) {
+                    showMessage(this.t("msgCannotRenameEmpty"), 3000, "error");
+                    return;
+                }
+                void (async () => {
+                    try {
+                        const res = await api.docSaveAsTemplate(entry.id, cleanName, false);
+                        dialog.destroy();
+                        if (res.conflict) {
+                            this.openConfirmDialog({
+                                title: this.t("confirmOverwriteTemplateTitle"),
+                                message: this.t("confirmOverwriteTemplate", {name: cleanName}),
+                                confirmLabel: this.t("confirm"),
+                                onConfirm: async () => {
+                                    await api.docSaveAsTemplate(entry.id, cleanName, true);
+                                    showMessage(this.t("msgExportedTemplate", {name: cleanName}), 2500);
+                                },
+                            });
+                        } else {
+                            showMessage(this.t("msgExportedTemplate", {name: cleanName}), 2500);
+                        }
+                    } catch (error) {
+                        showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+                    }
+                })();
+            },
+        });
     }
 
     private isPinned(entry: ExplorerEntry): boolean {
@@ -4809,6 +5644,26 @@ export class ExplorerWindow {
                     await this.reloadNotebooks();
                     break;
                 }
+                case "duplicate-docs": {
+                    for (const id of action.createdIds) {
+                        await api.removeDocByID(id);
+                    }
+                    this.navTreeState.clear();
+                    break;
+                }
+                case "change-doc-icon": {
+                    await api.setBlockIcon(action.docId, action.previousIcon);
+                    await this.syncPinnedMeta(action.docId, "doc", {icon: action.previousIcon});
+                    this.navTreeState.clear();
+                    break;
+                }
+                case "change-notebook-icon": {
+                    await api.setNotebookIcon(action.notebookId, action.previousIcon);
+                    await this.syncPinnedMeta(action.notebookId, "notebook", {icon: action.previousIcon});
+                    await this.reloadNotebooks();
+                    this.navTreeState.clear();
+                    break;
+                }
             }
             showMessage(this.t("msgUndone", {action: action.label}), 2500);
             await this.loadTabContent(this.getActiveTab());
@@ -4827,6 +5682,14 @@ export class ExplorerWindow {
     }
 
     private async syncPinnedTitle(id: string, kind: "notebook" | "doc", nextTitle: string): Promise<void> {
+        await this.syncPinnedMeta(id, kind, {name: nextTitle});
+    }
+
+    private async syncPinnedMeta(
+        id: string,
+        kind: "notebook" | "doc",
+        patch: {name?: string; icon?: string},
+    ): Promise<void> {
         const idx = this.settings.pinnedItems.findIndex((p) => p.kind === kind && p.id === id);
         if (idx < 0) {
             return;
@@ -4835,8 +5698,9 @@ export class ExplorerWindow {
             index === idx
                 ? {
                     ...pin,
-                    name: nextTitle,
-                    ...(kind === "notebook" ? {notebookName: nextTitle} : {}),
+                    ...(patch.name !== undefined ? {name: patch.name} : {}),
+                    ...(patch.name !== undefined && kind === "notebook" ? {notebookName: patch.name} : {}),
+                    ...(patch.icon !== undefined ? {icon: patch.icon} : {}),
                 }
                 : pin,
         );
@@ -4854,9 +5718,16 @@ export class ExplorerWindow {
             canCreateDoc: () => this.canCreateDocInCurrentLocation(),
             canPaste: () => this.canPaste(),
             canUndo: () => this.undoManager.canUndo() && !this.undoing,
+            canOpenWindow: () =>
+                typeof openWindow === "function"
+                && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop"),
+            canChangeIcon: () => typeof openEmoji === "function",
+            isHelpNotebook: (notebookId) => HELP_NOTEBOOK_IDS.has(notebookId),
+            getNotebookSortMode: (notebookId) =>
+                this.notebooks.find((n) => n.id === notebookId)?.sortMode ?? 0,
             getUndoLabel: () => this.getUndoMenuLabel(),
             isPinned: (entry) => this.isPinned(entry),
-            onOpenDoc: (entry, mode) => this.openDocInSiYuan(entry, mode),
+            onOpenDoc: (entries, mode) => this.openDocsInSiYuan(entries, mode),
             onEnterFolder: (entry) => {
                 if (entry.kind === "notebook") {
                     void this.navigateTo({
@@ -4877,41 +5748,56 @@ export class ExplorerWindow {
                 }
             },
             onCreateDoc: (asChildOf) => void this.promptCreateDoc(asChildOf),
+            onCreateSiblingDoc: (entry) => this.promptCreateSiblingDoc(entry),
+            onCreateDailyNote: (entry) => void this.createDailyNoteForNotebook(entry),
             onCreateNotebook: () => this.promptCreateNotebook(),
             onCut: (entries) => this.setClipboard("cut", entries),
             onCopy: (entries) => this.setClipboard("copy", entries),
             onPaste: (target) => void this.pasteItems(target),
             onRename: (entry) => this.startRename(entry),
             onDelete: (entries) => this.deleteDocs(entries),
-            onCopyLink: (entry) => void this.copyDocLink(entry),
-            onCopyBlockRef: (entry) => void this.copyBlockRef(entry),
+            onDeleteNotebooks: (entries) => this.deleteNotebooksWithConfirm(entries),
+            onDuplicate: (entries, withSubTree) => void this.duplicateEntries(entries, withSubTree),
+            onMoveTo: (entries) => this.openMoveTargetDialog(entries),
+            onChangeIcon: (entry, position) => this.changeEntryIcon(entry, position),
+            onCopyAs: (entries, format) => void this.copyEntriesAs(entries, format),
+            onStartFlashcard: (entry) => this.openFlashcardReview(entry),
+            onSearchInScope: (entries, hasReplace) => this.openScopedSearch(entries, hasReplace),
             onTogglePin: (entry) => void this.togglePin(entry),
             onRevealInTree: (entry) => void expandDocTree({id: entry.id, isSetCurrent: true}),
-            onOpenNotebook: (entry) => void this.openClosedNotebook(entry),
-            onCloseNotebook: (entry) => this.closeNotebookWithConfirm(entry),
+            onOpenNotebook: (entries) => void this.openClosedNotebooks(entries),
+            onCloseNotebook: (entries) => this.closeNotebooksWithConfirm(entries),
+            onOpenNotebookConfig: (entry) => void this.openNotebookConfigDialog(entry),
+            onSetNotebookSortMode: (entry, sortMode) => void this.setNotebookSortMode(entry, sortMode),
+            onImportZip: (target, format) => this.triggerImportZip(target, format),
+            onExportEntries: (entries, kind) => void this.exportEntries(entries, kind),
             onRefresh: () => void this.refreshActiveTab(),
             onUndo: () => void this.performUndo(),
             onSelectAll: () => this.selectAll(),
             onInvertSelection: () => this.invertSelection(),
             onSetViewMode: (mode: ViewMode) => {
                 tab.viewMode = mode;
+                this.pendingContentTransition = "view";
                 this.emitStateChange();
                 this.renderMainPane();
                 this.renderStatusBar();
             },
             onToggleCompact: () => {
                 tab.compactMode = !tab.compactMode;
+                this.pendingContentTransition = "view";
                 this.emitStateChange();
                 this.renderMainPane();
             },
             onSetSort: (field: SortField, order: SortOrder) => {
                 tab.sortField = field;
                 tab.sortOrder = order;
+                this.pendingContentTransition = "view";
                 this.emitStateChange();
                 this.renderMainPane();
             },
             onSetGroupBy: (groupBy: GroupBy) => {
                 tab.groupBy = groupBy;
+                this.pendingContentTransition = "view";
                 this.emitStateChange();
                 this.renderMainPane();
             },

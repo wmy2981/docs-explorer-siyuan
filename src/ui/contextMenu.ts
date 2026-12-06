@@ -7,31 +7,79 @@ import type {
     SortOrder,
     ViewMode,
 } from "../types";
-import {createSvgIcon} from "../utils/format";
+import {createSvgIcon, resolveAvailableIconId} from "../utils/format";
 import type {I18nMap} from "./settingsDialog";
+
+export type DocOpenMode =
+    | "default"
+    | "new-tab"
+    | "split-right"
+    | "split-bottom"
+    | "new-window"
+    | "preview";
+
+export type CopyTextFormat =
+    | "ref"
+    | "blockEmbed"
+    | "protocol"
+    | "protocolMd"
+    | "hPath"
+    | "id"
+    | "markdown";
+
+export type ImportZipFormat = "sy-zip" | "md-zip";
+
+export type ExportActionKind =
+    | "template"
+    | "sy-zip"
+    | "md-zip"
+    | "rst"
+    | "asciidoc"
+    | "textile"
+    | "opml"
+    | "org"
+    | "mediawiki"
+    | "odt"
+    | "rtf"
+    | "epub";
 
 export interface ContextMenuActions {
     t(key: string): string;
     canCreateDoc(): boolean;
     canPaste(): boolean;
     canUndo(): boolean;
+    canOpenWindow(): boolean;
+    canChangeIcon(): boolean;
+    isHelpNotebook(notebookId: string): boolean;
+    getNotebookSortMode(notebookId: string): number;
     getUndoLabel(): string;
     isPinned(entry: ExplorerEntry): boolean;
-    onOpenDoc(entry: ExplorerEntry, mode: "default" | "new-tab" | "split-right"): void;
+    onOpenDoc(entries: ExplorerEntry[], mode: DocOpenMode): void;
     onEnterFolder(entry: ExplorerEntry): void;
     onCreateDoc(asChildOf?: ExplorerEntry): void;
+    onCreateSiblingDoc(entry: ExplorerEntry): void;
+    onCreateDailyNote(entry: ExplorerEntry): void;
     onCreateNotebook(): void;
     onCut(entries: ExplorerEntry[]): void;
     onCopy(entries: ExplorerEntry[]): void;
     onPaste(target?: ExplorerEntry): void;
     onRename(entry: ExplorerEntry): void;
     onDelete(entries: ExplorerEntry[]): void;
-    onCopyLink(entry: ExplorerEntry): void;
-    onCopyBlockRef(entry: ExplorerEntry): void;
+    onDeleteNotebooks(entries: ExplorerEntry[]): void;
+    onDuplicate(entries: ExplorerEntry[], withSubTree: boolean): void;
+    onMoveTo(entries: ExplorerEntry[]): void;
+    onChangeIcon(entry: ExplorerEntry, position: {x: number; y: number}): void;
+    onCopyAs(entries: ExplorerEntry[], format: CopyTextFormat): void;
+    onStartFlashcard(entry: ExplorerEntry): void;
+    onSearchInScope(entries: ExplorerEntry[], hasReplace: boolean): void;
     onTogglePin(entry: ExplorerEntry): void;
     onRevealInTree(entry: ExplorerEntry): void;
-    onOpenNotebook(entry: ExplorerEntry): void;
-    onCloseNotebook(entry: ExplorerEntry): void;
+    onOpenNotebook(entries: ExplorerEntry[]): void;
+    onCloseNotebook(entries: ExplorerEntry[]): void;
+    onOpenNotebookConfig(entry: ExplorerEntry): void;
+    onSetNotebookSortMode(entry: ExplorerEntry, sortMode: number): void;
+    onImportZip(target: ExplorerEntry, format: ImportZipFormat): void;
+    onExportEntries(entries: ExplorerEntry[], kind: ExportActionKind): void;
     onRefresh(): void;
     onUndo(): void;
     onSelectAll(): void;
@@ -50,6 +98,74 @@ interface QuickActionDef {
     danger?: boolean;
     disabled?: boolean;
     run: () => void;
+}
+
+function getSafeDoc(doc?: Document): Document | null {
+    if (doc) {
+        return doc;
+    }
+    return typeof document !== "undefined" ? document : null;
+}
+
+function resolveMenuIcon(doc: Document | null, icon?: string): string | undefined {
+    if (!icon || !doc) {
+        return icon;
+    }
+    return resolveAvailableIconId(doc, icon);
+}
+
+function normalizeMenuItemIcons(doc: Document | null, items: IMenu[]): IMenu[] {
+    if (!doc) {
+        return items;
+    }
+    return items.map((item) => ({
+        ...item,
+        icon: resolveMenuIcon(doc, item.icon),
+        submenu: item.submenu ? normalizeMenuItemIcons(doc, item.submenu) : undefined,
+    }));
+}
+
+function addResolvedItem(menu: Menu, doc: Document | null, option: IMenu): void {
+    menu.addItem({
+        ...option,
+        icon: resolveMenuIcon(doc, option.icon),
+        submenu: option.submenu ? normalizeMenuItemIcons(doc, option.submenu) : undefined,
+    });
+}
+
+/** 保证菜单无首部、无连续、无尾部多余分隔线。 */
+class SafeMenuBuilder {
+    private hasAnyItem = false;
+    private pendingSeparator = false;
+
+    public constructor(
+        private readonly menu: Menu,
+        private readonly doc: Document | null,
+    ) {}
+
+    public addSeparator(): void {
+        if (this.hasAnyItem) {
+            this.pendingSeparator = true;
+        }
+    }
+
+    public addItem(option: IMenu): void {
+        if (this.pendingSeparator && this.hasAnyItem) {
+            this.menu.addSeparator();
+        }
+        this.pendingSeparator = false;
+        this.hasAnyItem = true;
+        addResolvedItem(this.menu, this.doc, option);
+    }
+
+    public addRawItem(option: IMenu): void {
+        if (this.pendingSeparator && this.hasAnyItem) {
+            this.menu.addSeparator();
+        }
+        this.pendingSeparator = false;
+        this.hasAnyItem = true;
+        this.menu.addItem(option);
+    }
 }
 
 function buildQuickActionBar(doc: Document, menu: Menu, items: QuickActionDef[]): HTMLElement {
@@ -76,6 +192,519 @@ function buildQuickActionBar(doc: Document, menu: Menu, items: QuickActionDef[])
     return bar;
 }
 
+function buildOpenModeSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
+    const single = entries.length === 1;
+    const items: IMenu[] = [];
+    if (single) {
+        items.push({
+            icon: "iconTabItem",
+            label: actions.t("openInNewTab"),
+            click: () => actions.onOpenDoc(entries, "new-tab"),
+        });
+    }
+    items.push(
+        {
+            icon: "iconSplitLR",
+            label: actions.t("openRightSplit"),
+            click: () => actions.onOpenDoc(entries, "split-right"),
+        },
+        {
+            icon: "iconLayoutBottom",
+            label: actions.t("openBottomSplit"),
+            click: () => actions.onOpenDoc(entries, "split-bottom"),
+        },
+    );
+    if (actions.canOpenWindow()) {
+        items.push({
+            icon: "iconOpenWindow",
+            label: actions.t("openInNewWindow"),
+            click: () => actions.onOpenDoc(entries, "new-window"),
+        });
+    }
+    items.push(
+        {type: "separator"},
+        {
+            icon: "iconPreview",
+            label: actions.t("openAsPreview"),
+            click: () => actions.onOpenDoc(entries, "preview"),
+        },
+    );
+    return items;
+}
+
+function buildCopyAsSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
+    const single = entries.length === 1 ? entries[0] : null;
+    const items: IMenu[] = [
+        {
+            label: actions.t("copyBlockRef"),
+            click: () => actions.onCopyAs(entries, "ref"),
+        },
+        {
+            label: actions.t("copyBlockEmbed"),
+            click: () => actions.onCopyAs(entries, "blockEmbed"),
+        },
+        {
+            label: actions.t("copyProtocolLink"),
+            click: () => actions.onCopyAs(entries, "protocol"),
+        },
+    ];
+    // 单选时顶部快捷栏已包含"复制思源链接(protocolMd)"，避免重复；多选时快捷栏禁用复制链接，因此在子菜单保留
+    if (!single) {
+        items.push({
+            label: actions.t("copyLink"),
+            click: () => actions.onCopyAs(entries, "protocolMd"),
+        });
+    }
+    items.push(
+        {
+            label: actions.t("copyHPath"),
+            click: () => actions.onCopyAs(entries, "hPath"),
+        },
+        {
+            label: actions.t("copyDocId"),
+            click: () => actions.onCopyAs(entries, "id"),
+        },
+    );
+    if (single) {
+        items.push({
+            label: actions.t("copyMarkdownContent"),
+            click: () => actions.onCopyAs(entries, "markdown"),
+        });
+    }
+    items.push(
+        {type: "separator"},
+        {
+            label: actions.t("duplicateDoc"),
+            click: () => actions.onDuplicate(entries, false),
+        },
+    );
+    if (single && single.subFileCount > 0) {
+        items.push({
+            label: actions.t("duplicateDocTree"),
+            click: () => actions.onDuplicate(entries, true),
+        });
+    }
+    return items;
+}
+
+function buildImportSubmenu(target: ExplorerEntry, actions: ContextMenuActions): IMenu[] {
+    return [
+        {
+            icon: "iconSiYuan",
+            label: "SiYuan .sy.zip",
+            click: () => actions.onImportZip(target, "sy-zip"),
+        },
+        {
+            icon: "iconMarkdown",
+            label: "Markdown .zip",
+            click: () => actions.onImportZip(target, "md-zip"),
+        },
+    ];
+}
+
+function buildExportOtherFormatsSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
+    const formats: Array<{kind: ExportActionKind; label: string}> = [
+        {kind: "rst", label: "reStructuredText"},
+        {kind: "asciidoc", label: "AsciiDoc"},
+        {kind: "textile", label: "Textile"},
+        {kind: "opml", label: "OPML"},
+        {kind: "org", label: "Org-Mode"},
+        {kind: "mediawiki", label: "MediaWiki"},
+        {kind: "odt", label: "ODT"},
+        {kind: "rtf", label: "RTF"},
+        {kind: "epub", label: "EPUB"},
+    ];
+    return formats.map((fmt) => ({
+        label: fmt.label,
+        click: () => actions.onExportEntries(entries, fmt.kind),
+    }));
+}
+
+function buildExportSubmenu(
+    entries: ExplorerEntry[],
+    kind: "doc" | "docs" | "notebook" | "notebooks",
+    actions: ContextMenuActions,
+): IMenu[] {
+    const items: IMenu[] = [];
+    if (kind === "doc") {
+        items.push({
+            icon: "iconMarkdown",
+            label: actions.t("exportSaveAsTemplate"),
+            click: () => actions.onExportEntries(entries, "template"),
+        });
+    }
+    items.push(
+        {
+            icon: "iconSiYuan",
+            label: "SiYuan .sy.zip",
+            click: () => actions.onExportEntries(entries, "sy-zip"),
+        },
+        {
+            icon: "iconMarkdown",
+            label: "Markdown .zip",
+            click: () => actions.onExportEntries(entries, "md-zip"),
+        },
+    );
+    if (kind === "doc") {
+        items.push({
+            icon: "iconMore",
+            label: actions.t("moreMenu"),
+            submenu: buildExportOtherFormatsSubmenu(entries, actions),
+        });
+    }
+    return items;
+}
+
+function buildNotebookSortSubmenu(entry: ExplorerEntry, actions: ContextMenuActions): IMenu[] {
+    const current = actions.getNotebookSortMode(entry.notebookId);
+    const makeMode = (mode: number, labelKey: string): IMenu => ({
+        label: actions.t(labelKey),
+        checked: current === mode,
+        click: () => actions.onSetNotebookSortMode(entry, mode),
+    });
+
+    return [
+        makeMode(0, "nbSortFileNameASC"),
+        makeMode(1, "nbSortFileNameDESC"),
+        makeMode(4, "nbSortFileNameNatASC"),
+        makeMode(5, "nbSortFileNameNatDESC"),
+        {type: "separator"},
+        makeMode(9, "nbSortCreatedASC"),
+        makeMode(10, "nbSortCreatedDESC"),
+        makeMode(2, "nbSortModifiedASC"),
+        makeMode(3, "nbSortModifiedDESC"),
+        {type: "separator"},
+        makeMode(7, "nbSortRefCountASC"),
+        makeMode(8, "nbSortRefCountDESC"),
+        {type: "separator"},
+        makeMode(11, "nbSortSizeASC"),
+        makeMode(12, "nbSortSizeDESC"),
+        {type: "separator"},
+        makeMode(13, "nbSortSubDocCountASC"),
+        makeMode(14, "nbSortSubDocCountDESC"),
+        {type: "separator"},
+        makeMode(6, "nbSortCustom"),
+        makeMode(15, "nbSortFollowFileTree"),
+    ];
+}
+
+function populateSingleNotebookMenu(
+    builder: SafeMenuBuilder,
+    single: ExplorerEntry,
+    position: {x: number; y: number},
+    actions: ContextMenuActions,
+): void {
+    const canDelete = !actions.isHelpNotebook(single.notebookId);
+
+    if (single.closed) {
+        builder.addItem({
+            icon: "iconFolder",
+            label: actions.t("openNotebook"),
+            click: () => actions.onOpenNotebook([single]),
+        });
+        if (canDelete) {
+            builder.addItem({
+                icon: "iconTrashcan",
+                label: actions.t("deleteNotebook"),
+                click: () => actions.onDeleteNotebooks([single]),
+            });
+        }
+        builder.addSeparator();
+        builder.addItem({
+            icon: "iconAttr",
+            label: actions.t("properties"),
+            accelerator: "Alt+Enter",
+            click: () => actions.onShowProperties(single),
+        });
+        return;
+    }
+
+    builder.addItem({
+        icon: "iconFolder",
+        label: actions.t("enterFolder"),
+        click: () => actions.onEnterFolder(single),
+    });
+    builder.addItem({
+        icon: "iconAddDoc",
+        label: actions.t("newDoc"),
+        click: () => actions.onCreateDoc(single),
+    });
+    builder.addItem({
+        icon: "iconCalendarPlus",
+        label: actions.t("createDailyNote"),
+        click: () => actions.onCreateDailyNote(single),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconEdit",
+        label: actions.t("rename"),
+        accelerator: "F2",
+        click: () => actions.onRename(single),
+    });
+    if (actions.canChangeIcon()) {
+        builder.addItem({
+            icon: "iconEmoji",
+            label: actions.t("changeIcon"),
+            click: () => actions.onChangeIcon(single, position),
+        });
+    }
+    builder.addItem({
+        icon: "iconSettings",
+        label: actions.t("notebookConfig"),
+        click: () => actions.onOpenNotebookConfig(single),
+    });
+    builder.addItem({
+        icon: "iconSort",
+        label: actions.t("notebookSortMode"),
+        submenu: buildNotebookSortSubmenu(single, actions),
+    });
+    builder.addSeparator();
+    if (!single.encrypted) {
+        builder.addItem({
+            icon: "iconRiffCard",
+            label: actions.t("flashcardReview"),
+            click: () => actions.onStartFlashcard(single),
+        });
+    }
+    builder.addItem({
+        icon: "iconSearch",
+        label: actions.t("searchInScope"),
+        click: () => actions.onSearchInScope([single], false),
+    });
+    builder.addItem({
+        icon: "iconReplace",
+        label: actions.t("replaceInScope"),
+        click: () => actions.onSearchInScope([single], true),
+    });
+    builder.addItem({
+        icon: actions.isPinned(single) ? "iconUnpin" : "iconPin",
+        label: actions.t(actions.isPinned(single) ? "unpinFromQuickAccess" : "pinToQuickAccess"),
+        click: () => actions.onTogglePin(single),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconClose",
+        label: actions.t("closeNotebook"),
+        click: () => actions.onCloseNotebook([single]),
+    });
+    if (canDelete) {
+        builder.addItem({
+            icon: "iconTrashcan",
+            label: actions.t("deleteNotebook"),
+            click: () => actions.onDeleteNotebooks([single]),
+        });
+    }
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconUpload",
+        label: actions.t("importMenu"),
+        submenu: buildImportSubmenu(single, actions),
+    });
+    if (!single.encrypted) {
+        builder.addItem({
+            icon: "iconDownload",
+            label: actions.t("exportMenu"),
+            submenu: buildExportSubmenu([single], "notebook", actions),
+        });
+    }
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconAttr",
+        label: actions.t("properties"),
+        accelerator: "Alt+Enter",
+        click: () => actions.onShowProperties(single),
+    });
+}
+
+function populateMultiNotebooksMenu(
+    builder: SafeMenuBuilder,
+    notebooks: ExplorerEntry[],
+    actions: ContextMenuActions,
+): void {
+    const closed = notebooks.filter((n) => n.closed);
+    const open = notebooks.filter((n) => !n.closed);
+    const deletable = notebooks.filter((n) => !actions.isHelpNotebook(n.notebookId));
+
+    if (closed.length > 0) {
+        builder.addItem({
+            icon: "iconFolder",
+            label: actions.t("openNotebook"),
+            click: () => actions.onOpenNotebook(closed),
+        });
+    }
+    if (open.length > 0) {
+        builder.addItem({
+            icon: "iconSearch",
+            label: actions.t("searchInScope"),
+            click: () => actions.onSearchInScope(open, false),
+        });
+        builder.addItem({
+            icon: "iconReplace",
+            label: actions.t("replaceInScope"),
+            click: () => actions.onSearchInScope(open, true),
+        });
+        builder.addSeparator();
+        builder.addItem({
+            icon: "iconClose",
+            label: actions.t("closeNotebook"),
+            click: () => actions.onCloseNotebook(open),
+        });
+    }
+    if (deletable.length === notebooks.length && deletable.length > 0) {
+        builder.addItem({
+            icon: "iconTrashcan",
+            label: actions.t("deleteNotebook"),
+            click: () => actions.onDeleteNotebooks(deletable),
+        });
+    }
+    if (open.length === notebooks.length && open.every((n) => !n.encrypted)) {
+        builder.addSeparator();
+        builder.addItem({
+            icon: "iconDownload",
+            label: actions.t("exportMenu"),
+            submenu: buildExportSubmenu(open, "notebooks", actions),
+        });
+    }
+}
+
+function populateSingleDocMenu(
+    builder: SafeMenuBuilder,
+    single: ExplorerEntry,
+    position: {x: number; y: number},
+    actions: ContextMenuActions,
+): void {
+    if (single.subFileCount > 0) {
+        builder.addItem({
+            icon: "iconFolder",
+            label: actions.t("enterFolder"),
+            click: () => actions.onEnterFolder(single),
+        });
+    }
+    builder.addItem({
+        icon: "iconFile",
+        label: actions.t("openDoc"),
+        accelerator: "Enter",
+        click: () => actions.onOpenDoc([single], "default"),
+    });
+    builder.addItem({
+        icon: "iconOpen",
+        label: actions.t("openByMenu"),
+        submenu: buildOpenModeSubmenu([single], actions),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconAddDoc",
+        label: actions.t("newSiblingDoc"),
+        click: () => actions.onCreateSiblingDoc(single),
+    });
+    builder.addItem({
+        icon: "iconAddDoc",
+        label: actions.t("newSubDoc"),
+        click: () => actions.onCreateDoc(single),
+    });
+    if (actions.canPaste()) {
+        builder.addItem({
+            icon: "iconPaste",
+            label: actions.t("paste"),
+            accelerator: "Ctrl+V",
+            click: () => actions.onPaste(single),
+        });
+    }
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconCopy",
+        label: actions.t("copyAsMenu"),
+        submenu: buildCopyAsSubmenu([single], actions),
+    });
+    builder.addItem({
+        icon: "iconMove",
+        label: actions.t("moveTo"),
+        click: () => actions.onMoveTo([single]),
+    });
+    if (actions.canChangeIcon()) {
+        builder.addItem({
+            icon: "iconEmoji",
+            label: actions.t("changeIcon"),
+            click: () => actions.onChangeIcon(single, position),
+        });
+    }
+    builder.addSeparator();
+    if (!single.encrypted) {
+        builder.addItem({
+            icon: "iconRiffCard",
+            label: actions.t("flashcardReview"),
+            click: () => actions.onStartFlashcard(single),
+        });
+    }
+    builder.addItem({
+        icon: "iconSearch",
+        label: actions.t("searchInScope"),
+        click: () => actions.onSearchInScope([single], false),
+    });
+    builder.addItem({
+        icon: "iconReplace",
+        label: actions.t("replaceInScope"),
+        click: () => actions.onSearchInScope([single], true),
+    });
+    builder.addItem({
+        icon: "iconFocus",
+        label: actions.t("locateInFileTree"),
+        click: () => actions.onRevealInTree(single),
+    });
+    builder.addItem({
+        icon: actions.isPinned(single) ? "iconUnpin" : "iconPin",
+        label: actions.t(actions.isPinned(single) ? "unpinFromQuickAccess" : "pinToQuickAccess"),
+        click: () => actions.onTogglePin(single),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconUpload",
+        label: actions.t("importMenu"),
+        submenu: buildImportSubmenu(single, actions),
+    });
+    builder.addItem({
+        icon: "iconDownload",
+        label: actions.t("exportMenu"),
+        submenu: buildExportSubmenu([single], "doc", actions),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconAttr",
+        label: actions.t("properties"),
+        accelerator: "Alt+Enter",
+        click: () => actions.onShowProperties(single),
+    });
+}
+
+function populateMultiDocsMenu(
+    builder: SafeMenuBuilder,
+    docs: ExplorerEntry[],
+    actions: ContextMenuActions,
+): void {
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconOpen",
+        label: actions.t("openByMenu"),
+        submenu: buildOpenModeSubmenu(docs, actions),
+    });
+    builder.addItem({
+        icon: "iconCopy",
+        label: actions.t("copyAsMenu"),
+        submenu: buildCopyAsSubmenu(docs, actions),
+    });
+    builder.addItem({
+        icon: "iconMove",
+        label: actions.t("moveTo"),
+        click: () => actions.onMoveTo(docs),
+    });
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconDownload",
+        label: actions.t("exportMenu"),
+        submenu: buildExportSubmenu(docs, "docs", actions),
+    });
+}
+
 /** 打开条目的 Win11 风格右键菜单（顶部快捷图标栏 + 思源原生菜单项）。 */
 export function showEntryContextMenu(
     doc: Document,
@@ -83,60 +712,24 @@ export function showEntryContextMenu(
     selectedEntries: ExplorerEntry[],
     actions: ContextMenuActions,
 ): void {
+    if (selectedEntries.length === 0) {
+        return;
+    }
+
     const menu = new Menu("docs-explorer-entry-menu");
+    const builder = new SafeMenuBuilder(menu, doc);
     const single = selectedEntries.length === 1 ? selectedEntries[0] : null;
-    const allDocs = selectedEntries.length > 0 && selectedEntries.every((e) => e.kind === "doc");
+    const allDocs = selectedEntries.every((e) => e.kind === "doc");
+    const allNotebooks = selectedEntries.every((e) => e.kind === "notebook");
 
     if (single && single.kind === "notebook") {
-        if (single.closed) {
-            menu.addItem({
-                icon: "iconFolder",
-                label: actions.t("openNotebook"),
-                click: () => actions.onOpenNotebook(single),
-            });
-            menu.addSeparator();
-            menu.addItem({
-                icon: "iconAttr",
-                label: actions.t("properties"),
-                accelerator: "Alt+Enter",
-                click: () => actions.onShowProperties(single),
-            });
-        } else {
-            menu.addItem({
-                icon: "iconFolder",
-                label: actions.t("enterFolder"),
-                click: () => actions.onEnterFolder(single),
-            });
-            menu.addItem({
-                icon: "iconAddDoc",
-                label: actions.t("newDoc"),
-                click: () => actions.onCreateDoc(single),
-            });
-            menu.addItem({
-                icon: "iconEdit",
-                label: actions.t("rename"),
-                accelerator: "F2",
-                click: () => actions.onRename(single),
-            });
-            menu.addItem({
-                icon: actions.isPinned(single) ? "iconUnpin" : "iconPin",
-                label: actions.t(actions.isPinned(single) ? "unpinFromQuickAccess" : "pinToQuickAccess"),
-                click: () => actions.onTogglePin(single),
-            });
-            menu.addSeparator();
-            menu.addItem({
-                icon: "iconClose",
-                label: actions.t("closeNotebook"),
-                click: () => actions.onCloseNotebook(single),
-            });
-            menu.addSeparator();
-            menu.addItem({
-                icon: "iconAttr",
-                label: actions.t("properties"),
-                accelerator: "Alt+Enter",
-                click: () => actions.onShowProperties(single),
-            });
-        }
+        populateSingleNotebookMenu(builder, single, position, actions);
+        menu.open(position);
+        return;
+    }
+
+    if (allNotebooks) {
+        populateMultiNotebooksMenu(builder, selectedEntries, actions);
         menu.open(position);
         return;
     }
@@ -169,7 +762,7 @@ export function showEntryContextMenu(
                 disabled: !single,
                 run: () => {
                     if (single) {
-                        actions.onCopyLink(single);
+                        actions.onCopyAs([single], "protocolMd");
                     }
                 },
             },
@@ -181,7 +774,7 @@ export function showEntryContextMenu(
             },
         ];
 
-        menu.addItem({
+        builder.addRawItem({
             type: "readonly",
             element: buildQuickActionBar(doc, menu, quickActions),
             bind: (itemEl) => {
@@ -189,78 +782,31 @@ export function showEntryContextMenu(
                 itemEl.classList.add("de-menu-quickbar-item");
             },
         });
+
         if (single) {
-            menu.addSeparator();
+            builder.addSeparator();
+            populateSingleDocMenu(builder, single, position, actions);
+        } else {
+            populateMultiDocsMenu(builder, selectedEntries, actions);
         }
+        menu.open(position);
+        return;
     }
 
-    if (single && single.kind === "doc") {
-        if (single.subFileCount > 0) {
-            menu.addItem({
-                icon: "iconFolder",
-                label: actions.t("enterFolder"),
-                click: () => actions.onEnterFolder(single),
-            });
-        }
-        menu.addItem({
-            icon: "iconFile",
-            label: actions.t("openDoc"),
-            accelerator: "Enter",
-            click: () => actions.onOpenDoc(single, "default"),
-        });
-        menu.addItem({
-            icon: "iconTabItem",
-            label: actions.t("openInNewTab"),
-            click: () => actions.onOpenDoc(single, "new-tab"),
-        });
-        menu.addItem({
-            icon: "iconSplitLR",
-            label: actions.t("openRightSplit"),
-            click: () => actions.onOpenDoc(single, "split-right"),
-        });
-        menu.addSeparator();
-        menu.addItem({
-            icon: "iconAddDoc",
-            label: actions.t("newSubDoc"),
-            click: () => actions.onCreateDoc(single),
-        });
-        if (actions.canPaste()) {
-            menu.addItem({
-                icon: "iconPaste",
-                label: actions.t("paste"),
-                accelerator: "Ctrl+V",
-                click: () => actions.onPaste(single),
-            });
-        }
-        menu.addSeparator();
-        menu.addItem({
-            icon: "iconRef",
-            label: actions.t("copyBlockRef"),
-            click: () => actions.onCopyBlockRef(single),
-        });
-        menu.addItem({
-            icon: "iconFocus",
-            label: actions.t("locateInFileTree"),
-            click: () => actions.onRevealInTree(single),
-        });
-        menu.addItem({
-            icon: actions.isPinned(single) ? "iconUnpin" : "iconPin",
-            label: actions.t(actions.isPinned(single) ? "unpinFromQuickAccess" : "pinToQuickAccess"),
-            click: () => actions.onTogglePin(single),
-        });
-        menu.addSeparator();
-        menu.addItem({
-            icon: "iconAttr",
-            label: actions.t("properties"),
-            accelerator: "Alt+Enter",
-            click: () => actions.onShowProperties(single),
+    // 混合选中（文档 + 笔记本）：仅提供安全的批量删除选中文档
+    const selectedDocs = selectedEntries.filter((e) => e.kind === "doc");
+    if (selectedDocs.length > 0) {
+        builder.addItem({
+            icon: "iconTrashcan",
+            label: actions.t("delete"),
+            accelerator: "Del",
+            click: () => actions.onDelete(selectedDocs),
         });
     }
-
     menu.open(position);
 }
 
-/** 打开空白区域的右键菜单（新建、粘贴、查看、排序、刷新）。 */
+/** 打开空白区域的右键菜单（新建、粘贴、查看、排序、撤销、刷新）。 */
 export function showBlankContextMenu(
     position: {x: number; y: number},
     state: {
@@ -273,65 +819,61 @@ export function showBlankContextMenu(
     },
     actions: ContextMenuActions,
 ): void {
+    const doc = getSafeDoc();
     const menu = new Menu("docs-explorer-blank-menu");
+    const builder = new SafeMenuBuilder(menu, doc);
 
-    let hasPrimaryActions = false;
     if (actions.canCreateDoc()) {
-        menu.addItem({
+        builder.addItem({
             icon: "iconAddDoc",
             label: actions.t("newDoc"),
             click: () => actions.onCreateDoc(),
         });
-        hasPrimaryActions = true;
     }
     if (state.location.kind === "workspace" || state.location.kind === "home") {
-        menu.addItem({
+        builder.addItem({
             icon: "iconNewNoteBook",
             label: actions.t("newNotebook"),
             click: () => actions.onCreateNotebook(),
         });
-        hasPrimaryActions = true;
     }
     if (actions.canPaste() && actions.canCreateDoc()) {
-        menu.addItem({
+        builder.addItem({
             icon: "iconPaste",
             label: actions.t("paste"),
             accelerator: "Ctrl+V",
             click: () => actions.onPaste(),
         });
-        hasPrimaryActions = true;
     }
 
-    if (hasPrimaryActions) {
-        menu.addSeparator();
-    }
-    menu.addItem({
+    builder.addSeparator();
+    builder.addItem({
         icon: "iconLayoutGrid",
         label: actions.t("viewMenu"),
         submenu: buildViewSubmenu(state.viewMode, state.compactMode, actions),
     });
-    menu.addItem({
+    builder.addItem({
         icon: "iconSort",
         label: actions.t("sortMenu"),
         submenu: buildSortSubmenu(state.sortField, state.sortOrder, state.groupBy, actions),
     });
-    menu.addSeparator();
-    menu.addItem({
+    builder.addSeparator();
+    builder.addItem({
         icon: "iconUndo",
         label: actions.getUndoLabel(),
         accelerator: "Ctrl+Z",
         disabled: !actions.canUndo(),
         click: () => actions.onUndo(),
     });
-    menu.addItem({
+    builder.addItem({
         icon: "iconRefresh",
         label: actions.t("refresh"),
         accelerator: "F5",
         click: () => actions.onRefresh(),
     });
     if (state.location.kind === "doc" || state.location.kind === "notebook") {
-        menu.addSeparator();
-        menu.addItem({
+        builder.addSeparator();
+        builder.addItem({
             icon: "iconAttr",
             label: actions.t("properties"),
             click: () => actions.onShowProperties(state.location),
@@ -432,13 +974,14 @@ export function openPopupMenuAtElement(
     items: IMenu[],
     menuId: string,
 ): void {
+    const doc = getSafeDoc(anchor.ownerDocument);
     const rect = anchor.getBoundingClientRect();
     const menu = new Menu(menuId);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();
         } else {
-            menu.addItem(item);
+            addResolvedItem(menu, doc, item);
         }
     }
     menu.open({
@@ -450,12 +993,13 @@ export function openPopupMenuAtElement(
 }
 
 export function createSimpleMenu(menuId: string, items: IMenu[], position: {x: number; y: number}): void {
+    const doc = getSafeDoc();
     const menu = new Menu(menuId);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();
         } else {
-            menu.addItem(item);
+            addResolvedItem(menu, doc, item);
         }
     }
     menu.open(position);

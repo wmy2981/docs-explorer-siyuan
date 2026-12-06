@@ -1,4 +1,12 @@
-import {fetchSyncPost, type Bookmark, type FileTreeFile, type Notebook, type SearchBlock} from "siyuan";
+import {
+    fetchSyncPost,
+    hideMessage,
+    saveExportFile,
+    type Bookmark,
+    type FileTreeFile,
+    type Notebook,
+    type SearchBlock,
+} from "siyuan";
 import {buildRecursiveSearchSql} from "../state/explorerLogic";
 import {sortHistoryPathsForRollback} from "../state/undoManager";
 import type {
@@ -190,6 +198,176 @@ export async function openNotebook(notebook: string): Promise<void> {
 /** 关闭笔记本（不删除数据）。 */
 export async function closeNotebook(notebook: string): Promise<void> {
     await postApi("/api/notebook/closeNotebook", {notebook});
+}
+
+/** 永久删除笔记本。 */
+export async function removeNotebook(notebook: string): Promise<void> {
+    await postApi("/api/notebook/removeNotebook", {notebook});
+}
+
+/** 设置笔记本图标。 */
+export async function setNotebookIcon(notebook: string, icon: string): Promise<void> {
+    await postApi("/api/notebook/setNotebookIcon", {notebook, icon});
+}
+
+/** 设置文档/块属性中的图标。 */
+export async function setBlockIcon(id: string, icon: string): Promise<void> {
+    await postApi("/api/attr/setBlockAttrs", {id, attrs: {icon}});
+}
+
+/** 获取文档或块的引用展示文本（用于复制块引用与协议链接）。 */
+export async function getRefText(id: string): Promise<string> {
+    const data = await postApi<string>("/api/block/getRefText", {id});
+    return typeof data === "string" ? data : "";
+}
+
+/** 创建指定笔记本的今日日记并返回其文档 ID。 */
+export async function createDailyNote(notebook: string): Promise<{id: string}> {
+    const data = await postApi<{id?: string} | null>("/api/filetree/createDailyNote", {notebook});
+    if (!data?.id) {
+        throw new Error("createDailyNote returned empty id");
+    }
+    return {id: data.id};
+}
+
+/** 导出单篇文档的标准 Markdown 正文。 */
+export async function exportDocMdContent(id: string): Promise<string> {
+    const data = await postApi<{content?: string} | null>("/api/export/exportMdContent", {
+        id,
+        refMode: 3,
+        embedMode: 1,
+        yfm: false,
+        preserveTaskMarkers: true,
+        fillCSSVar: false,
+        adjustHeadingLevel: false,
+    });
+    return typeof data?.content === "string" ? data.content : "";
+}
+
+export type OtherExportFormat =
+    | "exportReStructuredText"
+    | "exportAsciiDoc"
+    | "exportTextile"
+    | "exportOPML"
+    | "exportOrgMode"
+    | "exportMediaWiki"
+    | "exportODT"
+    | "exportRTF"
+    | "exportEPUB";
+
+export async function exportDocSY(id: string): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportSY", {id});
+}
+
+export async function exportDocsSY(ids: string[]): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportSYs", {ids});
+}
+
+export async function exportDocMd(id: string): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportMd", {id});
+}
+
+export async function exportDocsMd(ids: string[]): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportMds", {ids});
+}
+
+export async function exportNotebookSY(notebook: string): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportNotebookSY", {id: notebook});
+}
+
+export async function exportNotebookMd(notebook: string): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportNotebookMd", {notebook});
+}
+
+export async function exportNotebooksSY(notebooks: string[]): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportNotebooksSY", {notebooks});
+}
+
+export async function exportNotebooksMd(notebooks: string[]): Promise<{zip: string}> {
+    return postApi<{zip: string}>("/api/export/exportNotebooksMd", {notebooks});
+}
+
+export async function exportDocOtherFormat(format: OtherExportFormat, id: string): Promise<{zip: string}> {
+    return postApi<{zip: string}>(`/api/export/${format}`, {id});
+}
+
+/** 将内核生成的导出文件保存/触发下载。 */
+export async function saveExportZip(zipPath: string, msgId?: string): Promise<void> {
+    if (typeof saveExportFile === "function") {
+        await saveExportFile(zipPath, msgId);
+        return;
+    }
+    if (typeof hideMessage === "function" && msgId) {
+        hideMessage(msgId);
+    }
+    if (typeof document !== "undefined" && zipPath) {
+        const clean = zipPath.replace(/^\/+/, "");
+        const a = document.createElement("a");
+        a.href = `/${clean}`;
+        a.download = clean.split("/").pop() || "export.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+    }
+}
+
+/** 将文档另存为模板；若存在同名模板则不抛异常并返回 `{conflict: true}` 供 UI 询问覆盖。 */
+export async function docSaveAsTemplate(
+    id: string,
+    name: string,
+    overwrite = false,
+): Promise<{conflict: boolean}> {
+    const syncPost = fetchSyncPost as unknown as (
+        endpoint: string,
+        payload?: Record<string, unknown>,
+    ) => Promise<ApiResponse<unknown> | undefined>;
+    const res = await syncPost("/api/template/docSaveAsTemplate", {
+        id,
+        name,
+        directory: "",
+        overwrite,
+        databaseMode: "copy",
+    });
+    if (!res || typeof res.code !== "number") {
+        throw new Error("Invalid response from /api/template/docSaveAsTemplate");
+    }
+    if (res.code === 1) {
+        return {conflict: true};
+    }
+    if (res.code !== 0) {
+        throw new Error(res.msg || `docSaveAsTemplate failed with code ${res.code}`);
+    }
+    return {conflict: false};
+}
+
+async function uploadImportFormData(url: string, file: File, notebook: string, toPath: string): Promise<void> {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("notebook", notebook);
+    formData.append("toPath", toPath || "/");
+    const response = await fetch(url, {
+        method: "POST",
+        body: formData,
+        credentials: "same-origin",
+    });
+    if (!response.ok) {
+        throw new Error(`HTTP ${response.status} from ${url}`);
+    }
+    const payload = (await response.json()) as ApiResponse<unknown>;
+    if (!payload || typeof payload.code !== "number") {
+        throw new Error(`Invalid JSON response from ${url}`);
+    }
+    if (payload.code !== 0) {
+        throw new Error(payload.msg || `API ${url} failed with code ${payload.code}`);
+    }
+}
+
+export async function importSYZip(file: File, notebook: string, toPath: string): Promise<void> {
+    await uploadImportFormData("/api/import/importSY", file, notebook, toPath);
+}
+
+export async function importMarkdownZip(file: File, notebook: string, toPath: string): Promise<void> {
+    await uploadImportFormData("/api/import/importZipMd", file, notebook, toPath);
 }
 
 /** 读取指定路径的人类可读路径。 */
@@ -620,43 +798,83 @@ export async function getBlockAttrs(id: string): Promise<Record<string, string>>
     };
 }
 
+export interface NotebookConfRaw {
+    name?: string;
+    sort?: number;
+    icon?: string;
+    closed?: boolean;
+    refCreateSaveBox?: string;
+    refCreateSavePath?: string;
+    docCreateSaveBox?: string;
+    docCreateSavePath?: string;
+    docCreateTemplatePath?: string;
+    dailyNoteSavePath?: string;
+    dailyNoteTemplatePath?: string;
+    sortMode?: number;
+    [key: string]: unknown;
+}
+
 export interface NotebookConfInfo {
     name: string;
     closed: boolean;
+    refCreateSaveBox?: string;
     refCreateSavePath?: string;
-    createDocNameTemplate?: string;
+    docCreateSaveBox?: string;
+    docCreateSavePath?: string;
+    docCreateTemplatePath?: string;
     dailyNoteSavePath?: string;
     dailyNoteTemplatePath?: string;
+    sortMode?: number;
+}
+
+/** 读取笔记本原始 conf 字段（用于按 patch 合并写回，避免丢失未编辑字段）。 */
+export async function getNotebookConfRaw(notebookId: string): Promise<NotebookConfRaw | null> {
+    try {
+        const res = await postApi<{
+            name?: string;
+            conf?: NotebookConfRaw | null;
+        } | null>("/api/notebook/getNotebookConf", {notebook: notebookId});
+        if (!res?.conf) {
+            return null;
+        }
+        return {
+            ...res.conf,
+            name: res.conf.name || res.name || notebookId,
+        };
+    } catch (error) {
+        logger.warn("Failed to load raw notebook conf:", error);
+        return null;
+    }
+}
+
+/** 合并并保存笔记本配置。 */
+export async function setNotebookConf(notebookId: string, patch: Partial<NotebookConfRaw>): Promise<void> {
+    const existing = (await getNotebookConfRaw(notebookId)) ?? {};
+    await postApi("/api/notebook/setNotebookConf", {
+        notebook: notebookId,
+        conf: {
+            ...existing,
+            ...patch,
+        },
+    });
 }
 
 /** 读取笔记本配置信息；失败时返回 null 以便调用方降级展示基础信息。 */
 export async function getNotebookConf(notebookId: string): Promise<NotebookConfInfo | null> {
-    try {
-        const res = await postApi<{
-            name?: string;
-            conf?: {
-                name?: string;
-                closed?: boolean;
-                refCreateSavePath?: string;
-                createDocNameTemplate?: string;
-                dailyNoteSavePath?: string;
-                dailyNoteTemplatePath?: string;
-            };
-        } | null>("/api/notebook/getNotebookConf", {notebook: notebookId});
-        const conf = res?.conf;
-        if (!conf) {
-            return null;
-        }
-        return {
-            name: conf.name || res?.name || notebookId,
-            closed: Boolean(conf.closed),
-            refCreateSavePath: conf.refCreateSavePath || "",
-            createDocNameTemplate: conf.createDocNameTemplate || "",
-            dailyNoteSavePath: conf.dailyNoteSavePath || "",
-            dailyNoteTemplatePath: conf.dailyNoteTemplatePath || "",
-        };
-    } catch (error) {
-        logger.warn("Failed to load notebook conf:", error);
+    const conf = await getNotebookConfRaw(notebookId);
+    if (!conf) {
         return null;
     }
+    return {
+        name: conf.name || notebookId,
+        closed: Boolean(conf.closed),
+        refCreateSaveBox: conf.refCreateSaveBox || "",
+        refCreateSavePath: conf.refCreateSavePath || "",
+        docCreateSaveBox: conf.docCreateSaveBox || "",
+        docCreateSavePath: conf.docCreateSavePath || "",
+        docCreateTemplatePath: conf.docCreateTemplatePath || "",
+        dailyNoteSavePath: conf.dailyNoteSavePath || "",
+        dailyNoteTemplatePath: conf.dailyNoteTemplatePath || "",
+        sortMode: typeof conf.sortMode === "number" ? conf.sortMode : 0,
+    };
 }
