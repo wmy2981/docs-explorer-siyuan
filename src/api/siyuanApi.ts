@@ -23,6 +23,7 @@ import {
     normalizeDocPath,
     parseIalAttributes,
     parseSiyuanTime,
+    parseTagList,
     stripSyExt,
 } from "../utils/format";
 import {logger} from "../utils/logger";
@@ -136,10 +137,7 @@ function mapSqlDocRow(
     const updatedRaw = typeof row.updated === "string" || typeof row.updated === "number" ? row.updated : "";
     const createdRaw = typeof row.created === "string" || typeof row.created === "number" ? row.created : "";
     const tagStr = String(row.tag ?? ial.tags ?? "");
-    const tags = tagStr
-        .split(/[\s,]+/)
-        .map((t) => t.replace(/^#/, "").replace(/#$/, "").trim())
-        .filter(Boolean);
+    const tags = parseTagList(tagStr);
     const slashIdx = docPath.lastIndexOf("/");
     const parentStem = slashIdx > 0 ? docPath.slice(0, slashIdx) : "/";
     const parentPath = parentStem === "/" ? "/" : `${parentStem}.sy`;
@@ -791,10 +789,7 @@ export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Pro
     const mdData = mdRes.status === "fulfilled" ? mdRes.value : null;
     const ial = docInfo?.ial ?? {};
     const tagsRaw = ial.tags || baseEntry.tags.join(",");
-    const tags = tagsRaw
-        .split(/[\s,]+/)
-        .map((t) => t.replace(/^#/, "").replace(/#$/, "").trim())
-        .filter(Boolean);
+    const tags = parseTagList(tagsRaw);
 
     return {
         id: docId,

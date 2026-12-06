@@ -307,6 +307,42 @@ describe("siyuanApi wrappers", () => {
         });
     });
 
+    it("keeps a single tag containing spaces intact in rows and details", async () => {
+        mockFetchSyncPost
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: [
+                    {
+                        id: "d1",
+                        box: "nb1",
+                        path: "/d1.sy",
+                        hpath: "/Doc",
+                        content: "Doc",
+                        created: "20260101100000",
+                        updated: "20260101120000",
+                        ial: 'tags="Claude Code Automation,Code"',
+                        tag: "Claude Code Automation,Code",
+                    },
+                ],
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {
+                    name: "Doc",
+                    ial: {tags: "Claude Code Automation,Code"},
+                },
+            })
+            .mockResolvedValueOnce({code: 0, msg: "", data: {content: "", hPath: "/Doc"}});
+
+        const [entry] = await api.getRecentDocs(10, new Map([["nb1", "Notes"]]));
+        expect(entry.tags).toEqual(["Claude Code Automation", "Code"]);
+
+        const detail = await api.getDocDetail("d1", entry);
+        expect(detail.tags).toEqual(["Claude Code Automation", "Code"]);
+    });
+
     it("enriches bookmark docs, builds partial doc details, and handles zip import fetch responses", async () => {
         const nbMap = new Map([["nb1", "Work"]]);
         mockFetchSyncPost.mockResolvedValueOnce({code: 0, msg: "", data: []});

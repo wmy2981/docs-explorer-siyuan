@@ -11,6 +11,7 @@ import {
     normalizeDynamicIconSrc,
     parseIalAttributes,
     parseSiyuanTime,
+    parseTagList,
     renderFileTreeIconElement,
     renderItemIconElement,
     resolveAvailableIconId,
@@ -53,6 +54,16 @@ describe("format utilities", () => {
         expect(classifyIconValue("custom/icon.svg")).toBe("custom");
         expect(classifyIconValue("1f4d6")).toBe("unicode");
         expect(unicodeHexToEmoji("1f4d6")).toBe("📖");
+    });
+
+    it("splits tag lists by comma only, keeping spaces inside a tag", () => {
+        expect(parseTagList("Claude Code Automation")).toEqual(["Claude Code Automation"]);
+        expect(parseTagList("Claude Code Automation,Code")).toEqual(["Claude Code Automation", "Code"]);
+        expect(parseTagList("#a#, #b#")).toEqual(["a", "b"]);
+        expect(parseTagList("a，b")).toEqual(["a", "b"]);
+        expect(parseTagList(" a , , a ")).toEqual(["a"]);
+        expect(parseTagList("")).toEqual([]);
+        expect(parseTagList(null)).toEqual([]);
     });
 
     it("extracts readable markdown summary", () => {

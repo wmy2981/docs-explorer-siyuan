@@ -124,6 +124,25 @@ export function parseIalAttributes(ial: string | null | undefined): Record<strin
     return result;
 }
 
+/**
+ * 解析思源标签属性（`ial.tags` / `blocks.tag`）。
+ * 思源用逗号分隔多个标签（见内核 `strings.Split(tags, ",")`），
+ * 单个标签内部允许含空格，因此不能按空白字符拆分。
+ */
+export function parseTagList(raw: string | null | undefined): string[] {
+    if (!raw) {
+        return [];
+    }
+    const tags: string[] = [];
+    for (const part of String(raw).replace(/，/g, ",").split(",")) {
+        const tag = part.trim().replace(/^#+|#+$/g, "").trim();
+        if (tag && !tags.includes(tag)) {
+            tags.push(tag);
+        }
+    }
+    return tags;
+}
+
 /** 不同版本或第三方思源图标包缺失时的跨版本兼容回退表。 */
 const ICON_FALLBACK_MAP: Record<string, readonly string[]> = {
     iconAddDoc: ["iconFile", "iconAdd"],
