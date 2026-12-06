@@ -17,7 +17,9 @@
 - `src/types.ts`: shared domain types (`ExplorerLocation`, `ExplorerEntry`, `ExplorerTabState`, `PluginSettings`, etc.).
 - `src/api/siyuanApi.ts`: typed wrapper around `fetchSyncPost` for notebooks, `listDocsByPath`, `createDocWithMd`, `renameDoc`, `removeDoc`, `moveDocsByID`, `duplicateDocTree`/`duplicateDoc`, bookmarks, SQL recent/recursive search, and document detail preview.
 - `src/state/settings.ts`: `DEFAULT_SETTINGS`, `normalizeSettings`, and serialized `SettingsStore` with read-back verification after `saveData`.
+- `src/state/sessionState.ts`: `SessionStore` and `normalizeSessionState` for debounced persistence and restoration of tabs, history, view/sort/group state, pane toggles, and expanded navigation tree nodes.
 - `src/state/explorerLogic.ts`: pure functions for tab history stacks, breadcrumb segmentation, sorting/grouping, local filtering, scoped SQL search construction, range selection, and move-target cycle validation.
+- `.github/workflows/ci.yml` & `.github/workflows/cd.yml`: GitHub Actions CI verification on `main`/`dev` and automated CD packaging/release on `main`.
 - `src/ui/explorerWindow.ts`: Win11-layout Explorer UI component (`ExplorerWindow`) using `container.ownerDocument`, native SiYuan `--b3-*` styles, marquee selection, inline F2 rename, HTML5 drag-and-drop, and resizable navigation/details panes.
 - `src/ui/contextMenu.ts`: native SiYuan `Menu` builders including the top quick-action bar, blank-area menu, sort submenu, and view submenu.
 - `src/ui/settingsDialog.ts`: SiYuan native `Setting` dialog integration.

@@ -272,12 +272,14 @@ export function showBlankContextMenu(
 ): void {
     const menu = new Menu("docs-explorer-blank-menu");
 
+    let hasPrimaryActions = false;
     if (actions.canCreateDoc()) {
         menu.addItem({
             icon: "iconAddDoc",
             label: actions.t("newDoc"),
             click: () => actions.onCreateDoc(),
         });
+        hasPrimaryActions = true;
     }
     if (state.location.kind === "workspace" || state.location.kind === "home") {
         menu.addItem({
@@ -285,6 +287,7 @@ export function showBlankContextMenu(
             label: actions.t("newNotebook"),
             click: () => actions.onCreateNotebook(),
         });
+        hasPrimaryActions = true;
     }
     if (actions.canPaste() && actions.canCreateDoc()) {
         menu.addItem({
@@ -293,9 +296,12 @@ export function showBlankContextMenu(
             accelerator: "Ctrl+V",
             click: () => actions.onPaste(),
         });
+        hasPrimaryActions = true;
     }
 
-    menu.addSeparator();
+    if (hasPrimaryActions) {
+        menu.addSeparator();
+    }
     menu.addItem({
         icon: "iconLayoutGrid",
         label: actions.t("viewMenu"),

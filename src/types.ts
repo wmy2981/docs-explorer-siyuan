@@ -24,6 +24,12 @@ export type DoubleClickMode = "enter-folder" | "open-doc";
 /** 点击顶栏图标或命令时的默认打开方式。 */
 export type OpenContainerMode = "tab" | "dialog";
 
+/** 顶栏快捷图标固定位置。 */
+export type TopBarPosition = "left" | "right";
+
+/** 新建标签页或未启用会话恢复时的默认起始位置。 */
+export type StartLocationMode = "home" | "workspace";
+
 /** 资源管理器当前定位目标。 */
 export type ExplorerLocation =
     | { kind: "home" }
@@ -146,8 +152,15 @@ export interface ExplorerClipboard {
 /** 插件持久化配置。 */
 export interface PluginSettings {
     defaultContainer: OpenContainerMode;
+    topBarPosition: TopBarPosition;
+    defaultStartLocation: StartLocationMode;
+    rememberSession: boolean;
+    defaultSearchRecursive: boolean;
     showTabBar: boolean;
+    showNavPane: boolean;
     showDetailsPane: boolean;
+    showStatusBar: boolean;
+    showRowQuickActions: boolean;
     doubleClickMode: DoubleClickMode;
     closeDialogOnOpen: boolean;
     defaultViewMode: ViewMode;

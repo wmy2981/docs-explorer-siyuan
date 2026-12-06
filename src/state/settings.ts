@@ -6,6 +6,8 @@ import type {
     PluginSettings,
     SortField,
     SortOrder,
+    StartLocationMode,
+    TopBarPosition,
     ViewMode,
 } from "../types";
 import {logger} from "../utils/logger";
@@ -13,6 +15,8 @@ import {logger} from "../utils/logger";
 export const SETTINGS_STORAGE_KEY = "settings.json";
 
 const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog"]);
+const VALID_TOP_BAR_POSITIONS = new Set<TopBarPosition>(["left", "right"]);
+const VALID_START_LOCATIONS = new Set<StartLocationMode>(["home", "workspace"]);
 const VALID_DOUBLE_CLICK_MODES = new Set<DoubleClickMode>(["enter-folder", "open-doc"]);
 const VALID_VIEW_MODES = new Set<ViewMode>([
     "details",
@@ -30,8 +34,15 @@ const VALID_GROUP_BY = new Set<GroupBy>(["none", "kind", "mtime"]);
 
 export const DEFAULT_SETTINGS: PluginSettings = {
     defaultContainer: "tab",
+    topBarPosition: "left",
+    defaultStartLocation: "home",
+    rememberSession: true,
+    defaultSearchRecursive: true,
     showTabBar: true,
+    showNavPane: true,
     showDetailsPane: true,
+    showStatusBar: true,
+    showRowQuickActions: true,
     doubleClickMode: "enter-folder",
     closeDialogOnOpen: true,
     defaultViewMode: "details",
@@ -97,6 +108,12 @@ export function normalizeSettings(raw: unknown): PluginSettings {
     const defaultContainer = VALID_CONTAINER_MODES.has(source.defaultContainer as OpenContainerMode)
         ? (source.defaultContainer as OpenContainerMode)
         : DEFAULT_SETTINGS.defaultContainer;
+    const topBarPosition = VALID_TOP_BAR_POSITIONS.has(source.topBarPosition as TopBarPosition)
+        ? (source.topBarPosition as TopBarPosition)
+        : DEFAULT_SETTINGS.topBarPosition;
+    const defaultStartLocation = VALID_START_LOCATIONS.has(source.defaultStartLocation as StartLocationMode)
+        ? (source.defaultStartLocation as StartLocationMode)
+        : DEFAULT_SETTINGS.defaultStartLocation;
     const doubleClickMode = VALID_DOUBLE_CLICK_MODES.has(source.doubleClickMode as DoubleClickMode)
         ? (source.doubleClickMode as DoubleClickMode)
         : DEFAULT_SETTINGS.doubleClickMode;
@@ -115,9 +132,24 @@ export function normalizeSettings(raw: unknown): PluginSettings {
 
     return {
         defaultContainer,
+        topBarPosition,
+        defaultStartLocation,
+        rememberSession:
+            typeof source.rememberSession === "boolean" ? source.rememberSession : DEFAULT_SETTINGS.rememberSession,
+        defaultSearchRecursive:
+            typeof source.defaultSearchRecursive === "boolean"
+                ? source.defaultSearchRecursive
+                : DEFAULT_SETTINGS.defaultSearchRecursive,
         showTabBar: typeof source.showTabBar === "boolean" ? source.showTabBar : DEFAULT_SETTINGS.showTabBar,
+        showNavPane: typeof source.showNavPane === "boolean" ? source.showNavPane : DEFAULT_SETTINGS.showNavPane,
         showDetailsPane:
             typeof source.showDetailsPane === "boolean" ? source.showDetailsPane : DEFAULT_SETTINGS.showDetailsPane,
+        showStatusBar:
+            typeof source.showStatusBar === "boolean" ? source.showStatusBar : DEFAULT_SETTINGS.showStatusBar,
+        showRowQuickActions:
+            typeof source.showRowQuickActions === "boolean"
+                ? source.showRowQuickActions
+                : DEFAULT_SETTINGS.showRowQuickActions,
         doubleClickMode,
         closeDialogOnOpen:
             typeof source.closeDialogOnOpen === "boolean" ? source.closeDialogOnOpen : DEFAULT_SETTINGS.closeDialogOnOpen,

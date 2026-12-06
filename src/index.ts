@@ -14,6 +14,7 @@ import type {
     ExplorerSessionState,
     OpenContainerMode,
     PluginSettings,
+    TopBarPosition,
 } from "./types";
 import {ExplorerWindow} from "./ui/explorerWindow";
 import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
@@ -60,6 +61,7 @@ export default class DocsExplorerPlugin extends Plugin {
     private activeWindows = new Set<ExplorerWindow>();
     private tabWindows = new WeakMap<Custom, ExplorerWindow>();
     private activeDialog: Dialog | null = null;
+    private currentTopBarPosition: TopBarPosition | null = null;
     private refreshTimer: number | null = null;
     private wsHandler: ((event: CustomEvent<IWebSocketData>) => void) | null = null;
 
@@ -93,8 +95,10 @@ export default class DocsExplorerPlugin extends Plugin {
                     location?: ExplorerLocation;
                     savedState?: ExplorerSessionState;
                 };
-                const initialSession =
-                    dataObj.savedState ?? (dataObj.location ? null : plugin.sessionStore.get());
+                const canRestore = plugin.store.get().rememberSession;
+                const initialSession = !canRestore
+                    ? null
+                    : (dataObj.savedState ?? (dataObj.location ? null : plugin.sessionStore.get()));
                 const explorer = new ExplorerWindow({
                     container: root,
                     plugin,
@@ -107,6 +111,9 @@ export default class DocsExplorerPlugin extends Plugin {
                         custom.tab.updateTitle(title || i18n.pluginTitle || "Docs Explorer");
                     },
                     onStateChange: (snapshot) => {
+                        if (!plugin.store.get().rememberSession) {
+                            return;
+                        }
                         custom.data = {savedState: snapshot};
                         plugin.sessionStore.scheduleSave(snapshot);
                     },
@@ -129,33 +136,7 @@ export default class DocsExplorerPlugin extends Plugin {
             },
         });
 
-        this.addTopBar({
-            id: "docs-explorer-topbar",
-            icon: "iconFolder",
-            title: i18n.openExplorer || "Docs Explorer",
-            position: "right",
-            callback: () => {
-                this.openByMode(this.store.get().defaultContainer);
-            },
-            contextMenu: (menu) => {
-                menu.addItem({
-                    icon: "iconTabItem",
-                    label: i18n.openExplorerTab || "Open in Workspace Tab",
-                    click: () => this.openInTab(),
-                });
-                menu.addItem({
-                    icon: "iconOpenWindow",
-                    label: i18n.openExplorerDialog || "Open in Floating Window",
-                    click: () => this.openInDialog(),
-                });
-                menu.addSeparator();
-                menu.addItem({
-                    icon: "iconSettings",
-                    label: i18n.openSettings || "Explorer Settings",
-                    click: () => this.openSetting(),
-                });
-            },
-        });
+        this.registerTopBar(this.store.get().topBarPosition);
 
         this.addCommand({
             langKey: "openExplorer",
@@ -207,7 +188,7 @@ export default class DocsExplorerPlugin extends Plugin {
             this.sessionStore.load(),
         ]);
         if (settingsRes.status === "fulfilled") {
-            this.broadcastSettings(settingsRes.value);
+            this.applyGlobalSettings(settingsRes.value);
         } else {
             logger.warn("Failed to load initial settings, using defaults:", settingsRes.reason);
         }
@@ -219,18 +200,23 @@ export default class DocsExplorerPlugin extends Plugin {
     }
 
     public openSetting(): void {
+        const i18n = this.i18n as I18nMap;
         openExplorerSettingsDialog({
             plugin: this,
             store: this.store,
-            i18n: this.i18n as I18nMap,
-            onChanged: (next) => this.broadcastSettings(next),
+            i18n,
+            onChanged: (next) => this.applyGlobalSettings(next),
+            onResetSession: async () => {
+                await this.sessionStore.clear();
+                showMessage(i18n.msgSessionReset || "Saved explorer state cleared", 2500);
+            },
         });
     }
 
     public async onDataChanged(): Promise<void> {
         try {
             const next = await this.store.load();
-            this.broadcastSettings(next);
+            this.applyGlobalSettings(next);
         } catch (error) {
             logger.warn("onDataChanged reload failed:", error);
         }
@@ -290,7 +276,8 @@ export default class DocsExplorerPlugin extends Plugin {
         }
 
         const i18n = this.i18n as I18nMap;
-        const initialSession = initialLocation ? null : this.sessionStore.get();
+        const canRestore = this.store.get().rememberSession;
+        const initialSession = !canRestore || initialLocation ? null : this.sessionStore.get();
         let explorer: ExplorerWindow | null = null;
         let maximized = Boolean(initialSession?.dialogMaximized);
         let resizeBound = false;
@@ -409,7 +396,7 @@ export default class DocsExplorerPlugin extends Plugin {
             },
             onToggleMaximize: () => {
                 applyMaximized(!maximized);
-                if (explorer) {
+                if (explorer && this.store.get().rememberSession) {
                     const snapshot = explorer.exportSessionState();
                     snapshot.dialogMaximized = maximized;
                     this.sessionStore.scheduleSave(snapshot);
@@ -417,6 +404,9 @@ export default class DocsExplorerPlugin extends Plugin {
             },
             isMaximized: () => maximized,
             onStateChange: (snapshot) => {
+                if (!this.store.get().rememberSession) {
+                    return;
+                }
                 snapshot.dialogMaximized = maximized;
                 this.sessionStore.scheduleSave(snapshot);
             },
@@ -427,7 +417,43 @@ export default class DocsExplorerPlugin extends Plugin {
         this.activeDialog = dialog;
     }
 
-    private broadcastSettings(next: PluginSettings): void {
+    private registerTopBar(position: TopBarPosition): void {
+        if (this.currentTopBarPosition === position) {
+            return;
+        }
+        const i18n = this.i18n as I18nMap;
+        this.currentTopBarPosition = position;
+        this.addTopBar({
+            id: "docs-explorer-topbar",
+            icon: "iconFolder",
+            title: i18n.openExplorer || "Docs Explorer",
+            position,
+            callback: () => {
+                this.openByMode(this.store.get().defaultContainer);
+            },
+            contextMenu: (menu) => {
+                menu.addItem({
+                    icon: "iconTabItem",
+                    label: i18n.openExplorerTab || "Open in Workspace Tab",
+                    click: () => this.openInTab(),
+                });
+                menu.addItem({
+                    icon: "iconOpenWindow",
+                    label: i18n.openExplorerDialog || "Open in Floating Window",
+                    click: () => this.openInDialog(),
+                });
+                menu.addSeparator();
+                menu.addItem({
+                    icon: "iconSettings",
+                    label: i18n.openSettings || "Explorer Settings",
+                    click: () => this.openSetting(),
+                });
+            },
+        });
+    }
+
+    private applyGlobalSettings(next: PluginSettings): void {
+        this.registerTopBar(next.topBarPosition);
         for (const win of this.activeWindows) {
             win.applySettings(next);
         }

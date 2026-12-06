@@ -11,7 +11,17 @@ describe("normalizeSettings", () => {
     it("falls back invalid enums and out-of-range numbers and strips deprecated keys", () => {
         const normalized = normalizeSettings({
             defaultContainer: "invalid-container",
+            topBarPosition: "bottom",
+            defaultStartLocation: "anywhere",
+            rememberSession: "yes",
+            defaultSearchRecursive: 1,
+            showNavPane: "no",
+            showStatusBar: null,
+            showRowQuickActions: 0,
             defaultViewMode: "unknown-view",
+            defaultSortField: "bad-field",
+            defaultSortOrder: "sideways",
+            defaultGroupBy: "color",
             navPaneWidth: 50,
             detailsPaneWidth: 9999,
             recentLimit: 500,
@@ -24,13 +34,49 @@ describe("normalizeSettings", () => {
         });
 
         expect(normalized.defaultContainer).toBe(DEFAULT_SETTINGS.defaultContainer);
+        expect(normalized.topBarPosition).toBe("left");
+        expect(normalized.defaultStartLocation).toBe("home");
+        expect(normalized.rememberSession).toBe(true);
+        expect(normalized.defaultSearchRecursive).toBe(true);
+        expect(normalized.showNavPane).toBe(true);
+        expect(normalized.showStatusBar).toBe(true);
+        expect(normalized.showRowQuickActions).toBe(true);
         expect(normalized.defaultViewMode).toBe(DEFAULT_SETTINGS.defaultViewMode);
+        expect(normalized.defaultSortField).toBe(DEFAULT_SETTINGS.defaultSortField);
+        expect(normalized.defaultSortOrder).toBe(DEFAULT_SETTINGS.defaultSortOrder);
+        expect(normalized.defaultGroupBy).toBe(DEFAULT_SETTINGS.defaultGroupBy);
         expect(normalized.navPaneWidth).toBe(160);
         expect(normalized.detailsPaneWidth).toBe(560);
         expect(normalized.recentLimit).toBe(100);
         expect((normalized as unknown as Record<string, unknown>).legacyFieldShouldBeDropped).toBeUndefined();
         expect(normalized.pinnedItems).toHaveLength(1);
         expect(normalized.pinnedItems[0].id).toBe("d1");
+    });
+
+    it("preserves valid extended settings overrides", () => {
+        const normalized = normalizeSettings({
+            topBarPosition: "right",
+            defaultStartLocation: "workspace",
+            rememberSession: false,
+            defaultSearchRecursive: false,
+            showNavPane: false,
+            showStatusBar: false,
+            showRowQuickActions: false,
+            defaultSortField: "mtime",
+            defaultSortOrder: "desc",
+            defaultGroupBy: "kind",
+        });
+
+        expect(normalized.topBarPosition).toBe("right");
+        expect(normalized.defaultStartLocation).toBe("workspace");
+        expect(normalized.rememberSession).toBe(false);
+        expect(normalized.defaultSearchRecursive).toBe(false);
+        expect(normalized.showNavPane).toBe(false);
+        expect(normalized.showStatusBar).toBe(false);
+        expect(normalized.showRowQuickActions).toBe(false);
+        expect(normalized.defaultSortField).toBe("mtime");
+        expect(normalized.defaultSortOrder).toBe("desc");
+        expect(normalized.defaultGroupBy).toBe("kind");
     });
 });
 

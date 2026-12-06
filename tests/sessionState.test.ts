@@ -130,5 +130,9 @@ describe("SessionStore", () => {
         const reloaded = await store.load();
         expect(reloaded?.tabs[0].location).toEqual({kind: "workspace"});
         expect(reloaded?.expandedNotebookIds).toEqual(["nb1"]);
+
+        await store.clear();
+        expect(store.get()).toBeNull();
+        expect(await store.load()).toBeNull();
     });
 });

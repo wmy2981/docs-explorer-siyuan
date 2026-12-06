@@ -285,4 +285,23 @@ export class SessionStore {
             });
         return this.writeQueue;
     }
+
+    public async clear(): Promise<void> {
+        if (this.debounceTimer !== null) {
+            clearTimeout(this.debounceTimer);
+            this.debounceTimer = null;
+        }
+        this.pendingState = null;
+        this.current = null;
+        delete this.host.data[SESSION_STORAGE_KEY];
+        this.writeQueue = this.writeQueue
+            .then(async () => {
+                try {
+                    await this.host.saveData(SESSION_STORAGE_KEY, {});
+                } catch (error) {
+                    logger.warn("Failed to clear explorer session state:", error);
+                }
+            });
+        return this.writeQueue;
+    }
 }

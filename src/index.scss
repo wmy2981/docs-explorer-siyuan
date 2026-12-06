@@ -261,6 +261,14 @@
     border-bottom: 1px solid var(--b3-border-color);
     flex-shrink: 0;
 
+    &__main {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
     &__actions {
         display: flex;
         align-items: center;

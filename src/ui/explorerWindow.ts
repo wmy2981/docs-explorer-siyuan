@@ -145,6 +145,12 @@ export class ExplorerWindow {
     private shellEl!: HTMLElement;
     private tabbarEl!: HTMLElement;
     private navbarEl!: HTMLElement;
+    private navbarMainEl!: HTMLElement;
+    private searchBoxEl!: HTMLElement;
+    private searchInputEl!: HTMLInputElement;
+    private searchClearBtnEl!: HTMLButtonElement;
+    private searchModeBtnEl!: HTMLButtonElement;
+    private searchComposing = false;
     private cmdbarEl!: HTMLElement;
     private navPaneEl!: HTMLElement;
     private leftSplitterEl!: HTMLElement;
@@ -198,7 +204,7 @@ export class ExplorerWindow {
             }
             this.applyPaneWidths();
         } else {
-            const firstTab = this.createTabState(options.initialLocation ?? {kind: "home"});
+            const firstTab = this.createTabState(options.initialLocation ?? this.getDefaultLocation());
             this.tabs.push(firstTab);
             this.activeTabId = firstTab.id;
         }
@@ -219,11 +225,15 @@ export class ExplorerWindow {
         const prevHidden = this.settings.showHiddenDocs;
         const prevFoldersFirst = this.settings.foldersFirst;
         const prevLimit = this.settings.recentLimit;
+        const prevStatusBar = this.settings.showStatusBar;
         this.settings = next;
         this.applyPaneWidths();
         this.renderTabBar();
         this.renderNavPane();
         this.renderDetailsPane();
+        if (prevStatusBar !== next.showStatusBar && next.showStatusBar) {
+            this.renderStatusBar();
+        }
 
         if (
             prevHidden !== next.showHiddenDocs
@@ -264,6 +274,10 @@ export class ExplorerWindow {
         this.container.replaceChildren();
     }
 
+    private getDefaultLocation(): ExplorerLocation {
+        return this.settings.defaultStartLocation === "workspace" ? {kind: "workspace"} : {kind: "home"};
+    }
+
     private getActiveTab(): ExplorerTabState {
         const found = this.tabs.find((t) => t.id === this.activeTabId);
         return found ?? this.tabs[0];
@@ -282,7 +296,7 @@ export class ExplorerWindow {
             sortOrder: this.settings.defaultSortOrder,
             groupBy: this.settings.defaultGroupBy,
             searchQuery: "",
-            searchRecursive: true,
+            searchRecursive: this.settings.defaultSearchRecursive,
             selectedIds: [],
             selectionAnchorId: null,
             entries: [],
@@ -371,6 +385,11 @@ export class ExplorerWindow {
         this.navbarEl = this.doc.createElement("div");
         this.navbarEl.className = "de-navbar";
 
+        this.navbarMainEl = this.doc.createElement("div");
+        this.navbarMainEl.className = "de-navbar__main";
+        this.buildPersistentSearchBox();
+        this.navbarEl.append(this.navbarMainEl, this.searchBoxEl);
+
         this.cmdbarEl = this.doc.createElement("div");
         this.cmdbarEl.className = "de-cmdbar";
 
@@ -422,8 +441,13 @@ export class ExplorerWindow {
         }
         this.navPaneEl.style.width = `${this.settings.navPaneWidth}px`;
         this.detailsPaneEl.style.width = `${this.settings.detailsPaneWidth}px`;
+        this.navPaneEl.classList.toggle("fn__none", !this.settings.showNavPane);
+        this.leftSplitterEl.classList.toggle("fn__none", !this.settings.showNavPane);
         this.detailsPaneEl.classList.toggle("fn__none", !this.showDetailsPane);
         this.rightSplitterEl.classList.toggle("fn__none", !this.showDetailsPane);
+        if (this.statusbarEl) {
+            this.statusbarEl.classList.toggle("fn__none", !this.settings.showStatusBar);
+        }
     }
 
     private bindSplitterResize(splitter: HTMLElement, side: "left" | "right"): void {
@@ -588,14 +612,13 @@ export class ExplorerWindow {
             }
             if (ctrl && event.key.toLowerCase() === "f") {
                 event.preventDefault();
-                const searchInput = this.navbarEl.querySelector<HTMLInputElement>(".de-search__input");
-                searchInput?.focus();
-                searchInput?.select();
+                this.searchInputEl?.focus();
+                this.searchInputEl?.select();
                 return;
             }
             if (ctrl && event.key.toLowerCase() === "t") {
                 event.preventDefault();
-                this.openNewExplorerTab({kind: "home"});
+                this.openNewExplorerTab(this.getDefaultLocation());
                 return;
             }
             if (
@@ -988,7 +1011,7 @@ export class ExplorerWindow {
             addBtn.setAttribute("aria-label", this.t("newTab"));
             addBtn.appendChild(createSvgIcon(this.doc, "iconAdd", "de-tabbar__add-icon"));
             addBtn.addEventListener("click", () => {
-                this.openNewExplorerTab({kind: "home"});
+                this.openNewExplorerTab(this.getDefaultLocation());
             });
             tabsStrip.appendChild(addBtn);
         } else {
@@ -1108,9 +1131,109 @@ export class ExplorerWindow {
 
     // ==================== 2. 导航与地址搜索栏 ====================
 
+    private buildPersistentSearchBox(): void {
+        this.searchBoxEl = this.doc.createElement("div");
+        this.searchBoxEl.className = "de-search";
+
+        const searchIcon = createSvgIcon(this.doc, "iconSearch", "de-search__icon");
+
+        this.searchInputEl = this.doc.createElement("input");
+        this.searchInputEl.type = "text";
+        this.searchInputEl.className = "de-search__input";
+        this.searchInputEl.addEventListener("compositionstart", () => {
+            this.searchComposing = true;
+        });
+        this.searchInputEl.addEventListener("compositionend", () => {
+            this.searchComposing = false;
+            this.handleSearchInput(this.searchInputEl.value);
+        });
+        this.searchInputEl.addEventListener("input", () => {
+            this.searchClearBtnEl.classList.toggle("fn__none", !this.searchInputEl.value);
+            if (!this.searchComposing) {
+                this.handleSearchInput(this.searchInputEl.value);
+            }
+        });
+        this.searchInputEl.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") {
+                ev.preventDefault();
+                this.triggerSearchImmediate(this.searchInputEl.value);
+            } else if (ev.key === "Escape") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                this.clearSearch(false);
+                this.shellEl.focus();
+            }
+        });
+
+        this.searchClearBtnEl = this.doc.createElement("button");
+        this.searchClearBtnEl.type = "button";
+        this.searchClearBtnEl.className = "de-search__clear fn__none";
+        this.searchClearBtnEl.title = this.t("clearSearch");
+        this.searchClearBtnEl.setAttribute("aria-label", this.t("clearSearch"));
+        this.searchClearBtnEl.appendChild(createSvgIcon(this.doc, "iconClose", "de-search__clear-icon"));
+        this.searchClearBtnEl.addEventListener("mousedown", (ev) => {
+            // 阻止 mousedown 夺取输入框焦点
+            ev.preventDefault();
+        });
+        this.searchClearBtnEl.addEventListener("click", () => {
+            this.clearSearch(true);
+        });
+
+        this.searchModeBtnEl = this.doc.createElement("button");
+        this.searchModeBtnEl.type = "button";
+        this.searchModeBtnEl.className = "de-search__mode";
+        this.searchModeBtnEl.addEventListener("click", () => {
+            const tab = this.getActiveTab();
+            tab.searchRecursive = !tab.searchRecursive;
+            this.emitStateChange();
+            if (tab.searchQuery.trim()) {
+                this.triggerSearchImmediate(tab.searchQuery);
+            } else {
+                this.syncSearchBox();
+            }
+        });
+
+        // 清除按钮放在递归搜索模式切换按钮前面
+        this.searchBoxEl.append(
+            searchIcon,
+            this.searchInputEl,
+            this.searchClearBtnEl,
+            this.searchModeBtnEl,
+        );
+    }
+
+    private syncSearchBox(): void {
+        if (!this.searchInputEl || !this.searchClearBtnEl || !this.searchModeBtnEl) {
+            return;
+        }
+        const tab = this.getActiveTab();
+        const scopeLabel =
+            tab.location.kind === "home" || tab.location.kind === "workspace"
+                ? this.t("searchScopeAll")
+                : getLocationLabel(
+                    tab.location.kind === "search" ? tab.location.scope : tab.location,
+                    {
+                        home: this.t("home"),
+                        workspace: this.t("workspace"),
+                        searchPrefix: this.t("searchPrefix"),
+                    },
+                );
+        this.searchInputEl.placeholder = this.t("searchPlaceholder", {scope: scopeLabel});
+        if (this.doc.activeElement !== this.searchInputEl) {
+            this.searchInputEl.value = tab.searchQuery;
+        }
+        this.searchClearBtnEl.classList.toggle("fn__none", !this.searchInputEl.value && !tab.searchQuery);
+        this.searchModeBtnEl.classList.toggle("is-active", tab.searchRecursive);
+        this.searchModeBtnEl.title = this.t(tab.searchRecursive ? "searchModeRecursive" : "searchModeLocal");
+        this.searchModeBtnEl.setAttribute("aria-label", this.searchModeBtnEl.title);
+        this.searchModeBtnEl.replaceChildren(
+            createSvgIcon(this.doc, tab.searchRecursive ? "iconListTree" : "iconFilter", "de-search__mode-icon"),
+        );
+    }
+
     private renderNavBar(): void {
         const tab = this.getActiveTab();
-        this.navbarEl.replaceChildren();
+        this.navbarMainEl.replaceChildren();
 
         const navBtns = this.doc.createElement("div");
         navBtns.className = "de-navbar__actions";
@@ -1236,75 +1359,8 @@ export class ExplorerWindow {
             });
         }
 
-        // 右侧搜索框
-        const searchBox = this.doc.createElement("div");
-        searchBox.className = "de-search";
-
-        const searchIcon = createSvgIcon(this.doc, "iconSearch", "de-search__icon");
-        const searchInput = this.doc.createElement("input");
-        searchInput.type = "text";
-        searchInput.className = "de-search__input";
-        const scopeLabel =
-            tab.location.kind === "home" || tab.location.kind === "workspace"
-                ? this.t("searchScopeAll")
-                : getLocationLabel(
-                    tab.location.kind === "search" ? tab.location.scope : tab.location,
-                    {
-                        home: this.t("home"),
-                        workspace: this.t("workspace"),
-                        searchPrefix: this.t("searchPrefix"),
-                    },
-                );
-        searchInput.placeholder = this.t("searchPlaceholder", {scope: scopeLabel});
-        searchInput.value = tab.searchQuery;
-
-        searchInput.addEventListener("input", () => {
-            this.handleSearchInput(searchInput.value);
-        });
-        searchInput.addEventListener("keydown", (ev) => {
-            if (ev.key === "Enter") {
-                ev.preventDefault();
-                this.triggerSearchImmediate(searchInput.value);
-            } else if (ev.key === "Escape") {
-                ev.preventDefault();
-                ev.stopPropagation();
-                this.clearSearch();
-                this.shellEl.focus();
-            }
-        });
-
-        const modeBtn = this.doc.createElement("button");
-        modeBtn.type = "button";
-        modeBtn.className = `de-search__mode${tab.searchRecursive ? " is-active" : ""}`;
-        modeBtn.title = this.t(tab.searchRecursive ? "searchModeRecursive" : "searchModeLocal");
-        modeBtn.appendChild(
-            createSvgIcon(this.doc, tab.searchRecursive ? "iconListTree" : "iconFilter", "de-search__mode-icon"),
-        );
-        modeBtn.addEventListener("click", () => {
-            tab.searchRecursive = !tab.searchRecursive;
-            this.emitStateChange();
-            if (tab.searchQuery.trim()) {
-                this.triggerSearchImmediate(tab.searchQuery);
-            } else {
-                this.renderNavBar();
-            }
-        });
-
-        searchBox.append(searchIcon, searchInput, modeBtn);
-
-        if (tab.searchQuery) {
-            const clearBtn = this.doc.createElement("button");
-            clearBtn.type = "button";
-            clearBtn.className = "de-search__clear";
-            clearBtn.title = this.t("clearSearch");
-            clearBtn.appendChild(createSvgIcon(this.doc, "iconClose", "de-search__clear-icon"));
-            clearBtn.addEventListener("click", () => {
-                this.clearSearch();
-            });
-            searchBox.appendChild(clearBtn);
-        }
-
-        this.navbarEl.append(navBtns, addressEl, searchBox);
+        this.navbarMainEl.append(navBtns, addressEl);
+        this.syncSearchBox();
     }
 
     private createNavButton(
@@ -1565,13 +1621,22 @@ export class ExplorerWindow {
         void this.loadTabContent(tab);
     }
 
-    private clearSearch(): void {
+    private clearSearch(keepFocus = false): void {
         const tab = this.getActiveTab();
         if (this.searchDebounceTimer !== null) {
             window.clearTimeout(this.searchDebounceTimer);
             this.searchDebounceTimer = null;
         }
         tab.searchQuery = "";
+        if (this.searchInputEl) {
+            this.searchInputEl.value = "";
+        }
+        if (this.searchClearBtnEl) {
+            this.searchClearBtnEl.classList.add("fn__none");
+        }
+        if (keepFocus) {
+            this.searchInputEl?.focus();
+        }
         if (tab.location.kind === "search") {
             const backScope = tab.location.scope;
             tab.location = backScope;
@@ -2433,7 +2498,7 @@ export class ExplorerWindow {
         timeCol.textContent = entry.hMtime;
 
         row.append(nameCol, pathCol, timeCol);
-        if (entry.kind === "doc") {
+        if (entry.kind === "doc" && this.settings.showRowQuickActions) {
             row.appendChild(this.createRowQuickActions(entry));
         }
         this.bindEntryInteractions(row, entry);
@@ -2515,7 +2580,7 @@ export class ExplorerWindow {
                     ),
                 );
                 nameCell.appendChild(this.createEntryTitleNode(entry));
-                if (entry.kind === "doc") {
+                if (entry.kind === "doc" && this.settings.showRowQuickActions) {
                     nameCell.appendChild(this.createRowQuickActions(entry));
                 }
 

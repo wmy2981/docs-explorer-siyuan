@@ -8,21 +8,22 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 
 ## Features
 
-- **Workspace Tab & Floating Window**: Open Docs Explorer as a workspace tab (supporting split panes and independent windows) or as a resizable floating dialog from the top bar icon, right-click menu, or commands.
+- **Workspace Tab & Floating Window**: Open Docs Explorer via the top bar icon, its right-click menu, or the Command Palette (`Open Docs Explorer`, `Open in Workspace Tab`, `Open in Floating Window`, `Explorer Settings`). Workspace tab mode uses SiYuan's native tabs directly, while the floating dialog provides a Win11 multi-tab strip and maximizes cleanly below SiYuan's top bar.
+- **Session Memory & Restore**: Automatically remembers your last tabs, navigation history, view/sort/group layout, search scope, expanded tree nodes, pane visibility, and dialog maximize state (configurable and resettable in settings).
 - **Windows 11 24H2 Explorer Layout**:
-  - **Built-in Multi-Tab Strip**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings.
-  - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable path mode (`Ctrl+L`), and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering.
-  - **Command Bar**: New document / child document / notebook, cut, copy, paste, rename, open, copy SiYuan link, delete, sort & group menu, view layout switcher, and details pane toggle.
+  - **Built-in Multi-Tab Strip (Floating Window)**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings.
+  - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable path mode (`Ctrl+L`), and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering with quick clear.
+  - **Command Bar**: New document / child document / notebook, cut, copy, paste, rename, open, copy SiYuan link, delete, sort & group menu, view layout switcher, more actions, and details pane toggle.
   - **Resizable Navigation Pane**: Home, Quick Access (user-pinned notebooks/docs), and This Workspace (all notebooks with lazy-loaded expandable document trees and drag-and-drop targets).
-  - **8 View Modes & Grouping**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting), Tiles, and Content views, plus compact spacing and grouping by type or modified date.
+  - **8 View Modes & Grouping**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting), Tiles, and Content views, plus compact spacing and grouping by type or modified date (also supported on Home along with inline rename).
   - **Folder-like Document Navigation**: By default, double-clicking a document with child documents opens its child list (with a top bar to open the current document directly or split right), while leaf documents open directly in SiYuan. Configurable in settings.
   - **Details & Preview Pane**: Collapsible and resizable right pane displaying document properties, tags, reference count, and a read-only Markdown summary preview.
   - **Home View**: Three collapsible sections — Quick Access (pinned items), Favorites (synced from SiYuan bookmarks), and Recent Documents.
-- **Productivity & Safe Management**:
+- **Productivity, Properties & Safe Management**:
   - Multi-selection via click, `Ctrl+Click`, `Shift+Click`, and marquee box selection.
   - Drag-and-drop moving across the main list and navigation tree (with self/descendant cycle prevention).
-  - Inline `F2` renaming, SiYuan-native confirmation dialogs before deleting documents, and safe notebook management (create, rename, open, close; notebook deletion is intentionally omitted to prevent accidental data loss).
-  - Context menus using native SiYuan `Menu` with a Win11-style quick action icon bar on top.
+  - Inline `F2` renaming, `Alt+Enter` or bottom context menu **Properties** (opening SiYuan's native document attribute panel or notebook info dialog), confirmation dialogs before deleting documents, and safe notebook management (create, rename, open, close; notebook deletion is intentionally omitted to prevent accidental data loss).
+  - Deduplicated context menus using native SiYuan `Menu` with a Win11-style quick action icon bar on top.
 
 ## Supported Platforms
 
@@ -36,6 +37,7 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 | `Shift+Alt+E` | Open Docs Explorer in floating window |
 | `F5` / `Ctrl+R` | Refresh current view |
 | `F2` | Rename selected notebook or document inline |
+| `Alt+Enter` | Open properties for selected document or notebook |
 | `Delete` | Delete selected documents (with confirmation) |
 | `Enter` | Enter child list or open selected document |
 | `Backspace` / `Alt+↑` | Go up one level |
@@ -48,14 +50,10 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 
 ## Settings
 
-- **Default window mode**: Workspace Tab or Floating Window.
-- **Show built-in Win11 tab bar**: Show or hide the internal tab strip.
-- **Show details pane by default**: Expand the right properties & preview pane for new tabs.
-- **Double-click on parent document**: Enter child list or open directly in editor.
-- **Close floating window after opening doc**: Automatically dismiss dialog when opening a document.
-- **Default view layout & Compact view**: Customize initial view and spacing.
-- **Show parent docs before leaf docs**: Keep documents with child documents ahead of leaf documents.
-- **Show hidden documents** & **Home recent items limit** (8–100).
+- **Container & Top Bar**: Default window mode (Workspace Tab / Floating Window), Top bar icon position (Left default / Right plugins area), Default start location (Home / This Workspace).
+- **Session & Panes**: Remember last full state (with one-click reset), Show built-in Win11 tab bar, Show navigation pane, Show details pane by default, Show bottom status bar, Show inline row quick actions.
+- **Interaction & Search**: Double-click behavior on parent documents, Close floating window after opening doc, Default search scope (recursive or local filter).
+- **Default Listing**: Default view layout, Compact view, Default sort field & direction, Default grouping, Show parent docs before leaf docs, Show hidden documents, and Home recent items limit (8–100).
 
 ## Limitations
 
