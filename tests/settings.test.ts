@@ -121,4 +121,106 @@ describe("SettingsStore", () => {
         expect(onSaveFailed).toHaveBeenCalledTimes(1);
         expect(store.get().defaultViewMode).toBe(DEFAULT_SETTINGS.defaultViewMode);
     });
+
+    it("preserves valid configuration fields, deduplicates pinned items, and serializes concurrent updates", async () => {
+        const normalized = normalizeSettings({
+            defaultContainer: "dialog",
+            topBarPosition: "right",
+            defaultStartLocation: "home",
+            rememberSession: false,
+            defaultSearchRecursive: true,
+            showTabBar: false,
+            showNavPane: false,
+            showDetailsPane: true,
+            showStatusBar: false,
+            showRowQuickActions: false,
+            doubleClickMode: "open-doc",
+            closeDialogOnOpen: false,
+            defaultViewMode: "list",
+            compactMode: true,
+            defaultSortField: "ctime",
+            defaultSortOrder: "asc",
+            defaultGroupBy: "kind",
+            foldersFirst: false,
+            showHiddenDocs: true,
+            navPaneWidth: 320,
+            detailsPaneWidth: 400,
+            recentLimit: 50,
+            pinnedItems: [
+                null,
+                {id: "", kind: "doc", notebookId: "nb1", title: "Empty"},
+                {id: "d1", kind: "doc", notebookId: "nb1", path: "/d1.sy", hPath: "/D1", title: "D1"},
+                {id: "d1", kind: "doc", notebookId: "nb1", path: "/d1.sy", hPath: "/D1", title: "Dup"},
+                {id: "nb1", kind: "notebook", notebookId: "nb1", title: "Box"},
+            ],
+        });
+        expect(normalized).toMatchObject({
+            defaultContainer: "dialog",
+            topBarPosition: "right",
+            defaultStartLocation: "home",
+            rememberSession: false,
+            defaultSearchRecursive: true,
+            showTabBar: false,
+            showNavPane: false,
+            showDetailsPane: true,
+            showStatusBar: false,
+            showRowQuickActions: false,
+            doubleClickMode: "open-doc",
+            closeDialogOnOpen: false,
+            defaultViewMode: "list",
+            compactMode: true,
+            defaultSortField: "ctime",
+            defaultSortOrder: "asc",
+            defaultGroupBy: "kind",
+            foldersFirst: false,
+            showHiddenDocs: true,
+            navPaneWidth: 320,
+            detailsPaneWidth: 400,
+            recentLimit: 50,
+        });
+        expect(normalized.pinnedItems.map((i) => i.id)).toEqual(["d1", "nb1"]);
+
+        const disk = new Map<string, unknown>();
+        const host: SettingsHost = {
+            data: {},
+            async loadData(key) {
+                return disk.get(key) ?? null;
+            },
+            async saveData(key, content) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                disk.set(key, content);
+                return {code: 0};
+            },
+        };
+        const store = new SettingsStore(host);
+        const [first, second] = await Promise.all([
+            store.update({compactMode: true}),
+            store.update({navPaneWidth: 360}),
+        ]);
+        expect(first.compactMode).toBe(true);
+        expect(second.compactMode).toBe(true);
+        expect(second.navPaneWidth).toBe(360);
+    });
+
+    it("normalizes and clamps detailColumnWidths and ignores unknown or invalid keys", () => {
+        expect(normalizeSettings({detailColumnWidths: null}).detailColumnWidths).toEqual({});
+        expect(normalizeSettings({detailColumnWidths: []}).detailColumnWidths).toEqual({});
+
+        const normalized = normalizeSettings({
+            detailColumnWidths: {
+                name: 40,
+                mtime: 999,
+                type: 110,
+                subFileCount: "bad",
+                size: 72.6,
+                unknownColumn: 300,
+            },
+        });
+        expect(normalized.detailColumnWidths).toEqual({
+            name: 120,
+            mtime: 360,
+            type: 110,
+            size: 73,
+        });
+    });
 });

@@ -17,6 +17,8 @@ export type SortOrder = "asc" | "desc";
 
 /** 分组方式。 */
 export type GroupBy = "none" | "kind" | "mtime";
+export type DetailColumnKey = "name" | "mtime" | "type" | "subFileCount" | "size" | "path";
+export type DetailColumnWidths = Partial<Record<DetailColumnKey, number>>;
 
 /** 双击有子文档的条目时的默认行为。 */
 export type DoubleClickMode = "enter-folder" | "open-doc";
@@ -173,6 +175,7 @@ export interface PluginSettings {
     navPaneWidth: number;
     detailsPaneWidth: number;
     recentLimit: number;
+    detailColumnWidths: DetailColumnWidths;
     pinnedItems: PinnedItem[];
 }
 

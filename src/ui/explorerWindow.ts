@@ -24,11 +24,16 @@ import {
     groupEntries,
     isInvalidMoveTarget,
     isSameLocation,
+    parseAddressInput,
     pushTabHistory,
     sortEntries,
     type BreadcrumbSegment,
 } from "../state/explorerLogic";
-import type {SettingsStore} from "../state/settings";
+import {
+    DETAIL_COLUMN_LIMITS,
+    clampDetailColumnWidth,
+    type SettingsStore,
+} from "../state/settings";
 import {
     clampPaneWidth,
     computeAutoScrollDelta,
@@ -38,6 +43,8 @@ import {
 } from "../state/touchLogic";
 import {UndoManager, extractParentTargetId} from "../state/undoManager";
 import type {
+    DetailColumnKey,
+    DetailColumnWidths,
     DocDetailData,
     ExpandedDocNodeRef,
     ExplorerClipboard,
@@ -158,11 +165,15 @@ export class ExplorerWindow {
     private lastTapRecord: TapRecord | null = null;
     private suppressNextClickUntil = 0;
     private suppressNextDblClickUntil = 0;
+    private suppressContextMenuUntil = 0;
     private activeTouchSessionCleanup: (() => void) | null = null;
+    private activeMenuShieldCleanup: (() => void) | null = null;
     private readonly navRowEntries = new WeakMap<HTMLElement, ExplorerEntry>();
 
     private showDetailsPane: boolean;
     private editingAddress = false;
+    private editingAddressDraft: string | null = null;
+    private detailColumnWidths: DetailColumnWidths = {};
     private renamingId: string | null = null;
     private renamingRendered = false;
     private dragSelectionIds: string[] = [];
@@ -219,6 +230,7 @@ export class ExplorerWindow {
 
         this.settings = this.store.get();
         this.showDetailsPane = this.settings.showDetailsPane;
+        this.detailColumnWidths = {...this.settings.detailColumnWidths};
 
         this.buildSkeleton();
         if (options.initialSession && !options.initialLocation && options.initialSession.tabs.length > 0) {
@@ -267,6 +279,7 @@ export class ExplorerWindow {
         const prevLimit = this.settings.recentLimit;
         const prevStatusBar = this.settings.showStatusBar;
         this.settings = next;
+        this.detailColumnWidths = {...next.detailColumnWidths};
         this.applyPaneWidths();
         this.renderTabBar();
         this.renderNavPane();
@@ -309,6 +322,8 @@ export class ExplorerWindow {
         }
         this.activeTouchSessionCleanup?.();
         this.activeTouchSessionCleanup = null;
+        this.activeMenuShieldCleanup?.();
+        this.activeMenuShieldCleanup = null;
         this.clearDropHighlights();
         for (const off of this.globalListeners) {
             off();
@@ -732,6 +747,7 @@ export class ExplorerWindow {
             if (ctrl && event.key.toLowerCase() === "l") {
                 event.preventDefault();
                 this.editingAddress = true;
+                this.editingAddressDraft = null;
                 this.renderNavBar();
                 return;
             }
@@ -1409,38 +1425,315 @@ export class ExplorerWindow {
             input.type = "text";
             input.className = "de-address__input";
             input.placeholder = this.t("addressPlaceholder");
-            input.value = this.formatLocationPathString(tab.location);
+            input.value = this.editingAddressDraft ?? this.formatLocationPathString(tab.location);
+
+            const submitBtn = this.doc.createElement("button");
+            submitBtn.type = "button";
+            submitBtn.className = "de-address__submit";
+            submitBtn.title = this.t("addressGo");
+            submitBtn.setAttribute("aria-label", this.t("addressGo"));
+            submitBtn.appendChild(createSvgIcon(this.doc, "iconRight", "de-address__submit-icon"));
+
+            const suggestList = this.doc.createElement("div");
+            suggestList.className = "de-address-suggest fn__none";
+
+            interface AddressSuggestion {
+                label: string;
+                hint: string;
+                fillValue: string;
+                iconValue?: string;
+                defaultIconKind?: FileTreeDefaultIconKind;
+                location?: ExplorerLocation;
+            }
 
             let canceled = false;
+            let submitted = false;
+            let composing = false;
+            let suggestSeq = 0;
+            let suggestions: AddressSuggestion[] = [];
+            let activeSuggestIdx = -1;
+            const dirCache = new Map<string, ExplorerEntry[]>();
+
+            const hideSuggestions = (): void => {
+                suggestions = [];
+                activeSuggestIdx = -1;
+                suggestList.replaceChildren();
+                suggestList.classList.add("fn__none");
+            };
+
+            const applyActiveSuggestClass = (): void => {
+                const items = suggestList.querySelectorAll<HTMLElement>(".de-address-suggest__item");
+                items.forEach((itemEl, idx) => {
+                    itemEl.classList.toggle("is-active", idx === activeSuggestIdx);
+                });
+            };
+
+            const commitNavigation = (value: string, directLocation?: ExplorerLocation): void => {
+                submitted = true;
+                hideSuggestions();
+                this.editingAddressDraft = value;
+                if (directLocation) {
+                    this.editingAddress = false;
+                    this.editingAddressDraft = null;
+                    void this.navigateTo(directLocation);
+                    return;
+                }
+                void this.navigateByPathString(value);
+            };
+
+            const renderSuggestions = (items: AddressSuggestion[], seq: number): void => {
+                if (seq !== suggestSeq || !input.isConnected) {
+                    return;
+                }
+                suggestions = items.slice(0, 12);
+                activeSuggestIdx = -1;
+                suggestList.replaceChildren();
+                if (suggestions.length === 0) {
+                    suggestList.classList.add("fn__none");
+                    return;
+                }
+                suggestions.forEach((item, idx) => {
+                    const row = this.doc.createElement("button");
+                    row.type = "button";
+                    row.className = "de-address-suggest__item";
+                    row.appendChild(
+                        renderFileTreeIconElement(
+                            this.doc,
+                            item.iconValue,
+                            item.defaultIconKind ?? "file",
+                            "de-address-suggest__icon",
+                        ),
+                    );
+                    const labelEl = this.doc.createElement("span");
+                    labelEl.className = "de-address-suggest__label";
+                    labelEl.textContent = item.label;
+                    const hintEl = this.doc.createElement("span");
+                    hintEl.className = "de-address-suggest__hint";
+                    hintEl.textContent = item.hint;
+                    row.append(labelEl, hintEl);
+
+                    row.addEventListener("mousedown", (ev) => {
+                        ev.preventDefault();
+                    });
+                    row.addEventListener("mouseenter", () => {
+                        activeSuggestIdx = idx;
+                        applyActiveSuggestClass();
+                    });
+                    row.addEventListener("click", (ev) => {
+                        ev.stopPropagation();
+                        commitNavigation(item.fillValue, item.location);
+                    });
+                    suggestList.appendChild(row);
+                });
+                suggestList.classList.remove("fn__none");
+            };
+
+            const listDirCached = async (notebookId: string, notebookName: string, path: string): Promise<ExplorerEntry[]> => {
+                const key = `${notebookId}:${path}`;
+                const cached = dirCache.get(key);
+                if (cached) {
+                    return cached;
+                }
+                const res = await api.listDocsByPath(notebookId, notebookName, path, this.settings.showHiddenDocs);
+                dirCache.set(key, res.entries);
+                return res.entries;
+            };
+
+            const refreshSuggestions = async (rawValue: string): Promise<void> => {
+                const seq = ++suggestSeq;
+                const clean = rawValue.replaceAll("\\", "/").trimStart();
+                const trailingSlash = clean.endsWith("/");
+                const parsed = parseAddressInput(clean, {
+                    home: this.t("home"),
+                    workspace: this.t("workspace"),
+                    thisWorkspace: this.t("thisWorkspace"),
+                });
+
+                if (parsed.kind === "doc-id") {
+                    hideSuggestions();
+                    return;
+                }
+
+                if (parsed.kind === "home" || parsed.kind === "workspace") {
+                    const nbItems: AddressSuggestion[] = this.notebooks.map((nb) => ({
+                        label: nb.name,
+                        hint: `/${nb.name}`,
+                        fillValue: `/${nb.name}/`,
+                        iconValue: nb.icon,
+                        defaultIconKind: nb.closed ? "lock" : "notebook",
+                        location: {kind: "notebook", notebookId: nb.id, notebookName: nb.name},
+                    }));
+                    renderSuggestions(nbItems, seq);
+                    return;
+                }
+
+                const segs = parsed.segments;
+                if (segs.length === 1 && !trailingSlash) {
+                    const q = segs[0].toLowerCase();
+                    const candidates: AddressSuggestion[] = [
+                        {
+                            label: this.t("home"),
+                            hint: "/",
+                            fillValue: "/",
+                            defaultIconKind: "folder",
+                            location: {kind: "home"},
+                        },
+                        {
+                            label: this.t("workspace"),
+                            hint: `/${this.t("workspace")}`,
+                            fillValue: `/${this.t("workspace")}`,
+                            defaultIconKind: "notebook",
+                            location: {kind: "workspace"},
+                        },
+                        ...this.notebooks.map((nb) => ({
+                            label: nb.name,
+                            hint: `/${nb.name}`,
+                            fillValue: `/${nb.name}/`,
+                            iconValue: nb.icon,
+                            defaultIconKind: (nb.closed ? "lock" : "notebook") as FileTreeDefaultIconKind,
+                            location: {kind: "notebook", notebookId: nb.id, notebookName: nb.name} as ExplorerLocation,
+                        })),
+                    ];
+                    renderSuggestions(
+                        candidates.filter((c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q)),
+                        seq,
+                    );
+                    return;
+                }
+
+                const nbSeg = segs[0].toLowerCase();
+                const nb = this.notebooks.find(
+                    (n) => n.name.toLowerCase() === nbSeg || n.id.toLowerCase() === nbSeg,
+                );
+                if (!nb || nb.closed) {
+                    hideSuggestions();
+                    return;
+                }
+
+                const parentSegs = trailingSlash ? segs.slice(1) : segs.slice(1, -1);
+                const partial = trailingSlash ? "" : (segs[segs.length - 1] ?? "").toLowerCase();
+                let currentPath = "/";
+                for (const seg of parentSegs) {
+                    const children = await listDirCached(nb.id, nb.name, currentPath);
+                    const matched = children.find(
+                        (e) => e.name.toLowerCase() === seg.toLowerCase() || e.id.toLowerCase() === seg.toLowerCase(),
+                    );
+                    if (!matched) {
+                        hideSuggestions();
+                        return;
+                    }
+                    currentPath = matched.path;
+                }
+
+                const entries = await listDirCached(nb.id, nb.name, currentPath);
+                const matchedEntries = entries
+                    .filter((entry) => !partial || entry.name.toLowerCase().includes(partial))
+                    .map<AddressSuggestion>((entry) => {
+                        const fullPath = `/${formatFullHPath(nb.name, entry.hPath)}`;
+                        return {
+                            label: entry.name,
+                            hint: fullPath,
+                            fillValue: entry.subFileCount > 0 ? `${fullPath}/` : fullPath,
+                            iconValue: entry.icon,
+                            defaultIconKind: entry.subFileCount > 0 ? "folder" : "file",
+                            location: {
+                                kind: "doc",
+                                notebookId: nb.id,
+                                notebookName: nb.name,
+                                docId: entry.id,
+                                docPath: entry.path,
+                                docName: entry.name,
+                                hPath: entry.hPath,
+                            },
+                        };
+                    });
+                renderSuggestions(matchedEntries, seq);
+            };
+
+            input.addEventListener("compositionstart", () => {
+                composing = true;
+            });
+            input.addEventListener("compositionend", () => {
+                composing = false;
+                void refreshSuggestions(input.value);
+            });
+            input.addEventListener("input", () => {
+                this.editingAddressDraft = input.value;
+                if (!composing) {
+                    void refreshSuggestions(input.value);
+                }
+            });
             input.addEventListener("keydown", (ev) => {
                 if (ev.key === "Escape") {
                     ev.preventDefault();
                     ev.stopPropagation();
                     canceled = true;
+                    hideSuggestions();
                     this.editingAddress = false;
+                    this.editingAddressDraft = null;
                     this.renderNavBar();
                     this.shellEl.focus();
-                } else if (ev.key === "Enter") {
+                } else if (ev.key === "ArrowDown" && suggestions.length > 0) {
                     ev.preventDefault();
-                    const rawValue = input.value;
-                    this.editingAddress = false;
-                    void this.navigateByPathString(rawValue);
+                    activeSuggestIdx = (activeSuggestIdx + 1) % suggestions.length;
+                    applyActiveSuggestClass();
+                } else if (ev.key === "ArrowUp" && suggestions.length > 0) {
+                    ev.preventDefault();
+                    activeSuggestIdx = activeSuggestIdx <= 0 ? suggestions.length - 1 : activeSuggestIdx - 1;
+                    applyActiveSuggestClass();
+                } else if (ev.key === "Tab" && suggestions.length > 0) {
+                    ev.preventDefault();
+                    const chosen = suggestions[activeSuggestIdx >= 0 ? activeSuggestIdx : 0];
+                    if (chosen) {
+                        input.value = chosen.fillValue;
+                        this.editingAddressDraft = chosen.fillValue;
+                        const len = input.value.length;
+                        input.setSelectionRange?.(len, len);
+                        void refreshSuggestions(input.value);
+                    }
+                } else if (ev.key === "Enter") {
+                    if (composing || ev.isComposing) {
+                        return;
+                    }
+                    ev.preventDefault();
+                    const selected = activeSuggestIdx >= 0 ? suggestions[activeSuggestIdx] : undefined;
+                    if (selected) {
+                        commitNavigation(selected.fillValue, selected.location);
+                    } else {
+                        commitNavigation(input.value);
+                    }
                 }
             });
+            submitBtn.addEventListener("mousedown", (ev) => {
+                ev.preventDefault();
+            });
+            submitBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                commitNavigation(input.value);
+            });
             input.addEventListener("blur", () => {
-                if (!canceled && this.editingAddress) {
+                if (!canceled && !submitted && this.editingAddress) {
+                    hideSuggestions();
                     this.editingAddress = false;
+                    this.editingAddressDraft = null;
                     this.renderNavBar();
                 }
             });
 
-            addressEl.appendChild(input);
+            addressEl.append(input, submitBtn, suggestList);
             queueMicrotask(() => {
                 input.focus();
                 input.select();
+                void refreshSuggestions(input.value);
             });
         } else {
             const leadIcon = createSvgIcon(this.doc, getLocationIcon(tab.location), "de-address__lead-icon");
+            leadIcon.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                this.editingAddress = true;
+                this.editingAddressDraft = null;
+                this.renderNavBar();
+            });
             addressEl.appendChild(leadIcon);
 
             const crumbs = this.doc.createElement("div");
@@ -1460,6 +1753,10 @@ export class ExplorerWindow {
                     ev.stopPropagation();
                     if (!seg.isCurrent) {
                         void this.navigateTo(seg.location);
+                    } else {
+                        this.editingAddress = true;
+                        this.editingAddressDraft = null;
+                        this.renderNavBar();
                     }
                 });
                 crumbs.appendChild(segBtn);
@@ -1485,6 +1782,7 @@ export class ExplorerWindow {
             addressEl.addEventListener("click", (ev) => {
                 if (ev.target === addressEl || ev.target === crumbs) {
                     this.editingAddress = true;
+                    this.editingAddressDraft = null;
                     this.renderNavBar();
                 }
             });
@@ -1533,45 +1831,82 @@ export class ExplorerWindow {
             return `/${location.notebookName}`;
         }
         if (location.kind === "doc") {
-            return `/${formatFullHPath(location.notebookName, location.hPath)}`;
+            const full = formatFullHPath(location.notebookName, location.hPath);
+            return full.startsWith("/") ? full : `/${full}`;
         }
         return this.formatLocationPathString(location.scope);
     }
 
-    private async navigateByPathString(raw: string): Promise<void> {
-        const trimmed = raw.trim();
-        if (!trimmed || trimmed === "/" || trimmed === this.t("home") || trimmed.toLowerCase() === "home") {
+    private async navigateByPathString(raw: string): Promise<boolean> {
+        const failWithKeepEdit = (): false => {
+            showMessage(this.t("msgAddressNotFound", {path: raw}), 4000, "error");
+            this.editingAddress = true;
+            this.editingAddressDraft = raw;
+            this.renderNavBar();
+            return false;
+        };
+
+        const parsed = parseAddressInput(raw, {
+            home: this.t("home"),
+            workspace: this.t("workspace"),
+            thisWorkspace: this.t("thisWorkspace"),
+        });
+
+        if (parsed.kind === "home") {
+            this.editingAddress = false;
+            this.editingAddressDraft = null;
             await this.navigateTo({kind: "home"});
-            return;
+            return true;
         }
-        const parts = trimmed.split("/").filter(Boolean);
-        if (parts.length === 0) {
-            await this.navigateTo({kind: "home"});
-            return;
+        if (parsed.kind === "workspace") {
+            this.editingAddress = false;
+            this.editingAddressDraft = null;
+            await this.navigateTo({kind: "workspace"});
+            return true;
         }
-        if (parts[0] === this.t("workspace") || parts[0].toLowerCase() === "workspace") {
-            if (parts.length === 1) {
-                await this.navigateTo({kind: "workspace"});
-                return;
+        if (parsed.kind === "doc-id") {
+            const foundById = await api.getDocEntryById(parsed.docId, this.notebookNames);
+            if (!foundById) {
+                return failWithKeepEdit();
             }
-            parts.shift();
+            this.editingAddress = false;
+            this.editingAddressDraft = null;
+            await this.navigateTo({
+                kind: "doc",
+                notebookId: foundById.notebookId,
+                notebookName: foundById.notebookName,
+                docId: foundById.id,
+                docPath: foundById.path,
+                docName: foundById.name,
+                hPath: foundById.hPath,
+            });
+            return true;
         }
+
+        const parts = parsed.segments;
+        if (parts.length === 0) {
+            this.editingAddress = false;
+            this.editingAddressDraft = null;
+            await this.navigateTo({kind: "home"});
+            return true;
+        }
+
         const nbSeg = parts[0].toLowerCase();
         const nb = this.notebooks.find(
             (n) => n.name.toLowerCase() === nbSeg || n.id.toLowerCase() === nbSeg,
         );
         if (!nb) {
-            showMessage(this.t("msgAddressNotFound", {path: raw}), 4000, "error");
-            this.renderNavBar();
-            return;
+            return failWithKeepEdit();
         }
         if (parts.length === 1 || nb.closed) {
+            this.editingAddress = false;
+            this.editingAddressDraft = null;
             await this.navigateTo({
                 kind: "notebook",
                 notebookId: nb.id,
                 notebookName: nb.name,
             });
-            return;
+            return true;
         }
 
         let currentPath = "/";
@@ -1580,28 +1915,39 @@ export class ExplorerWindow {
             const targetSeg = parts[i].toLowerCase();
             const res = await api.listDocsByPath(nb.id, nb.name, currentPath, this.settings.showHiddenDocs);
             const found = res.entries.find(
-                (entry) => entry.name.toLowerCase() === targetSeg || entry.id.toLowerCase() === targetSeg,
+                (entry) =>
+                    stripSyExt(entry.name).toLowerCase() === targetSeg
+                    || entry.id.toLowerCase() === targetSeg,
             );
             if (!found) {
-                showMessage(this.t("msgAddressNotFound", {path: raw}), 4000, "error");
-                this.renderNavBar();
-                return;
+                matched = null;
+                break;
             }
             matched = found;
             currentPath = found.path;
         }
 
-        if (matched) {
-            await this.navigateTo({
-                kind: "doc",
-                notebookId: nb.id,
-                notebookName: nb.name,
-                docId: matched.id,
-                docPath: matched.path,
-                docName: matched.name,
-                hPath: matched.hPath,
-            });
+        if (!matched) {
+            const fallbackHPath = `/${parts.slice(1).join("/")}`;
+            matched = await api.findDocEntryByHPath(nb.id, fallbackHPath, this.notebookNames);
         }
+
+        if (!matched) {
+            return failWithKeepEdit();
+        }
+
+        this.editingAddress = false;
+        this.editingAddressDraft = null;
+        await this.navigateTo({
+            kind: "doc",
+            notebookId: nb.id,
+            notebookName: nb.name,
+            docId: matched.id,
+            docPath: matched.path,
+            docName: matched.name,
+            hPath: matched.hPath,
+        });
+        return true;
     }
 
     private openHistoryMenu(anchor: HTMLElement): void {
@@ -2714,6 +3060,28 @@ export class ExplorerWindow {
         return row;
     }
 
+    private buildDetailsGridTemplate(isSearch: boolean): string {
+        const w = this.detailColumnWidths;
+        const nameTrack =
+            typeof w.name === "number"
+                ? `${clampDetailColumnWidth("name", w.name)}px`
+                : isSearch
+                    ? "minmax(180px, 1fr)"
+                    : "minmax(200px, 1fr)";
+        const mtimeTrack = `${clampDetailColumnWidth("mtime", w.mtime ?? DETAIL_COLUMN_LIMITS.mtime.defaultWidth)}px`;
+        const typeTrack = `${clampDetailColumnWidth("type", w.type ?? DETAIL_COLUMN_LIMITS.type.defaultWidth)}px`;
+        const subTrack = `${clampDetailColumnWidth("subFileCount", w.subFileCount ?? DETAIL_COLUMN_LIMITS.subFileCount.defaultWidth)}px`;
+        const sizeTrack = `${clampDetailColumnWidth("size", w.size ?? DETAIL_COLUMN_LIMITS.size.defaultWidth)}px`;
+        if (!isSearch) {
+            return `${nameTrack} ${mtimeTrack} ${typeTrack} ${subTrack} ${sizeTrack}`;
+        }
+        const pathTrack =
+            typeof w.path === "number"
+                ? `${clampDetailColumnWidth("path", w.path)}px`
+                : "minmax(160px, 1.2fr)";
+        return `${nameTrack} ${mtimeTrack} ${typeTrack} ${subTrack} ${sizeTrack} ${pathTrack}`;
+    }
+
     private renderDetailsTable(
         container: HTMLElement,
         tab: ExplorerTabState,
@@ -2729,13 +3097,32 @@ export class ExplorerWindow {
 
         const table = this.doc.createElement("div");
         table.className = "de-details-table";
+        table.style.setProperty("--de-details-grid-cols", this.buildDetailsGridTemplate(isSearch));
+
+        const persistColumnWidths = (): void => {
+            void this.store
+                .update({detailColumnWidths: {...this.detailColumnWidths}})
+                .then((next) => {
+                    this.settings = next;
+                })
+                .catch(() => {
+                    this.detailColumnWidths = {...this.settings.detailColumnWidths};
+                    if (table.isConnected) {
+                        table.style.setProperty("--de-details-grid-cols", this.buildDetailsGridTemplate(isSearch));
+                    }
+                });
+        };
 
         const thead = this.doc.createElement("div");
         thead.className = `de-details-table__head${isSearch ? " has-path-col" : ""}`;
         for (const col of cols) {
+            const colKey: DetailColumnKey = col.key;
+            const wrap = this.doc.createElement("div");
+            wrap.className = `de-details-table__th-wrap de-col--${colKey}`;
+
             const cell = this.doc.createElement("button");
             cell.type = "button";
-            cell.className = `de-details-table__th de-col--${col.key}`;
+            cell.className = "de-details-table__th";
             const span = this.doc.createElement("span");
             span.textContent = this.t(col.labelKey);
             cell.appendChild(span);
@@ -2762,7 +3149,109 @@ export class ExplorerWindow {
                     this.renderMainPane();
                 });
             }
-            thead.appendChild(cell);
+
+            const resizer = this.doc.createElement("div");
+            resizer.className = "de-details-table__resizer";
+            resizer.setAttribute("role", "separator");
+            resizer.setAttribute("aria-orientation", "vertical");
+            resizer.dataset.colKey = colKey;
+            resizer.title = this.t("colResizeTooltip");
+            resizer.addEventListener("click", (ev) => ev.stopPropagation());
+            resizer.addEventListener("touchstart", (ev) => ev.stopPropagation(), {passive: true});
+            resizer.addEventListener("pointerdown", (ev) => {
+                if (ev.pointerType === "mouse" && ev.button !== 0) {
+                    return;
+                }
+                ev.preventDefault();
+                ev.stopPropagation();
+
+                const pointerId = ev.pointerId;
+                const startX = ev.clientX;
+                const measuredWidth = wrap.getBoundingClientRect().width;
+                const fallbackWidth =
+                    this.detailColumnWidths[colKey] ?? DETAIL_COLUMN_LIMITS[colKey].defaultWidth;
+                const startWidth = clampDetailColumnWidth(
+                    colKey,
+                    measuredWidth > 0 ? measuredWidth : fallbackWidth,
+                );
+                let latestWidth = startWidth;
+
+                resizer.classList.add("is-dragging");
+                table.classList.add("is-resizing-col");
+                try {
+                    resizer.setPointerCapture?.(pointerId);
+                } catch {
+                    // 忽略不支持指针捕获的测试/宿主页签环境
+                }
+
+                const onPointerMove = (moveEv: PointerEvent): void => {
+                    if (moveEv.pointerId !== pointerId) {
+                        return;
+                    }
+                    moveEv.preventDefault();
+                    latestWidth = clampDetailColumnWidth(colKey, startWidth + (moveEv.clientX - startX));
+                    this.detailColumnWidths = {...this.detailColumnWidths, [colKey]: latestWidth};
+                    table.style.setProperty("--de-details-grid-cols", this.buildDetailsGridTemplate(isSearch));
+                };
+
+                let finished = false;
+                const cleanup = (endEv?: PointerEvent): void => {
+                    if (endEv && endEv.pointerId !== pointerId) {
+                        return;
+                    }
+                    if (finished) {
+                        return;
+                    }
+                    finished = true;
+                    resizer.classList.remove("is-dragging");
+                    table.classList.remove("is-resizing-col");
+                    try {
+                        if (resizer.hasPointerCapture?.(pointerId)) {
+                            resizer.releasePointerCapture(pointerId);
+                        }
+                    } catch {
+                        // 忽略释放失败
+                    }
+                    this.doc.removeEventListener("pointermove", onPointerMove);
+                    this.doc.removeEventListener("pointerup", cleanup);
+                    this.doc.removeEventListener("pointercancel", cleanup);
+                    resizer.removeEventListener("lostpointercapture", cleanup);
+
+                    if (latestWidth !== fallbackWidth || typeof this.detailColumnWidths[colKey] === "number") {
+                        persistColumnWidths();
+                    }
+                };
+
+                this.doc.addEventListener("pointermove", onPointerMove, {passive: false});
+                this.doc.addEventListener("pointerup", cleanup);
+                this.doc.addEventListener("pointercancel", cleanup);
+                resizer.addEventListener("lostpointercapture", cleanup);
+            });
+
+            resizer.addEventListener("dblclick", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                let maxContentWidth = 0;
+                for (const cellEl of table.querySelectorAll<HTMLElement>(`.de-col--${colKey}`)) {
+                    if (cellEl.scrollWidth > maxContentWidth) {
+                        maxContentWidth = cellEl.scrollWidth;
+                    }
+                }
+                const currentCustom = this.detailColumnWidths[colKey];
+                const fitted = maxContentWidth > 20 ? clampDetailColumnWidth(colKey, maxContentWidth + 16) : null;
+                const nextWidths = {...this.detailColumnWidths};
+                if (fitted !== null && (currentCustom === undefined || Math.abs(fitted - currentCustom) > 2)) {
+                    nextWidths[colKey] = fitted;
+                } else {
+                    delete nextWidths[colKey];
+                }
+                this.detailColumnWidths = nextWidths;
+                table.style.setProperty("--de-details-grid-cols", this.buildDetailsGridTemplate(isSearch));
+                persistColumnWidths();
+            });
+
+            wrap.append(cell, resizer);
+            thead.appendChild(wrap);
         }
         table.appendChild(thead);
 
@@ -3389,13 +3878,116 @@ export class ExplorerWindow {
             dragging: boolean;
             yieldedToScroll: boolean;
             longPressCompleted: boolean;
+            menuOpenedDuringPress: boolean;
             longPressTimer: number | null;
+            menuHoldTimer: number | null;
             dragSources: ExplorerEntry[];
             ghostEl: HTMLElement | null;
             autoScrollRaf: number | null;
         }
 
         let session: ActiveTouchSession | null = null;
+        let delayedMenuTimer: number | null = null;
+        let shieldReleaseTimer: number | null = null;
+        let shieldHolding = false;
+
+        const clearDelayedMenuTimer = (): void => {
+            if (delayedMenuTimer !== null) {
+                window.clearTimeout(delayedMenuTimer);
+                delayedMenuTimer = null;
+            }
+        };
+
+        const removeMenuShield = (): void => {
+            if (shieldReleaseTimer !== null) {
+                window.clearTimeout(shieldReleaseTimer);
+                shieldReleaseTimer = null;
+            }
+            shieldHolding = false;
+            if (this.activeMenuShieldCleanup) {
+                const cleanup = this.activeMenuShieldCleanup;
+                this.activeMenuShieldCleanup = null;
+                cleanup();
+            }
+        };
+
+        const armMenuDismissShield = (holding: boolean): void => {
+            removeMenuShield();
+            shieldHolding = holding;
+
+            const isInsideMenu = (target: EventTarget | null): boolean =>
+                Boolean(target && typeof (target as Element).closest === "function" && (target as Element).closest(".b3-menu"));
+
+            const blockOutsideDismiss = (ev: Event): void => {
+                if (isInsideMenu(ev.target)) {
+                    return;
+                }
+                ev.preventDefault();
+                ev.stopPropagation();
+                ev.stopImmediatePropagation?.();
+            };
+
+            const onFreshInteraction = (): void => {
+                if (shieldHolding) {
+                    return;
+                }
+                // 新一次点击或触摸开始后立刻撤掉护盾，确保点选菜单项或点外部关闭无延迟
+                removeMenuShield();
+            };
+
+            const blockedEvents = ["pointerup", "mouseup", "mousedown", "click", "contextmenu"] as const;
+            for (const type of blockedEvents) {
+                this.doc.addEventListener(type, blockOutsideDismiss, {capture: true});
+            }
+            this.doc.addEventListener("touchstart", onFreshInteraction, {capture: true, passive: true});
+            this.doc.addEventListener("pointerdown", onFreshInteraction, {capture: true});
+
+            this.activeMenuShieldCleanup = () => {
+                for (const type of blockedEvents) {
+                    this.doc.removeEventListener(type, blockOutsideDismiss, true);
+                }
+                this.doc.removeEventListener("touchstart", onFreshInteraction, true);
+                this.doc.removeEventListener("pointerdown", onFreshInteraction, true);
+            };
+
+            if (!holding) {
+                shieldReleaseTimer = window.setTimeout(() => {
+                    removeMenuShield();
+                }, 450);
+            }
+        };
+
+        const switchShieldToReleaseWindow = (): void => {
+            if (!this.activeMenuShieldCleanup) {
+                armMenuDismissShield(false);
+                return;
+            }
+            shieldHolding = false;
+            if (shieldReleaseTimer !== null) {
+                window.clearTimeout(shieldReleaseTimer);
+            }
+            shieldReleaseTimer = window.setTimeout(() => {
+                removeMenuShield();
+            }, 450);
+        };
+
+        const onContextMenuCapture = (ev: MouseEvent): void => {
+            const pointerType = (ev as MouseEvent & {pointerType?: string}).pointerType;
+            if (pointerType === "mouse") {
+                return;
+            }
+            if (
+                session !== null
+                || Date.now() < this.suppressContextMenuUntil
+                || pointerType === "touch"
+                || pointerType === "pen"
+            ) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                ev.stopImmediatePropagation?.();
+            }
+        };
+        this.shellEl.addEventListener("contextmenu", onContextMenuCapture, {capture: true});
 
         const stopAutoScroll = (s: ActiveTouchSession): void => {
             if (s.autoScrollRaf !== null && win) {
@@ -3414,6 +4006,10 @@ export class ExplorerWindow {
             if (s.longPressTimer !== null) {
                 window.clearTimeout(s.longPressTimer);
                 s.longPressTimer = null;
+            }
+            if (s.menuHoldTimer !== null) {
+                window.clearTimeout(s.menuHoldTimer);
+                s.menuHoldTimer = null;
             }
             stopAutoScroll(s);
             s.sourceEl?.classList.remove("is-touch-armed");
@@ -3573,7 +4169,7 @@ export class ExplorerWindow {
             if (!target) {
                 return;
             }
-            if (target.closest("input, textarea, select, button, .de-splitter, .de-tabbar__drag, .de-nav__expander, .de-rename-input")) {
+            if (target.closest("input, textarea, select, button, .de-splitter, .de-details-table__resizer, .de-tabbar__drag, .de-nav__expander, .de-rename-input")) {
                 cleanupSession();
                 return;
             }
@@ -3621,14 +4217,16 @@ export class ExplorerWindow {
                 dragging: false,
                 yieldedToScroll: false,
                 longPressCompleted: false,
+                menuOpenedDuringPress: false,
                 longPressTimer: null,
+                menuHoldTimer: null,
                 dragSources: [],
                 ghostEl: null,
                 autoScrollRaf: null,
             };
 
             const isDraggableDoc = kind === "entry" && entry?.kind === "doc";
-            const delayMs = isDraggableDoc ? 320 : 450;
+            const delayMs = isDraggableDoc ? 350 : 450;
             nextSession.longPressTimer = window.setTimeout(() => {
                 nextSession.longPressTimer = null;
                 if (session !== nextSession || nextSession.yieldedToScroll || this.destroyed) {
@@ -3642,11 +4240,33 @@ export class ExplorerWindow {
                 if (isDraggableDoc) {
                     nextSession.armed = true;
                     nextSession.sourceEl?.classList.add("is-touch-armed");
+                    // 继续长按不动 400ms（累计 750ms）自动展开右键菜单，保持会话到抬手避免立即关闭
+                    nextSession.menuHoldTimer = window.setTimeout(() => {
+                        nextSession.menuHoldTimer = null;
+                        if (
+                            session !== nextSession
+                            || nextSession.dragging
+                            || nextSession.yieldedToScroll
+                            || this.destroyed
+                        ) {
+                            return;
+                        }
+                        nextSession.armed = false;
+                        nextSession.longPressCompleted = true;
+                        nextSession.menuOpenedDuringPress = true;
+                        nextSession.sourceEl?.classList.remove("is-touch-armed");
+                        this.suppressNextClickUntil = Date.now() + 600;
+                        this.suppressContextMenuUntil = Date.now() + 900;
+                        armMenuDismissShield(true);
+                        openContextMenuAt(nextSession.kind, nextSession.entry, nextSession.lastX, nextSession.lastY);
+                    }, 400);
                 } else {
                     nextSession.longPressCompleted = true;
-                    this.suppressNextClickUntil = Date.now() + 450;
+                    nextSession.menuOpenedDuringPress = true;
+                    this.suppressNextClickUntil = Date.now() + 600;
+                    this.suppressContextMenuUntil = Date.now() + 900;
+                    armMenuDismissShield(true);
                     openContextMenuAt(nextSession.kind, nextSession.entry, nextSession.lastX, nextSession.lastY);
-                    cleanupSession();
                 }
             }, delayMs);
 
@@ -3667,6 +4287,10 @@ export class ExplorerWindow {
             s.lastX = touch.clientX;
             s.lastY = touch.clientY;
 
+            if (s.menuOpenedDuringPress) {
+                return;
+            }
+
             if (s.dragging) {
                 ev.preventDefault();
                 updateTouchDragFeedback(s, touch.clientX, touch.clientY);
@@ -3675,6 +4299,11 @@ export class ExplorerWindow {
 
             if (s.armed) {
                 if (isMoveBeyondThreshold(s.startX, s.startY, touch.clientX, touch.clientY, 10)) {
+                    if (s.menuHoldTimer !== null) {
+                        window.clearTimeout(s.menuHoldTimer);
+                        s.menuHoldTimer = null;
+                    }
+                    this.suppressContextMenuUntil = Date.now() + 900;
                     ev.preventDefault();
                     enterTouchDrag(s, touch.clientX, touch.clientY);
                 }
@@ -3687,6 +4316,10 @@ export class ExplorerWindow {
                 if (s.longPressTimer !== null) {
                     window.clearTimeout(s.longPressTimer);
                     s.longPressTimer = null;
+                }
+                if (s.menuHoldTimer !== null) {
+                    window.clearTimeout(s.menuHoldTimer);
+                    s.menuHoldTimer = null;
                 }
             }
         };
@@ -3702,9 +4335,19 @@ export class ExplorerWindow {
             }
             const s = session;
 
+            if (s.menuOpenedDuringPress) {
+                ev.preventDefault();
+                this.suppressNextClickUntil = Date.now() + 600;
+                this.suppressContextMenuUntil = Date.now() + 900;
+                switchShieldToReleaseWindow();
+                cleanupSession();
+                return;
+            }
+
             if (s.dragging) {
                 ev.preventDefault();
-                this.suppressNextClickUntil = Date.now() + 450;
+                this.suppressNextClickUntil = Date.now() + 600;
+                this.suppressContextMenuUntil = Date.now() + 900;
                 const dropEl = findDropTargetElement(touch.clientX, touch.clientY, s.ghostEl);
                 const sources = [...s.dragSources];
                 const targetNotebookId = dropEl?.dataset.dropNotebookId || "";
@@ -3723,12 +4366,20 @@ export class ExplorerWindow {
 
             if (s.armed) {
                 ev.preventDefault();
-                this.suppressNextClickUntil = Date.now() + 450;
+                this.suppressNextClickUntil = Date.now() + 600;
+                this.suppressContextMenuUntil = Date.now() + 900;
                 const {kind, entry} = s;
                 const x = touch.clientX;
                 const y = touch.clientY;
+                armMenuDismissShield(false);
                 cleanupSession();
-                openContextMenuAt(kind, entry, x, y);
+                clearDelayedMenuTimer();
+                delayedMenuTimer = window.setTimeout(() => {
+                    delayedMenuTimer = null;
+                    if (!this.destroyed) {
+                        openContextMenuAt(kind, entry, x, y);
+                    }
+                }, 30);
                 return;
             }
 
@@ -3755,6 +4406,10 @@ export class ExplorerWindow {
         };
 
         const onTouchCancel = (): void => {
+            if (session?.menuOpenedDuringPress) {
+                this.suppressContextMenuUntil = Date.now() + 900;
+                switchShieldToReleaseWindow();
+            }
             cleanupSession();
         };
 
@@ -3764,7 +4419,10 @@ export class ExplorerWindow {
         this.shellEl.addEventListener("touchcancel", onTouchCancel, {passive: true});
 
         this.globalListeners.push(() => {
+            clearDelayedMenuTimer();
+            removeMenuShield();
             cleanupSession();
+            this.shellEl.removeEventListener("contextmenu", onContextMenuCapture, true);
             this.shellEl.removeEventListener("touchstart", onTouchStart);
             this.shellEl.removeEventListener("touchmove", onTouchMove);
             this.shellEl.removeEventListener("touchend", onTouchEnd);
@@ -4279,7 +4937,7 @@ export class ExplorerWindow {
         for (const doc of docs) {
             this.openDocByIdImpl(doc.id, mode, false);
         }
-        if (this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+        if (mode !== "new-window" && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
             this.onRequestClose?.();
         }
     }
@@ -4303,7 +4961,7 @@ export class ExplorerWindow {
             // "default" 与 "new-tab" 永远在主窗口新页签打开文档，不替换当前工作区页签
             void openTab({app: this.plugin.app, doc: {id: docId}, removeCurrentTab: false});
         }
-        if (allowAutoClose && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+        if (allowAutoClose && mode !== "new-window" && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
             this.onRequestClose?.();
         }
     }

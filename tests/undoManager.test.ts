@@ -94,5 +94,35 @@ describe("undoManager", () => {
         expect(manager.pop()).toMatchObject({kind: "change-notebook-icon", notebookId: "nb-1", previousIcon: "1f4d6"});
         expect(manager.pop()).toMatchObject({kind: "change-doc-icon", docId: "doc-1", previousIcon: "1f4dd"});
         expect(manager.pop()).toMatchObject({kind: "duplicate-docs", createdIds: ["copy-1", "copy-2"]});
+        expect(manager.pop()).toBeNull();
+        expect(manager.canUndo()).toBe(false);
+    });
+
+    it("supports peek, clear, zero capacity clamping, and edge cases in rollback path helpers", () => {
+        const tiny = new UndoManager(0);
+        tiny.push(makeRenameAction(1));
+        tiny.push(makeRenameAction(2));
+        expect(tiny.size()).toBe(1);
+        expect(tiny.peek()).toMatchObject({docId: "doc-2"});
+        tiny.clear();
+        expect(tiny.canUndo()).toBe(false);
+        expect(tiny.peek()).toBeNull();
+
+        expect(extractParentTargetId("nb-1", "/")).toBe("nb-1");
+        expect(extractParentTargetId("nb-1", "root.sy")).toBe("nb-1");
+        expect(extractParentTargetId("nb-1", "/parent/child/leaf.sy")).toBe("child");
+        expect(extractParentTargetId("nb-1", "/parent/child.SY")).toBe("parent");
+
+        expect(sortHistoryPathsForRollback([
+            "/nb/a/b/c.sy",
+            "/nb/a",
+            "/nb/a/b.sy",
+            "/nb/a.sy",
+        ])).toEqual([
+            "/nb/a",
+            "/nb/a.sy",
+            "/nb/a/b.sy",
+            "/nb/a/b/c.sy",
+        ]);
     });
 });

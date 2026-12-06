@@ -6,10 +6,13 @@ import {
     canGoForward,
     computeRangeSelection,
     filterEntriesLocal,
+    getLocationIcon,
+    getLocationLabel,
     getParentLocation,
     groupEntries,
     isInvalidMoveTarget,
     isSameLocation,
+    parseAddressInput,
     pushTabHistory,
     sortEntries,
 } from "../src/state/explorerLogic";
@@ -218,5 +221,157 @@ describe("explorerLogic selection & move validation", () => {
         expect(isInvalidMoveTarget([parent], "nb2", "/")).toBe(false);
         // 同笔记本移动到其他兄弟文档下合法
         expect(isInvalidMoveTarget([parent], "nb1", "/other.sy")).toBe(false);
+        expect(isInvalidMoveTarget([], "nb1", "/")).toBe(true);
+        expect(isInvalidMoveTarget([parent], "", "/")).toBe(true);
+        expect(isInvalidMoveTarget([parent], "nb1", "/p1/c1/gc1.sy")).toBe(true);
+    });
+
+    it("resolves location labels, icons, parent navigation, and search breadcrumbs", () => {
+        const labels = {home: "Home", workspace: "Workspace", searchPrefix: "Search"};
+        const home: ExplorerLocation = {kind: "home"};
+        const workspace: ExplorerLocation = {kind: "workspace"};
+        const nb: ExplorerLocation = {kind: "notebook", notebookId: "nb1", notebookName: "Notes"};
+        const rootDoc: ExplorerLocation = {
+            kind: "doc",
+            notebookId: "nb1",
+            notebookName: "Notes",
+            docId: "d1",
+            docPath: "/d1.sy",
+            docName: "Root.sy",
+            hPath: "/Root",
+        };
+        const childDoc: ExplorerLocation = {
+            kind: "doc",
+            notebookId: "nb1",
+            notebookName: "Notes",
+            docId: "d2",
+            docPath: "/d1/d2.sy",
+            docName: "Child",
+            hPath: "/Root/Child",
+        };
+        const search: ExplorerLocation = {kind: "search", query: "spec", recursive: true, scope: childDoc};
+
+        expect(getLocationLabel(home, labels)).toBe("Home");
+        expect(getLocationLabel(rootDoc, labels)).toBe("Root");
+        expect(getLocationLabel(search, labels)).toBe("Search: spec");
+        expect(getLocationIcon(home)).toBe("iconStar");
+        expect(getLocationIcon(workspace)).toBe("iconWorkspace");
+        expect(getLocationIcon(nb)).toBe("iconNotebook");
+        expect(getLocationIcon(childDoc)).toBe("iconFolder");
+        expect(getLocationIcon(search)).toBe("iconSearch");
+
+        expect(getParentLocation(home)).toBeNull();
+        expect(getParentLocation(workspace)).toEqual(home);
+        expect(getParentLocation(nb)).toEqual(workspace);
+        expect(getParentLocation(rootDoc)).toEqual(nb);
+        expect(getParentLocation(childDoc)).toEqual({
+            kind: "doc",
+            notebookId: "nb1",
+            notebookName: "Notes",
+            docId: "d1",
+            docPath: "/d1.sy",
+            docName: "Root",
+            hPath: "/Root",
+        });
+        expect(getParentLocation(search)).toEqual(childDoc);
+
+        expect(buildBreadcrumbSegments(home, labels)).toHaveLength(1);
+        expect(buildBreadcrumbSegments(workspace, labels)).toHaveLength(1);
+        const searchSegments = buildBreadcrumbSegments(search, labels);
+        expect(searchSegments.map((s) => s.label)).toEqual(["Workspace", "Notes", "Root", "Child", "Search: spec"]);
+        expect(searchSegments.filter((s) => s.isCurrent).map((s) => s.label)).toEqual(["Search: spec"]);
+    });
+
+    it("sorts, groups by kind and mtime buckets, filters locally, and computes range selections", () => {
+        const nb = makeEntry({id: "nb1", kind: "notebook", name: "Box", sort: 1, mtime: 0});
+        const folder = makeEntry({id: "f1", name: "Alpha", subFileCount: 2, size: 50, sort: 2, ctime: 20, mtime: Date.UTC(2026, 2, 11, 10)});
+        const leafWeek = makeEntry({id: "d1", name: "Beta", subFileCount: 0, size: 200, sort: 2, ctime: 10, mtime: Date.UTC(2026, 2, 9, 10)});
+        const leafMonth = makeEntry({id: "d2", name: "Gamma", subFileCount: 0, size: 10, sort: 3, ctime: 30, mtime: Date.UTC(2026, 2, 2, 10), alias: "G-Alias", tags: ["release"]});
+        const leafOld = makeEntry({id: "d3", name: "Delta", subFileCount: 0, size: 5, sort: 4, ctime: 5, mtime: Date.UTC(2025, 11, 1, 10)});
+
+        expect(sortEntries([leafWeek, folder, nb], "size", "asc", false).map((e) => e.id)).toEqual(["f1", "nb1", "d1"]);
+        expect(sortEntries([leafWeek, folder], "sort", "asc", false).map((e) => e.id)).toEqual(["f1", "d1"]);
+        expect(sortEntries([leafWeek, leafMonth], "subFileCount", "desc", false).map((e) => e.id)).toEqual(["d1", "d2"]);
+
+        const groupLabels = {
+            notebooks: "Notebooks",
+            folders: "Folders",
+            docs: "Docs",
+            today: "Today",
+            thisWeek: "This Week",
+            thisMonth: "This Month",
+            earlier: "Earlier",
+            unknownDate: "Unknown",
+        };
+        expect(groupEntries([folder], "none", groupLabels)).toEqual([{key: "all", label: "", entries: [folder]}]);
+        expect(groupEntries([nb, folder, leafWeek], "kind", groupLabels).map((g) => g.key)).toEqual([
+            "notebooks",
+            "folders",
+            "docs",
+        ]);
+
+        // 2026-03-11 is Wednesday (UTC vs local safely offset in constructor)
+        const now = new Date(2026, 2, 11, 18, 0, 0).getTime();
+        const todayEntry = makeEntry({id: "t1", mtime: new Date(2026, 2, 11, 9, 0, 0).getTime()});
+        const weekEntry = makeEntry({id: "w1", mtime: new Date(2026, 2, 9, 9, 0, 0).getTime()});
+        const monthEntry = makeEntry({id: "m1", mtime: new Date(2026, 2, 2, 9, 0, 0).getTime()});
+        const mtimeGroups = groupEntries([nb, todayEntry, weekEntry, monthEntry, leafOld], "mtime", groupLabels, now);
+        expect(mtimeGroups.map((g) => g.key)).toEqual(["unknown", "today", "week", "month", "earlier"]);
+
+        expect(filterEntriesLocal([leafMonth, leafOld], "   ")).toHaveLength(2);
+        expect(filterEntriesLocal([leafMonth, leafOld], "g-alias release").map((e) => e.id)).toEqual(["d2"]);
+
+        const sql = buildRecursiveSearchSql("a b c d e f g", {kind: "workspace"}, 999);
+        expect(sql).toContain("LIMIT 500");
+        expect(sql).toContain("'%f%'");
+        expect(sql).not.toContain("'%g%'");
+
+        const docSql = buildRecursiveSearchSql("hi", {
+            kind: "doc",
+            notebookId: "nb1",
+            notebookName: "N",
+            docId: "d1",
+            docPath: "/d1.sy",
+            docName: "D",
+            hPath: "/D",
+        }, 0);
+        expect(docSql).toContain("path LIKE '/d1/%' OR id = 'd1'");
+        expect(docSql).toContain("LIMIT 1");
+
+        expect(computeRangeSelection([], "a", "b")).toEqual([]);
+        expect(computeRangeSelection(["a", "b", "c"], null, "b")).toEqual(["b"]);
+        expect(computeRangeSelection(["a", "b", "c"], "missing", "b")).toEqual(["b"]);
+        expect(computeRangeSelection(["a", "b", "c"], "a", "missing")).toEqual([]);
+        expect(computeRangeSelection(["a", "b", "c"], "c", "a")).toEqual(["a", "b", "c"]);
+    });
+
+    it("parses home, workspace, siyuan block URIs/IDs, and mixed separators in address input", () => {
+        const labels = {home: "主页", workspace: "工作空间", thisWorkspace: "此工作空间"};
+        expect(parseAddressInput("", labels)).toEqual({kind: "home"});
+        expect(parseAddressInput(" / ", labels)).toEqual({kind: "home"});
+        expect(parseAddressInput("主页", labels)).toEqual({kind: "home"});
+        expect(parseAddressInput("home", labels)).toEqual({kind: "home"});
+
+        expect(parseAddressInput("/工作空间", labels)).toEqual({kind: "workspace"});
+        expect(parseAddressInput("Workspace", labels)).toEqual({kind: "workspace"});
+        expect(parseAddressInput("此工作空间", labels)).toEqual({kind: "workspace"});
+
+        expect(parseAddressInput("siyuan://blocks/20260301120000-abc1234", labels)).toEqual({
+            kind: "doc-id",
+            docId: "20260301120000-abc1234",
+        });
+        expect(parseAddressInput("/20260301120000-abc1234", labels)).toEqual({
+            kind: "doc-id",
+            docId: "20260301120000-abc1234",
+        });
+
+        expect(parseAddressInput("/工作空间/Notes/Folder/Doc.sy", labels)).toEqual({
+            kind: "path",
+            segments: ["Notes", "Folder", "Doc"],
+        });
+        expect(parseAddressInput("Notes\\Folder\\Doc", labels)).toEqual({
+            kind: "path",
+            segments: ["Notes", "Folder", "Doc"],
+        });
     });
 });

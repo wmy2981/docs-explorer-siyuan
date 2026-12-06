@@ -739,6 +739,37 @@ export async function searchDocsRecursive(
     return querySqlDocs(stmt, notebookNames);
 }
 
+/** 按文档 ID 查询文档条目（用于路径栏直达文档或思源块链接跳转）。 */
+export async function getDocEntryById(
+    docId: string,
+    notebookNames: Map<string, string>,
+): Promise<ExplorerEntry | null> {
+    const safeId = escapeSqlString(docId.trim());
+    if (!safeId) {
+        return null;
+    }
+    const stmt = `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE type = 'd' AND id = '${safeId}' LIMIT 1`;
+    const docs = await querySqlDocs(stmt, notebookNames);
+    return docs[0] ?? null;
+}
+
+/** 按笔记本与人类可读路径大小写不敏感查找文档（路径栏逐层未命中时回退）。 */
+export async function findDocEntryByHPath(
+    notebookId: string,
+    hPath: string,
+    notebookNames: Map<string, string>,
+): Promise<ExplorerEntry | null> {
+    const safeBox = escapeSqlString(notebookId.trim());
+    const cleanHPath = hPath.startsWith("/") ? hPath : `/${hPath}`;
+    const safeHPath = escapeSqlString(cleanHPath);
+    if (!safeBox || !safeHPath || cleanHPath === "/") {
+        return null;
+    }
+    const stmt = `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE type = 'd' AND box = '${safeBox}' AND LOWER(hpath) = LOWER('${safeHPath}') LIMIT 1`;
+    const docs = await querySqlDocs(stmt, notebookNames);
+    return docs[0] ?? null;
+}
+
 /** 获取单篇文档完整属性与正文摘要，用于右侧详情窗格展示。 */
 export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Promise<DocDetailData> {
     const [docInfoRes, mdRes] = await Promise.allSettled([

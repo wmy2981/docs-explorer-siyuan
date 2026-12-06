@@ -1,6 +1,8 @@
 import {describe, expect, it} from "vitest";
 import {
     classifyIconValue,
+    escapeHtml,
+    escapeSqlString,
     extractMarkdownSummary,
     formatBytes,
     formatFullHPath,
@@ -108,5 +110,40 @@ describe("format utilities", () => {
             getElementById: () => null,
         } as unknown as Document;
         expect(resolveAvailableIconId(docWithoutSprite, "iconAddDoc")).toBe("iconAddDoc");
+    });
+
+    it("handles SQL/HTML escaping, byte units, timestamps, emoji codes, and markdown summary truncation", () => {
+        expect(stripSyExt("/a/b.SY")).toBe("/a/b");
+        expect(normalizeDocPath("")).toBe("/");
+        expect(normalizeDocPath("a/b/c.sy/")).toBe("/a/b/c.sy");
+        expect(escapeSqlString("a'b\\c")).toBe("a''b\\c");
+        expect(escapeHtml(`<a title="x">&'test'`)).toBe("&lt;a title=&quot;x&quot;&gt;&amp;&#39;test&#39;");
+
+        expect(formatBytes(-1)).toBe("0 B");
+        expect(formatBytes(0)).toBe("0 B");
+        expect(formatBytes(512)).toBe("512 B");
+        expect(formatBytes(1536)).toBe("1.5 KB");
+        expect(formatBytes(2 * 1024 * 1024)).toBe("2.0 MB");
+        expect(formatBytes(3 * 1024 * 1024 * 1024)).toBe("3.0 GB");
+
+        expect(parseSiyuanTime("")).toBe(0);
+        expect(parseSiyuanTime("not-a-time")).toBe(0);
+        const epochMs = Date.UTC(2026, 0, 2, 3, 4, 5);
+        expect(formatTimestamp(0)).toBe("");
+        expect(formatTimestamp(epochMs)).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+        expect(formatTimestamp("20260102030405")).toMatch(/^2026-01-02 03:04$/);
+
+        expect(unicodeHexToEmoji("1f469-200d-1f4bb")).toBe("👩‍💻");
+        expect(unicodeHexToEmoji("xyz")).toBe("");
+        expect(unicodeHexToEmoji("ffffff")).toBe("");
+
+        expect(formatFullHPath("", "")).toBe("/");
+        expect(formatFullHPath("Box", "")).toBe("/Box");
+        expect(formatFullHPath("Box/", "/Sub/Doc")).toBe("Box/Sub/Doc");
+
+        expect(extractMarkdownSummary("")).toBe("");
+        const longMd = "---\ntitle: X\n---\n# Title\n- item {: id=\"1\"}\n![img](a.png) [link](https://example.com) `code`";
+        expect(extractMarkdownSummary(longMd, 200)).toBe("Title\nitem \n[img] link code");
+        expect(extractMarkdownSummary("abcdefghij", 5)).toBe("abcde…");
     });
 });

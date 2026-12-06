@@ -135,4 +135,120 @@ describe("SessionStore", () => {
         expect(store.get()).toBeNull();
         expect(await store.load()).toBeNull();
     });
+
+    it("normalizes search and incomplete doc locations and cancels pending debounced saves on clear", async () => {
+        const normalized = normalizeSessionState({
+            tabs: [
+                {
+                    location: {
+                        kind: "search",
+                        query: "alpha",
+                        scope: {kind: "doc", notebookId: "nb1", docId: "d1", docPath: "/d1.sy"},
+                    },
+                    searchQuery: "",
+                    searchRecursive: true,
+                    viewMode: "tiles",
+                    sortField: "ctime",
+                    sortOrder: "asc",
+                    groupBy: "mtime",
+                },
+                {
+                    location: {kind: "search", query: "   ", scope: {kind: "doc", notebookId: "nb1", docId: "missing-path"}},
+                },
+                {
+                    location: {kind: "notebook"},
+                },
+                null,
+            ],
+            activeTabIndex: 99,
+            expandedDocNodes: [
+                {id: "a", notebookId: "nb1", notebookName: "NB", path: "/a.sy"},
+                {id: "a", notebookId: "nb1", notebookName: "NB", path: "/a.sy"},
+                {id: "", notebookId: "nb1", path: "/bad.sy"},
+                {id: "b", notebookId: "nb1", path: "/a/b.sy"},
+            ],
+            workspaceExpanded: false,
+            homeCollapsedSections: ["recent", "recent", 123],
+        });
+
+        expect(normalized).not.toBeNull();
+        expect(normalized!.tabs).toHaveLength(3);
+        expect(normalized!.activeTabIndex).toBe(2);
+        expect(normalized!.tabs[1].location).toEqual({
+            kind: "search",
+            query: "   ",
+            recursive: true,
+            scope: {kind: "home"},
+        });
+        expect(normalized!.tabs[2].location).toEqual({kind: "home"});
+        expect(normalized!.tabs[0].location).toEqual({
+            kind: "search",
+            query: "alpha",
+            recursive: true,
+            scope: {
+                kind: "doc",
+                notebookId: "nb1",
+                notebookName: "",
+                docId: "d1",
+                docPath: "/d1.sy",
+                docName: "d1",
+                hPath: "",
+            },
+        });
+        expect(normalized!.expandedDocNodes).toEqual([
+            {id: "a", notebookId: "nb1", notebookName: "NB", path: "/a.sy"},
+            {id: "b", notebookId: "nb1", notebookName: "", path: "/a/b.sy"},
+        ]);
+        expect(normalized!.workspaceExpanded).toBe(false);
+        expect(normalized!.homeCollapsedSections).toEqual(["recent"]);
+
+        vi.useFakeTimers();
+        try {
+            const disk = new Map<string, unknown>();
+            const saveSpy = vi.fn(async (key: string, content: unknown) => {
+                disk.set(key, content);
+                return {code: 0};
+            });
+            const store = new SessionStore({
+                data: {},
+                async loadData(key) {
+                    return disk.get(key) ?? null;
+                },
+                saveData: saveSpy,
+            });
+            const sample: ExplorerSessionState = {
+                tabs: [{
+                    location: {kind: "home"},
+                    history: [{kind: "home"}],
+                    historyIndex: 0,
+                    searchQuery: "",
+                    searchRecursive: false,
+                    viewMode: "details",
+                    compactMode: false,
+                    sortField: "sort",
+                    sortOrder: "asc",
+                    groupBy: "none",
+                }],
+                activeTabIndex: 0,
+                showDetailsPane: false,
+                workspaceExpanded: true,
+                expandedNotebookIds: [],
+                expandedDocNodes: [],
+                homeCollapsedSections: [],
+                dialogMaximized: false,
+            };
+
+            store.scheduleSave(sample);
+            store.scheduleSave({...sample, activeTabIndex: 0, showDetailsPane: true});
+            await vi.advanceTimersByTimeAsync(150);
+            expect(saveSpy).not.toHaveBeenCalled();
+
+            await store.clear();
+            await vi.advanceTimersByTimeAsync(500);
+            expect(saveSpy).toHaveBeenCalledTimes(1);
+            expect(saveSpy).toHaveBeenCalledWith(SESSION_STORAGE_KEY, {});
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

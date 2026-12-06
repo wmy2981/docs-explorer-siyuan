@@ -481,3 +481,66 @@ export function isInvalidMoveTarget(
     }
     return false;
 }
+
+export type ParsedAddressInput =
+    | {kind: "home"}
+    | {kind: "workspace"}
+    | {kind: "doc-id"; docId: string}
+    | {kind: "path"; segments: string[]};
+
+const DOC_BLOCK_ID_RE = /^\d{14}-[a-z0-9]{7}$/i;
+const SIYUAN_BLOCK_URI_RE = /^siyuan:\/\/blocks\/(\d{14}-[a-z0-9]{7})(?:[/?#].*)?$/i;
+
+/** 解析路径栏输入（支持主页、工作空间、文档 ID / siyuan://blocks/<id>、`/` 或 `\` 分隔层级及可选 `.sy` 后缀）。 */
+export function parseAddressInput(
+    raw: string,
+    labels: {home: string; workspace: string; thisWorkspace?: string},
+): ParsedAddressInput {
+    const normalized = raw.trim().replaceAll("\\", "/");
+    if (!normalized || normalized === "/") {
+        return {kind: "home"};
+    }
+
+    const uriMatch = SIYUAN_BLOCK_URI_RE.exec(normalized);
+    if (uriMatch) {
+        return {kind: "doc-id", docId: uriMatch[1]};
+    }
+
+    const strippedLead = normalized.replace(/^\/+/, "");
+    if (DOC_BLOCK_ID_RE.test(strippedLead)) {
+        return {kind: "doc-id", docId: strippedLead};
+    }
+
+    const lower = normalized.toLowerCase();
+    const homeLower = labels.home.trim().toLowerCase();
+    const wsLower = labels.workspace.trim().toLowerCase();
+    const thisWsLower = labels.thisWorkspace?.trim().toLowerCase();
+
+    if (lower === "home" || (homeLower && lower === homeLower)) {
+        return {kind: "home"};
+    }
+
+    const parts = strippedLead
+        .split("/")
+        .map((part) => stripSyExt(part.trim()))
+        .filter(Boolean);
+    if (parts.length === 0) {
+        return {kind: "home"};
+    }
+
+    const firstLower = parts[0].toLowerCase();
+    const isWsHead =
+        firstLower === "workspace"
+        || (wsLower && firstLower === wsLower)
+        || (thisWsLower && firstLower === thisWsLower);
+    if (isWsHead) {
+        if (parts.length === 1) {
+            return {kind: "workspace"};
+        }
+        parts.shift();
+    } else if (parts[0].toLowerCase() === homeLower && parts.length === 1) {
+        return {kind: "home"};
+    }
+
+    return {kind: "path", segments: parts};
+}

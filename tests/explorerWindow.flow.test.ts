@@ -1,0 +1,942 @@
+// @vitest-environment happy-dom
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {
+    fetchSyncPost,
+    getFrontend,
+    openEmoji,
+    openInputDialog,
+    openTab,
+    openWindow,
+    Plugin,
+    showMessage,
+} from "siyuan";
+import en from "../src/i18n/en.json";
+import {SettingsStore, type SettingsHost} from "../src/state/settings";
+import {ExplorerWindow} from "../src/ui/explorerWindow";
+import type {ExplorerLocation} from "../src/types";
+import {mockDialogs, mockMenus, resetAllSiyuanMocks} from "./mocks/siyuan";
+
+interface FakeDocNode {
+    id: string;
+    box: string;
+    path: string;
+    parentPath: string;
+    name: string;
+    hPath: string;
+    icon: string;
+    size: number;
+    subFileCount: number;
+    updated: string;
+    created: string;
+}
+
+interface FakeNotebook {
+    id: string;
+    name: string;
+    icon: string;
+    closed: boolean;
+    sort: number;
+    sortMode: number;
+    conf: Record<string, unknown>;
+}
+
+async function flushAsync(ms = 25): Promise<void> {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createFakeBackend() {
+    const notebooks: FakeNotebook[] = [
+        {
+            id: "nb-1",
+            name: "Notes",
+            icon: "1f4d6",
+            closed: false,
+            sort: 1,
+            sortMode: 0,
+            conf: {
+                name: "Notes",
+                closed: false,
+                docCreateSavePath: "/Inbox/{{title}}",
+                docCreateTemplatePath: "",
+                refCreateSavePath: "/Refs/",
+                dailyNoteSavePath: "/Daily/{{now}}",
+                dailyNoteTemplatePath: "",
+                sortMode: 0,
+            },
+        },
+        {
+            id: "nb-2",
+            name: "Archive",
+            icon: "1f512",
+            closed: true,
+            sort: 2,
+            sortMode: 0,
+            conf: {name: "Archive", closed: true},
+        },
+    ];
+
+    const docs: FakeDocNode[] = [
+        {
+            id: "d-folder",
+            box: "nb-1",
+            path: "/d-folder.sy",
+            parentPath: "/",
+            name: "Folder",
+            hPath: "/Folder",
+            icon: "",
+            size: 2048,
+            subFileCount: 1,
+            updated: "20260310120000",
+            created: "20260301100000",
+        },
+        {
+            id: "d-leaf",
+            box: "nb-1",
+            path: "/d-leaf.sy",
+            parentPath: "/",
+            name: "LeafNote",
+            hPath: "/LeafNote",
+            icon: "1f4c4",
+            size: 512,
+            subFileCount: 0,
+            updated: "20260311153000",
+            created: "20260302090000",
+        },
+        {
+            id: "d-child",
+            box: "nb-1",
+            path: "/d-folder/d-child.sy",
+            parentPath: "/d-folder.sy",
+            name: "ChildNote",
+            hPath: "/Folder/ChildNote",
+            icon: "1f4dd",
+            size: 1024,
+            subFileCount: 0,
+            updated: "20260311160000",
+            created: "20260303090000",
+        },
+    ];
+
+    const deletedSnapshots: Array<{created: string; doc: FakeDocNode}> = [];
+    const calls: Array<{endpoint: string; payload: Record<string, unknown>}> = [];
+    let templateSavedCount = 0;
+
+    const handler = vi.fn(async (endpoint: string, payload: Record<string, unknown> = {}) => {
+        calls.push({endpoint, payload});
+
+        if (endpoint === "/api/notebook/lsNotebooks") {
+            return {code: 0, msg: "", data: {notebooks}};
+        }
+        if (endpoint === "/api/filetree/listDocsByPath") {
+            const box = String(payload.notebook || "");
+            const path = String(payload.path || "/");
+            const files = docs
+                .filter((d) => d.box === box && d.parentPath === path)
+                .map((d) => ({
+                    id: d.id,
+                    name: `${d.name}.sy`,
+                    path: d.path,
+                    icon: d.icon,
+                    subFileCount: d.subFileCount,
+                    size: d.size,
+                    mtime: 1_773_200_000,
+                    ctime: 1_772_400_000,
+                    hMtime: "2026-03-11 15:30",
+                    hCtime: "2026-03-02 09:00",
+                    hSize: `${d.size} B`,
+                    sort: 0,
+                }));
+            return {code: 0, msg: "", data: {box, path, files}};
+        }
+        if (endpoint === "/api/bookmark/getBookmark") {
+            return {code: 0, msg: "", data: []};
+        }
+        if (endpoint === "/api/query/sql") {
+            const stmt = String(payload.stmt || "");
+            if (stmt.includes("20260303090000-child01")) {
+                const target = docs.find((d) => d.id === "d-child");
+                return {
+                    code: 0,
+                    msg: "",
+                    data: target
+                        ? [
+                            {
+                                id: target.id,
+                                box: target.box,
+                                path: target.path,
+                                hpath: target.hPath,
+                                content: target.name,
+                                created: target.created,
+                                updated: target.updated,
+                                ial: `{: id="${target.id}"}`,
+                                tag: "",
+                                alias: "",
+                                memo: "",
+                            },
+                        ]
+                        : [],
+                };
+            }
+            let filtered = docs;
+            const likeMatch = stmt.match(/LIKE '%([^']+)%'/);
+            if (likeMatch) {
+                const token = likeMatch[1].toLowerCase();
+                filtered = docs.filter(
+                    (d) => d.name.toLowerCase().includes(token) || d.hPath.toLowerCase().includes(token),
+                );
+            }
+            return {
+                code: 0,
+                msg: "",
+                data: filtered.map((d) => ({
+                    id: d.id,
+                    box: d.box,
+                    path: d.path,
+                    hpath: d.hPath,
+                    content: d.name,
+                    created: d.created,
+                    updated: d.updated,
+                    ial: d.icon ? `{: id="${d.id}" icon="${d.icon}"}` : `{: id="${d.id}"}`,
+                    tag: "",
+                    alias: "",
+                    memo: "",
+                })),
+            };
+        }
+        if (endpoint === "/api/block/getDocInfo") {
+            const doc = docs.find((d) => d.id === payload.id);
+            return {
+                code: 0,
+                msg: "",
+                data: doc
+                    ? {name: doc.name, icon: doc.icon, subFileCount: doc.subFileCount, refCount: 1, ial: {}}
+                    : null,
+            };
+        }
+        if (endpoint === "/api/export/exportMdContent") {
+            const doc = docs.find((d) => d.id === payload.id);
+            return {
+                code: 0,
+                msg: "",
+                data: doc ? {content: `# ${doc.name}\nSummary body`, hPath: doc.hPath} : {content: ""},
+            };
+        }
+        if (endpoint === "/api/filetree/renameDoc") {
+            const doc = docs.find((d) => d.box === payload.notebook && d.path === payload.path);
+            if (doc) {
+                doc.name = String(payload.title || doc.name);
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/filetree/renameDocByID") {
+            const doc = docs.find((d) => d.id === payload.id);
+            if (doc) {
+                doc.name = String(payload.title || doc.name);
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/filetree/duplicateDoc") {
+            const source = docs.find((d) => d.id === payload.id);
+            const copyId = "d-copy-1";
+            if (source) {
+                docs.push({
+                    ...source,
+                    id: copyId,
+                    path: `/${copyId}.sy`,
+                    parentPath: "/",
+                    name: `${source.name} (Copy)`,
+                    hPath: `/${source.name} (Copy)`,
+                    subFileCount: 0,
+                });
+            }
+            return {
+                code: 0,
+                msg: "",
+                data: {id: copyId, notebook: source?.box || "nb-1", path: `/${copyId}.sy`, hPath: `/${copyId}`},
+            };
+        }
+        if (endpoint === "/api/filetree/moveDocsByID") {
+            const fromIDs = (payload.fromIDs as string[]) || [];
+            const toID = String(payload.toID || "");
+            const targetDoc = docs.find((d) => d.id === toID);
+            const targetNb = notebooks.find((n) => n.id === toID);
+            for (const id of fromIDs) {
+                const item = docs.find((d) => d.id === id);
+                if (!item) continue;
+                if (targetDoc) {
+                    const stem = targetDoc.path.replace(/\.sy$/, "");
+                    item.box = targetDoc.box;
+                    item.parentPath = targetDoc.path;
+                    item.path = `${stem}/${item.id}.sy`;
+                    item.hPath = `${targetDoc.hPath}/${item.name}`;
+                    targetDoc.subFileCount += 1;
+                } else if (targetNb) {
+                    item.box = targetNb.id;
+                    item.parentPath = "/";
+                    item.path = `/${item.id}.sy`;
+                    item.hPath = `/${item.name}`;
+                }
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/filetree/removeDocByID") {
+            const id = String(payload.id || "");
+            const idx = docs.findIndex((d) => d.id === id);
+            if (idx >= 0) {
+                docs.splice(idx, 1);
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/filetree/removeDoc") {
+            const idx = docs.findIndex((d) => d.box === payload.notebook && d.path === payload.path);
+            if (idx >= 0) {
+                const [removed] = docs.splice(idx, 1);
+                deletedSnapshots.push({
+                    created: String(Math.floor(Date.now() / 1000)),
+                    doc: {...removed},
+                });
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/history/searchHistory") {
+            return {
+                code: 0,
+                msg: "",
+                data: {histories: deletedSnapshots.map((s) => s.created)},
+            };
+        }
+        if (endpoint === "/api/history/getHistoryItems") {
+            const query = String(payload.query || "");
+            const matched = deletedSnapshots
+                .filter((s) => !query || s.doc.id === query)
+                .map((s) => ({path: `/${s.doc.box}${s.doc.path}`}));
+            return {code: 0, msg: "", data: {items: matched}};
+        }
+        if (endpoint === "/api/history/rollbackDocHistory") {
+            const historyPath = String(payload.historyPath || "");
+            const idx = deletedSnapshots.findIndex((s) => `/${s.doc.box}${s.doc.path}` === historyPath);
+            if (idx >= 0) {
+                docs.push(deletedSnapshots[idx].doc);
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/attr/setBlockAttrs") {
+            const doc = docs.find((d) => d.id === payload.id);
+            const attrs = (payload.attrs as Record<string, string>) || {};
+            if (doc && typeof attrs.icon === "string") {
+                doc.icon = attrs.icon;
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/notebook/getNotebookConf") {
+            const nb = notebooks.find((n) => n.id === payload.notebook);
+            return {code: 0, msg: "", data: {box: payload.notebook, conf: nb?.conf ?? {}}};
+        }
+        if (endpoint === "/api/notebook/setNotebookConf") {
+            const nb = notebooks.find((n) => n.id === payload.notebook);
+            if (nb && payload.conf && typeof payload.conf === "object") {
+                nb.conf = {...nb.conf, ...(payload.conf as Record<string, unknown>)};
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/template/docSaveAsTemplate") {
+            templateSavedCount += 1;
+            if (templateSavedCount === 1 && payload.overwrite === false) {
+                return {code: 1, msg: "template exists", data: null};
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        return {code: 0, msg: "", data: null};
+    });
+
+    vi.mocked(fetchSyncPost).mockImplementation(handler);
+    return {docs, notebooks, calls};
+}
+
+async function mountExplorer(options?: {
+    mode?: "tab" | "dialog";
+    initialLocation?: ExplorerLocation;
+    settingsPatch?: Record<string, unknown>;
+    onRequestClose?: () => void;
+}) {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const plugin = new (class extends Plugin {})({} as never);
+    const disk = new Map<string, unknown>();
+    const host: SettingsHost = {
+        data: {},
+        async loadData(key) {
+            return disk.get(key) ?? null;
+        },
+        async saveData(key, value) {
+            disk.set(key, value);
+            return {code: 0};
+        },
+    };
+    const store = new SettingsStore(host);
+    if (options?.settingsPatch) {
+        await store.update(options.settingsPatch);
+    }
+    const explorer = new ExplorerWindow({
+        container,
+        plugin,
+        store,
+        i18n: en,
+        mode: options?.mode ?? "tab",
+        initialLocation: options?.initialLocation ?? {
+            kind: "notebook",
+            notebookId: "nb-1",
+            notebookName: "Notes",
+        },
+        onRequestClose: options?.onRequestClose,
+        onOpenSettings: vi.fn(),
+    });
+    await flushAsync(40);
+    return {container, explorer, store};
+}
+
+function getShell(container: HTMLElement): HTMLElement {
+    return container.querySelector<HTMLElement>(".de-shell")!;
+}
+
+function dispatchKey(target: EventTarget, key: string, mods?: Partial<KeyboardEventInit>): void {
+    target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+            key,
+            bubbles: true,
+            cancelable: true,
+            ...mods,
+        }),
+    );
+}
+
+function dispatchPointer(
+    target: EventTarget,
+    type: string,
+    init: {clientX?: number; clientY?: number; pointerId?: number; pointerType?: string; button?: number} = {},
+): MouseEvent {
+    const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+        button: init.button ?? 0,
+    });
+    Object.defineProperty(ev, "pointerId", {value: init.pointerId ?? 1});
+    Object.defineProperty(ev, "pointerType", {value: init.pointerType ?? "mouse"});
+    target.dispatchEvent(ev);
+    return ev;
+}
+
+function dispatchTouch(
+    target: EventTarget,
+    type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+    point: {x: number; y: number; id?: number},
+): Event {
+    const touchItem = {
+        identifier: point.id ?? 1,
+        clientX: point.x,
+        clientY: point.y,
+        pageX: point.x,
+        pageY: point.y,
+        screenX: point.x,
+        screenY: point.y,
+        target,
+    };
+    const ev = new Event(type, {bubbles: true, cancelable: true});
+    const active = type === "touchend" || type === "touchcancel" ? [] : [touchItem];
+    Object.defineProperty(ev, "touches", {value: active});
+    Object.defineProperty(ev, "changedTouches", {value: [touchItem]});
+    target.dispatchEvent(ev);
+    return ev;
+}
+
+describe("ExplorerWindow user interaction flows", () => {
+    const activeExplorers: ExplorerWindow[] = [];
+
+    beforeEach(() => {
+        document.body.innerHTML = "";
+        resetAllSiyuanMocks();
+    });
+
+    afterEach(() => {
+        while (activeExplorers.length > 0) {
+            activeExplorers.pop()?.destroy();
+        }
+    });
+
+    it("adapts secondary open mode between tab (split-right) and dialog (new-window / browser-desktop fallback) while primary stays in workspace tab", async () => {
+        createFakeBackend();
+
+        // 1) Tab mode -> primary opens workspace tab without removing current tab; secondary opens split-right
+        const tabMount = await mountExplorer({mode: "tab"});
+        activeExplorers.push(tabMount.explorer);
+
+        const leafRowTab = tabMount.container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRowTab.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        expect(openTab).toHaveBeenCalledWith(
+            expect.objectContaining({
+                doc: {id: "d-leaf"},
+                removeCurrentTab: false,
+            }),
+        );
+
+        const secondaryBtnTab = leafRowTab.querySelectorAll<HTMLButtonElement>(".de-row-actions__btn")[0];
+        expect(secondaryBtnTab.title).toBe(en.openRightSplit);
+        secondaryBtnTab.click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                doc: {id: "d-leaf"},
+                position: "right",
+            }),
+        );
+
+        // 2) Dialog mode on desktop -> secondary opens new window WITHOUT closing dialog; primary closes when closeDialogOnOpen=true
+        vi.mocked(openTab).mockClear();
+        const onRequestClose = vi.fn();
+        const dialogMount = await mountExplorer({
+            mode: "dialog",
+            settingsPatch: {closeDialogOnOpen: true},
+            onRequestClose,
+        });
+        activeExplorers.push(dialogMount.explorer);
+
+        const leafRowDialog = dialogMount.container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const secondaryBtnDialog = leafRowDialog.querySelectorAll<HTMLButtonElement>(".de-row-actions__btn")[0];
+        expect(secondaryBtnDialog.title).toBe(en.openInNewWindow);
+        secondaryBtnDialog.click();
+        expect(openWindow).toHaveBeenCalledTimes(1);
+        expect(onRequestClose).not.toHaveBeenCalled();
+
+        onRequestClose.mockClear();
+        leafRowDialog.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        expect(openTab).toHaveBeenCalledWith(expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: false}));
+        expect(onRequestClose).toHaveBeenCalledTimes(1);
+
+        // 3) Dialog mode on browser-desktop -> cannot open native window, falls back to split-right
+        vi.mocked(getFrontend).mockReturnValue("browser-desktop");
+        const browserDialogMount = await mountExplorer({mode: "dialog"});
+        activeExplorers.push(browserDialogMount.explorer);
+        const browserRow = browserDialogMount.container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const browserSecondaryBtn = browserRow.querySelectorAll<HTMLButtonElement>(".de-row-actions__btn")[0];
+        expect(browserSecondaryBtn.title).toBe(en.openRightSplit);
+    });
+
+    it("supports folder navigation, history shortcuts, Ctrl+L address bar jumping, and keyboard selection", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({mode: "dialog"});
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        // Double-click parent doc enters folder
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')).not.toBeNull();
+
+        // Alt+ArrowLeft goes back to nb-1, Alt+ArrowRight goes forward to d-folder
+        dispatchKey(shell, "ArrowLeft", {altKey: true});
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).not.toBeNull();
+
+        dispatchKey(shell, "ArrowRight", {altKey: true});
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')).not.toBeNull();
+
+        // Backspace goes up one level back to nb-1
+        dispatchKey(shell, "Backspace");
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-folder"]')).not.toBeNull();
+
+        // Ctrl+L enters address edit mode and jumps to /Notes/Folder
+        dispatchKey(shell, "l", {ctrlKey: true});
+        const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+        expect(addrInput).not.toBeNull();
+        addrInput.value = "/Notes/Folder";
+        dispatchKey(addrInput, "Enter");
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')).not.toBeNull();
+
+        // Invalid path displays msgAddressNotFound toast and preserves editing input for typo correction
+        dispatchKey(shell, "l", {ctrlKey: true});
+        const badInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+        badInput.value = "/NoSuchNotebook/NoDoc";
+        dispatchKey(badInput, "Enter");
+        await flushAsync(40);
+        expect(showMessage).toHaveBeenCalledWith(
+            en.msgAddressNotFound.replace("${path}", "/NoSuchNotebook/NoDoc"),
+            4000,
+            "error",
+        );
+        const keptInput = container.querySelector<HTMLInputElement>(".de-address__input");
+        expect(keptInput).not.toBeNull();
+        expect(keptInput!.value).toBe("/NoSuchNotebook/NoDoc");
+        dispatchKey(keptInput!, "Escape");
+        await flushAsync(10);
+
+        // Ctrl+A selects all visible rows
+        dispatchKey(shell, "a", {ctrlKey: true});
+        await flushAsync(20);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')?.classList.contains("is-selected")).toBe(true);
+    });
+
+    it("executes full mutation chains with Ctrl+Z undo: F2 rename, copy/paste, cut/paste move, delete/rollback, and icon change", async () => {
+        const backend = createFakeBackend();
+        const {container, explorer} = await mountExplorer({mode: "tab"});
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        // 1) F2 rename + empty rename guard + Ctrl+Z undo
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        dispatchKey(shell, "F2");
+        await flushAsync(15);
+
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        expect(renameInput).not.toBeNull();
+        renameInput.value = "   ";
+        dispatchKey(renameInput, "Enter");
+        expect(showMessage).toHaveBeenCalledWith(en.msgCannotRenameEmpty, 3000, "error");
+
+        // Trigger F2 again for real rename
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        dispatchKey(shell, "F2");
+        await flushAsync(15);
+        const renameInput2 = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        renameInput2.value = "RenamedLeaf";
+        dispatchKey(renameInput2, "Enter");
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.name).toBe("RenamedLeaf");
+
+        // Ctrl+Z reverts rename
+        dispatchKey(shell, "z", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.name).toBe("LeafNote");
+
+        // 2) Copy + Paste into Folder + Ctrl+Z deletes pasted copy
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        dispatchKey(shell, "c", {ctrlKey: true});
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+
+        dispatchKey(shell, "v", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.some((d) => d.id === "d-copy-1")).toBe(true);
+
+        dispatchKey(shell, "z", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.some((d) => d.id === "d-copy-1")).toBe(false);
+
+        // 3) Back to nb-1: Cut + Paste into Folder + Ctrl+Z restores parent
+        dispatchKey(shell, "ArrowLeft", {altKey: true});
+        await flushAsync(40);
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        dispatchKey(shell, "x", {ctrlKey: true});
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+
+        dispatchKey(shell, "v", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.parentPath).toBe("/d-folder.sy");
+
+        dispatchKey(shell, "z", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.parentPath).toBe("/");
+
+        // 4) Delete confirmation dialog + Ctrl+Z rollback
+        dispatchKey(shell, "ArrowLeft", {altKey: true});
+        await flushAsync(40);
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!.dispatchEvent(new MouseEvent("click", {bubbles: true}));
+        dispatchKey(shell, "Delete");
+        await flushAsync(15);
+
+        const deleteConfirmBtn = document.querySelector<HTMLButtonElement>(".b3-dialog--open #deConfirmOkBtn")!;
+        expect(deleteConfirmBtn).not.toBeNull();
+        deleteConfirmBtn.click();
+        await flushAsync(50);
+        expect(backend.docs.some((d) => d.id === "d-leaf")).toBe(false);
+
+        dispatchKey(shell, "z", {ctrlKey: true});
+        await flushAsync(50);
+        expect(backend.docs.some((d) => d.id === "d-leaf")).toBe(true);
+
+        // 5) Change icon via context menu + undo
+        const leafAgain = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafAgain.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, clientX: 50, clientY: 80}));
+        await flushAsync(20);
+        const latestMenu = mockMenus[mockMenus.length - 1];
+        const changeIconOpt = latestMenu.items.find((i) => i.label === en.changeIcon);
+        expect(changeIconOpt).toBeDefined();
+        changeIconOpt!.element!.click();
+        const emojiOpts = vi.mocked(openEmoji).mock.calls[0][0] as {selectedCB: (emoji: string) => void};
+        emojiOpts.selectedCB("1f680");
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.icon).toBe("1f680");
+
+        dispatchKey(shell, "z", {ctrlKey: true});
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.icon).toBe("1f4c4");
+    });
+
+    it("guards closed notebooks, configures open notebooks, moves via picker dialog, and overwrites existing template", async () => {
+        const backend = createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "workspace"},
+        });
+        activeExplorers.push(explorer);
+
+        // 1) Open closed notebook shows closed tip and refuses paste
+        const closedNbRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-2"]')!;
+        closedNbRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+        expect(container.querySelector(".de-empty")?.textContent).toContain(en.notebookClosedTip);
+
+        // Navigate back to workspace & open config dialog for nb-1
+        dispatchKey(getShell(container), "Backspace");
+        await flushAsync(40);
+        const openNbRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-1"]')!;
+        openNbRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, clientX: 30, clientY: 40}));
+        await flushAsync(20);
+        const nbMenu = mockMenus[mockMenus.length - 1];
+        nbMenu.items.find((i) => i.label === en.notebookConfig)!.element!.click();
+        await flushAsync(30);
+
+        const docPathInput = document.querySelector<HTMLInputElement>("#deCfgDocPath")!;
+        expect(docPathInput.value).toBe("/Inbox/{{title}}");
+        docPathInput.value = "/Notes/{{title}}";
+        document.querySelector<HTMLButtonElement>("#deCfgSave")!.click();
+        await flushAsync(40);
+        expect(backend.notebooks[0].conf.docCreateSavePath).toBe("/Notes/{{title}}");
+        expect(showMessage).toHaveBeenCalledWith(en.msgSavedConfig, 2000);
+
+        // 2) Move via picker dialog and save-as-template overwrite flow
+        openNbRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, clientX: 60, clientY: 90}));
+        await flushAsync(20);
+        const entryMenu = mockMenus[mockMenus.length - 1];
+        entryMenu.items.find((i) => i.label === en.moveTo)!.element!.click();
+        await flushAsync(30);
+
+        const moveList = document.querySelector<HTMLElement>("#deMoveList")!;
+        const filterInput = document.querySelector<HTMLInputElement>("#deMoveFilterInput")!;
+        filterInput.value = "Folder";
+        filterInput.dispatchEvent(new Event("input", {bubbles: true}));
+        const targetItem = [...moveList.querySelectorAll<HTMLButtonElement>(".de-move-picker__item")]
+            .find((btn) => btn.textContent?.includes("Folder") && !btn.disabled)!;
+        expect(targetItem).toBeDefined();
+        targetItem.click();
+        document.querySelector<HTMLButtonElement>("#deMoveConfirmBtn")!.click();
+        await flushAsync(40);
+        expect(backend.docs.find((d) => d.id === "d-leaf")?.parentPath).toBe("/d-folder.sy");
+
+        // Trigger save-as-template via export submenu on d-leaf inside Folder
+        container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+        const leafInside = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafInside.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, clientX: 40, clientY: 40}));
+        await flushAsync(20);
+        const leafMenu = mockMenus[mockMenus.length - 1];
+        const exportItem = leafMenu.items.find((i) => i.label === en.exportMenu)!;
+        const tplSub = exportItem.submenu?.find((s) => s.label === en.exportSaveAsTemplate);
+        expect(tplSub).toBeDefined();
+        tplSub!.click!(document.createElement("button"), new MouseEvent("click"));
+
+        const inputCfg = vi.mocked(openInputDialog).mock.calls[0][0] as unknown as {
+            onConfirm: (value: string, dialog: {destroy: () => void}) => void;
+        };
+        inputCfg.onConfirm("MyTemplate", {destroy: vi.fn()});
+        await flushAsync(30);
+
+        // First call returns code:1 conflict -> confirmation dialog appears -> confirm overwrites
+        expect(mockDialogs.length).toBeGreaterThan(0);
+        document.querySelector<HTMLButtonElement>(".b3-dialog--open #deConfirmOkBtn")!.click();
+        await flushAsync(40);
+        expect(showMessage).toHaveBeenCalledWith(en.msgExportedTemplate.replace("${name}", "MyTemplate"), 2500);
+    });
+
+    it("respects IME composition in search, toggles recursive SQL search, preserves focus on clear, and snapshots multi-tab state", async () => {
+        const backend = createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+            settingsPatch: {showTabBar: true, defaultSearchRecursive: false},
+        });
+        activeExplorers.push(explorer);
+
+        const searchInput = container.querySelector<HTMLInputElement>(".de-search__input")!;
+        const modeBtn = container.querySelector<HTMLButtonElement>(".de-search__mode")!;
+        const clearBtn = container.querySelector<HTMLButtonElement>(".de-search__clear")!;
+
+        // IME composing ignores intermediate input until compositionend
+        searchInput.dispatchEvent(new Event("compositionstart"));
+        searchInput.value = "Fold";
+        searchInput.dispatchEvent(new Event("input"));
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).not.toBeNull();
+
+        searchInput.dispatchEvent(new Event("compositionend"));
+        await flushAsync(20);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).toBeNull();
+        expect(container.querySelector('.de-selectable[data-entry-id="d-folder"]')).not.toBeNull();
+
+        // Switch to recursive mode triggers SQL search and finds nested child doc
+        searchInput.value = "ChildNote";
+        searchInput.dispatchEvent(new Event("input"));
+        modeBtn.click();
+        await flushAsync(40);
+        expect(backend.calls.some((c) => c.endpoint === "/api/query/sql")).toBe(true);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')).not.toBeNull();
+
+        // Clear search button clears input and keeps focus
+        clearBtn.click();
+        await flushAsync(40);
+        expect(searchInput.value).toBe("");
+        expect(document.activeElement).toBe(searchInput);
+
+        // Add tab and switch layout view via status bar; snapshot exports both tabs
+        container.querySelector<HTMLButtonElement>(".de-tabbar__add")!.click();
+        await flushAsync(30);
+        const viewBtns = container.querySelectorAll<HTMLButtonElement>(".de-statusbar__view-btn");
+        expect(viewBtns).toHaveLength(2);
+        viewBtns[1].click();
+        await flushAsync(20);
+
+        const snapshot = explorer.exportSessionState();
+        expect(snapshot.tabs).toHaveLength(2);
+        expect(snapshot.activeTabIndex).toBe(1);
+        expect(snapshot.tabs[1].viewMode).toBe("large-icons");
+    });
+
+    it("supports resizing details columns via drag and double-click and navigates via address autocomplete and siyuan block URIs", async () => {
+        createFakeBackend();
+        const {container, explorer, store} = await mountExplorer({mode: "tab"});
+        activeExplorers.push(explorer);
+
+        // 1) Details view column width drag + persistence + dblclick reset
+        const table = container.querySelector<HTMLElement>(".de-details-table")!;
+        const mtimeResizer = container.querySelector<HTMLElement>('.de-details-table__resizer[data-col-key="mtime"]')!;
+        expect(mtimeResizer).not.toBeNull();
+        dispatchPointer(mtimeResizer, "pointerdown", {clientX: 200, pointerId: 11, pointerType: "mouse"});
+        dispatchPointer(document, "pointermove", {clientX: 250, pointerId: 11, pointerType: "mouse"});
+        dispatchPointer(document, "pointerup", {clientX: 250, pointerId: 11, pointerType: "mouse"});
+        await flushAsync(30);
+
+        expect(table.style.getPropertyValue("--de-details-grid-cols")).toContain("198px");
+        expect(store.get().detailColumnWidths.mtime).toBe(198);
+
+        // Re-render in same view keeps persisted column width; dblclick resets default width when scrollWidth is 0
+        mtimeResizer.dispatchEvent(new MouseEvent("dblclick", {bubbles: true, cancelable: true}));
+        await flushAsync(30);
+        expect(store.get().detailColumnWidths.mtime).toBeUndefined();
+        expect(table.style.getPropertyValue("--de-details-grid-cols")).toContain("148px");
+
+        // 2) Address bar click on current breadcrumb opens editable input with autocomplete & Go button
+        const currentCrumb = container.querySelector<HTMLButtonElement>(".de-breadcrumb__btn--current")!;
+        currentCrumb.click();
+        const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+        expect(addrInput).not.toBeNull();
+        expect(addrInput.value).toBe("/Notes");
+
+        // IME composing Enter must not trigger premature navigation
+        addrInput.value = "/Notes/";
+        addrInput.dispatchEvent(new Event("compositionstart"));
+        dispatchKey(addrInput, "Enter");
+        expect(container.querySelector(".de-address__input")).toBe(addrInput);
+
+        addrInput.dispatchEvent(new Event("compositionend"));
+        await flushAsync(30);
+        const suggestItems = container.querySelectorAll<HTMLButtonElement>(".de-address-suggest__item");
+        expect(suggestItems.length).toBeGreaterThanOrEqual(2);
+
+        // Tab fills first suggestion (/Notes/Folder/), Go button navigates inside Folder
+        dispatchKey(addrInput, "Tab");
+        await flushAsync(20);
+        expect(addrInput.value).toBe("/Notes/Folder/");
+        container.querySelector<HTMLButtonElement>(".de-address__submit")!.click();
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-child"]')).not.toBeNull();
+
+        // siyuan://blocks/<id> direct navigation back out to doc
+        dispatchKey(getShell(container), "l", {ctrlKey: true});
+        const uriInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+        uriInput.value = "siyuan://blocks/20260303090000-child01";
+        dispatchKey(uriInput, "Enter");
+        await flushAsync(40);
+        expect(container.querySelector(".de-breadcrumb__btn--current")?.textContent).toBe("ChildNote");
+    });
+
+    it("eliminates touch drag vs contextmenu conflict and keeps touch context menu open on finger release", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({mode: "tab"});
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        vi.useFakeTimers();
+        try {
+            // 1) Long-press then move -> enters touch drag; native contextmenu is suppressed cleanly
+            const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+            dispatchTouch(leafRow, "touchstart", {x: 60, y: 80, id: 1});
+            vi.advanceTimersByTime(360);
+            expect(leafRow.classList.contains("is-touch-armed")).toBe(true);
+
+            dispatchTouch(shell, "touchmove", {x: 110, y: 120, id: 1});
+            expect(document.querySelector(".de-touch-ghost")).not.toBeNull();
+            expect(mockMenus).toHaveLength(0);
+
+            const nativeCtxEv = new MouseEvent("contextmenu", {bubbles: true, cancelable: true});
+            leafRow.dispatchEvent(nativeCtxEv);
+            expect(nativeCtxEv.defaultPrevented).toBe(true);
+            expect(mockMenus).toHaveLength(0);
+
+            dispatchTouch(shell, "touchend", {x: 110, y: 120, id: 1});
+            expect(document.querySelector(".de-touch-ghost")).toBeNull();
+
+            // 2) Long-press >= 750ms opens menu while holding; releasing finger & trailing synthetic events stay blocked
+            const outsideBubbleSpy = vi.fn();
+            document.addEventListener("pointerup", outsideBubbleSpy);
+            document.addEventListener("click", outsideBubbleSpy);
+            try {
+                dispatchTouch(leafRow, "touchstart", {x: 60, y: 80, id: 2});
+                vi.advanceTimersByTime(760);
+                expect(mockMenus).toHaveLength(1);
+                const touchMenu = mockMenus[0];
+                expect(touchMenu.open).toHaveBeenCalledTimes(1);
+                expect(touchMenu.element.isConnected).toBe(true);
+
+                // Release finger and simulate browser's trailing synthetic pointerup/mouseup/click outside menu
+                dispatchTouch(shell, "touchend", {x: 60, y: 80, id: 2});
+                const blankContent = container.querySelector<HTMLElement>(".de-content")!;
+                const trailingPointerUp = dispatchPointer(blankContent, "pointerup", {
+                    clientX: 60,
+                    clientY: 80,
+                    pointerType: "touch",
+                });
+                const trailingClick = new MouseEvent("click", {bubbles: true, cancelable: true});
+                blankContent.dispatchEvent(trailingClick);
+
+                expect(trailingPointerUp.defaultPrevented).toBe(true);
+                expect(trailingClick.defaultPrevented).toBe(true);
+                expect(outsideBubbleSpy).not.toHaveBeenCalled();
+                expect(touchMenu.element.isConnected).toBe(true);
+                expect(touchMenu.close).not.toHaveBeenCalled();
+
+                // Starting a fresh touch/pointer gesture removes the shield so a menu item can be tapped immediately
+                const menuItem = touchMenu.element.querySelector<HTMLButtonElement>(".b3-menu__item")!;
+                dispatchPointer(menuItem, "pointerdown", {pointerType: "touch"});
+                const followClick = new MouseEvent("click", {bubbles: true, cancelable: true});
+                menuItem.dispatchEvent(followClick);
+                expect(followClick.defaultPrevented).toBe(false);
+            } finally {
+                document.removeEventListener("pointerup", outsideBubbleSpy);
+                document.removeEventListener("click", outsideBubbleSpy);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

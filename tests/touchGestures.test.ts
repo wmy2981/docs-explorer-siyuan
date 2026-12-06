@@ -52,4 +52,45 @@ describe("touchLogic", () => {
         expect(computeAutoScrollDelta(300, {top: 100, bottom: 500})).toBe(0);
         expect(computeAutoScrollDelta(496, {top: 100, bottom: 500})).toBeGreaterThan(0);
     });
+
+    it("handles desktop pane limits, all resize edges, double-tap boundaries, and degenerate scroll rects", () => {
+        // Even with otherPaneVisible=false, clampPaneWidth protects >=200px main area on narrow containers
+        expect(clampPaneWidth("left", 100, 600, false, 280)).toBe(160);
+        expect(clampPaneWidth("left", 470, 600, false, 280)).toBe(394);
+        expect(clampPaneWidth("left", 470, 1200, false, 280)).toBe(470);
+        expect(clampPaneWidth("right", 200, 600, false, 240)).toBe(220);
+
+        // Tablet left+right tiny viewport falls back to minimum pane floor safely
+        expect(clampPaneWidth("left", 300, 400, true, 280)).toBe(160);
+
+        const rect = {left: 150, top: 100, width: 600, height: 420};
+        const viewport = {width: 1280, height: 800, topOffset: 40, minWidth: 500, minHeight: 360};
+        const startPt = {x: 150, y: 100};
+        // Drag top-left outward past topOffset/0 and bottom-right inward past min size
+        expect(computeDialogMoveResizeRect("lt", rect, startPt, {x: startPt.x - 300, y: startPt.y - 200}, viewport)).toEqual({
+            left: 0,
+            top: 40,
+            width: 750,
+            height: 480,
+        });
+        expect(computeDialogMoveResizeRect("rd", rect, startPt, {x: startPt.x - 400, y: startPt.y - 400}, viewport)).toEqual({
+            left: 150,
+            top: 100,
+            width: 500,
+            height: 360,
+        });
+
+        // Double-tap exact thresholds and negative clock skew
+        const prev = {id: "d1", time: 1000, x: 100, y: 100};
+        expect(isDoubleTapMatch(null, prev)).toBe(false);
+        expect(isDoubleTapMatch(prev, {id: "d1", time: 999, x: 100, y: 100})).toBe(false);
+        expect(isDoubleTapMatch(prev, {id: "d1", time: 1350, x: 124, y: 100})).toBe(true);
+        expect(isDoubleTapMatch(prev, {id: "d1", time: 1351, x: 100, y: 100})).toBe(false);
+
+        // Degenerate auto-scroll zones
+        expect(computeAutoScrollDelta(100, {top: 100, bottom: 100})).toBe(0);
+        expect(computeAutoScrollDelta(110, {top: 100, bottom: 500}, 0, 14)).toBe(0);
+        expect(computeAutoScrollDelta(50, {top: 100, bottom: 500})).toBe(0);
+        expect(computeAutoScrollDelta(550, {top: 100, bottom: 500})).toBe(0);
+    });
 });

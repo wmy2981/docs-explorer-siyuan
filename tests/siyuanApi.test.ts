@@ -210,4 +210,187 @@ describe("siyuanApi wrappers", () => {
         const tplRes = await api.docSaveAsTemplate("doc-1", "MyTpl", false);
         expect(tplRes.conflict).toBe(true);
     });
+
+    it("handles rollbackDeletedDoc child discovery, errors, and duplicate/paste fallbacks", async () => {
+        mockFetchSyncPost.mockResolvedValueOnce({code: 0, msg: "", data: {histories: []}});
+        await expect(api.rollbackDeletedDoc("d1", "nb1", "/d1.sy", 1_700_000_000_000)).rejects.toThrow("NO_DELETE_HISTORY");
+
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: {histories: ["1699999900", "1700000010"]}})
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {items: [{path: "/nb1/d1.sy"}]},
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {
+                    items: [
+                        {path: "/nb1/d1/c1.sy"},
+                        {path: "/nb1/other.sy"},
+                    ],
+                },
+            })
+            .mockResolvedValue({code: 0, msg: "", data: null});
+
+        const rollbackRes = await api.rollbackDeletedDoc("d1", "nb1", "/d1.sy", 1_700_000_000_000);
+        expect(rollbackRes.restoredCount).toBe(2);
+        const rollbackCalls = mockFetchSyncPost.mock.calls
+            .filter(([ep]) => ep === "/api/history/rollbackDocHistory")
+            .map((c) => c[1]);
+        expect(rollbackCalls).toEqual([
+            {historyPath: "/nb1/d1.sy"},
+            {historyPath: "/nb1/d1/c1.sy"},
+        ]);
+
+        // duplicateDoc falls back when duplicateDocTree fails, and pasteCopiedDocs moves only when parent differs
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 500, msg: "unsupported", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {id: "copy-1", notebook: "nb1", path: "/copy-1.sy", hPath: "/Copy"}})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+
+        const pasted = await api.pasteCopiedDocs(
+            [
+                {
+                    id: "nb1",
+                    kind: "notebook",
+                    notebookId: "nb1",
+                    notebookName: "NB",
+                    name: "NB",
+                    path: "/",
+                    hPath: "/",
+                    icon: "",
+                    subFileCount: 0,
+                    size: 0,
+                    hSize: "",
+                    mtime: 0,
+                    ctime: 0,
+                    hMtime: "",
+                    hCtime: "",
+                    sort: 0,
+                    alias: "",
+                    memo: "",
+                    bookmark: "",
+                    tags: [],
+                },
+                {
+                    id: "d1",
+                    kind: "doc",
+                    notebookId: "nb1",
+                    notebookName: "NB",
+                    name: "D1",
+                    path: "/d1.sy",
+                    hPath: "/D1",
+                    icon: "",
+                    subFileCount: 2,
+                    size: 0,
+                    hSize: "",
+                    mtime: 0,
+                    ctime: 0,
+                    hMtime: "",
+                    hCtime: "",
+                    sort: 0,
+                    alias: "",
+                    memo: "",
+                    bookmark: "",
+                    tags: [],
+                },
+            ],
+            "nb2",
+            "/",
+        );
+        expect(pasted).toEqual({createdIds: ["copy-1"], childrenSkipped: true});
+        expect(mockFetchSyncPost).toHaveBeenLastCalledWith("/api/filetree/moveDocsByID", {
+            fromIDs: ["copy-1"],
+            toID: "nb2",
+        });
+    });
+
+    it("enriches bookmark docs, builds partial doc details, and handles zip import fetch responses", async () => {
+        const nbMap = new Map([["nb1", "Work"]]);
+        mockFetchSyncPost.mockResolvedValueOnce({code: 0, msg: "", data: []});
+        expect(await api.getBookmarkDocs(nbMap)).toEqual([]);
+
+        mockFetchSyncPost
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: [
+                    {
+                        name: "Star",
+                        blocks: [
+                            {
+                                id: "b1",
+                                rootID: "d1",
+                                box: "nb1",
+                                path: "/d1.sy",
+                                hPath: "/Folder/DocOne",
+                                content: "DocOne",
+                                updated: "20260101120000",
+                                created: "20260101100000",
+                            },
+                        ],
+                    },
+                ],
+            })
+            .mockResolvedValueOnce({code: 500, msg: "sql down", data: null});
+        const fallbackBookmarks = await api.getBookmarkDocs(nbMap);
+        expect(fallbackBookmarks).toHaveLength(1);
+        expect(fallbackBookmarks[0]).toMatchObject({
+            id: "d1",
+            notebookName: "Work",
+            name: "DocOne",
+            bookmark: "Star",
+        });
+
+        mockFetchSyncPost
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {
+                    name: "Doc.sy",
+                    icon: "1f4dd",
+                    subFileCount: 3,
+                    refCount: 5,
+                    ial: {tags: "#a#, #b#", alias: "A1", "title-img": "banner.png"},
+                },
+            })
+            .mockResolvedValueOnce({code: 500, msg: "md fail", data: null});
+
+        const detail = await api.getDocDetail("d1", fallbackBookmarks[0]);
+        expect(detail).toMatchObject({
+            id: "d1",
+            title: "Doc",
+            tags: ["a", "b"],
+            alias: "A1",
+            titleImg: "banner.png",
+            refCount: 5,
+            subFileCount: 3,
+            previewText: "",
+        });
+
+        const originalFetch = globalThis.fetch;
+        try {
+            globalThis.fetch = vi.fn(async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({code: 0, msg: "", data: null}),
+            }) as unknown as Response);
+            await api.importSYZip(new File(["zip"], "pack.sy.zip"), "nb1", "/");
+            expect(globalThis.fetch).toHaveBeenCalledWith(
+                "/api/import/importSY",
+                expect.objectContaining({method: "POST", credentials: "same-origin"}),
+            );
+
+            globalThis.fetch = vi.fn(async () => ({
+                ok: false,
+                status: 413,
+                json: async () => ({}),
+            }) as unknown as Response);
+            await expect(api.importMarkdownZip(new File(["md"], "md.zip"), "nb1", "/")).rejects.toThrow("HTTP 413");
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
+    });
 });

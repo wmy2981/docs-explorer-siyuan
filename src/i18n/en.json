@@ -300,5 +300,7 @@
   "msgNotebookSortUpdated": "Notebook sort order updated",
   "msgIconUpdated": "Icon updated",
   "msgHelpNotebookImmutable": "Help notebooks cannot be deleted",
-  "msgEncryptedNotebookNoExport": "Not supported for encrypted notebooks"
+  "msgEncryptedNotebookNoExport": "Not supported for encrypted notebooks",
+  "addressGo": "Go",
+  "colResizeTooltip": "Drag to resize column; double-click to fit"
 }

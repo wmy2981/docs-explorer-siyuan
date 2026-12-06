@@ -1,4 +1,6 @@
 import type {
+    DetailColumnKey,
+    DetailColumnWidths,
     DoubleClickMode,
     GroupBy,
     OpenContainerMode,
@@ -32,6 +34,38 @@ const VALID_SORT_FIELDS = new Set<SortField>(["sort", "name", "mtime", "ctime", 
 const VALID_SORT_ORDERS = new Set<SortOrder>(["asc", "desc"]);
 const VALID_GROUP_BY = new Set<GroupBy>(["none", "kind", "mtime"]);
 
+export const DETAIL_COLUMN_LIMITS: Record<
+    DetailColumnKey,
+    {defaultWidth: number; min: number; max: number}
+> = {
+    name: {defaultWidth: 260, min: 120, max: 900},
+    mtime: {defaultWidth: 148, min: 90, max: 360},
+    type: {defaultWidth: 88, min: 60, max: 240},
+    subFileCount: {defaultWidth: 64, min: 48, max: 180},
+    size: {defaultWidth: 76, min: 56, max: 200},
+    path: {defaultWidth: 180, min: 100, max: 600},
+};
+
+export function clampDetailColumnWidth(key: DetailColumnKey, width: number): number {
+    const limit = DETAIL_COLUMN_LIMITS[key];
+    return Math.round(Math.min(limit.max, Math.max(limit.min, width)));
+}
+
+export function normalizeDetailColumnWidths(raw: unknown): DetailColumnWidths {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return {};
+    }
+    const source = raw as Record<string, unknown>;
+    const normalized: DetailColumnWidths = {};
+    for (const key of Object.keys(DETAIL_COLUMN_LIMITS) as DetailColumnKey[]) {
+        const val = source[key];
+        if (typeof val === "number" && Number.isFinite(val)) {
+            normalized[key] = clampDetailColumnWidth(key, val);
+        }
+    }
+    return normalized;
+}
+
 export const DEFAULT_SETTINGS: PluginSettings = {
     defaultContainer: "tab",
     topBarPosition: "left",
@@ -55,6 +89,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     navPaneWidth: 236,
     detailsPaneWidth: 300,
     recentLimit: 24,
+    detailColumnWidths: {},
     pinnedItems: [],
 };
 
@@ -164,6 +199,7 @@ export function normalizeSettings(raw: unknown): PluginSettings {
         navPaneWidth: clampInt(source.navPaneWidth, DEFAULT_SETTINGS.navPaneWidth, 160, 480),
         detailsPaneWidth: clampInt(source.detailsPaneWidth, DEFAULT_SETTINGS.detailsPaneWidth, 220, 560),
         recentLimit: clampInt(source.recentLimit, DEFAULT_SETTINGS.recentLimit, 8, 100),
+        detailColumnWidths: normalizeDetailColumnWidths(source.detailColumnWidths),
         pinnedItems: normalizePinnedItems(source.pinnedItems),
     };
 }
@@ -188,6 +224,7 @@ export class SettingsStore {
     public get(): PluginSettings {
         return {
             ...this.current,
+            detailColumnWidths: {...this.current.detailColumnWidths},
             pinnedItems: this.current.pinnedItems.map((item) => ({...item})),
         };
     }

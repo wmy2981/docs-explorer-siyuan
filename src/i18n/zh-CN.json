@@ -300,5 +300,7 @@
   "msgNotebookSortUpdated": "已更新笔记本排序方式",
   "msgIconUpdated": "已更新图标",
   "msgHelpNotebookImmutable": "帮助文档笔记本不支持删除",
-  "msgEncryptedNotebookNoExport": "当前操作不支持加密笔记本"
+  "msgEncryptedNotebookNoExport": "当前操作不支持加密笔记本",
+  "addressGo": "前往",
+  "colResizeTooltip": "拖动调整列宽，双击自适应或重置"
 }
