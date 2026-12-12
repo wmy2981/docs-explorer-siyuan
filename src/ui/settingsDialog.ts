@@ -11,6 +11,7 @@ import type {
     TopBarPosition,
     ViewMode,
 } from "../types";
+import {isNativeElectronWindowSupported} from "../utils/nativeWindow";
 
 export type I18nMap = Record<string, string>;
 
@@ -31,8 +32,10 @@ export function openExplorerSettingsDialog(options: {
     i18n: I18nMap;
     onChanged: (next: PluginSettings) => void;
     onResetSession?: () => Promise<void> | void;
+    nativeWindowSupported?: boolean;
 }): void {
     const {plugin, store, i18n, onChanged, onResetSession} = options;
+    const nativeWindowSupported = options.nativeWindowSupported ?? isNativeElectronWindowSupported();
     const t = (key: string): string => i18n[key] || key;
     const doc = document;
     const setting = new Setting({
@@ -87,15 +90,20 @@ export function openExplorerSettingsDialog(options: {
     setting.addItem({
         title: t("settingDefaultContainerTitle"),
         description: t("settingDefaultContainerDesc"),
-        createActionElement: () =>
-            createSelect<OpenContainerMode>(
-                [
-                    {value: "tab", label: t("settingContainerTab")},
-                    {value: "dialog", label: t("settingContainerDialog")},
-                ],
+        createActionElement: () => {
+            const choices: Array<{value: OpenContainerMode; label: string}> = [
+                {value: "tab", label: t("settingContainerTab")},
+                {value: "dialog", label: t("settingContainerDialog")},
+            ];
+            if (nativeWindowSupported || current.defaultContainer === "window") {
+                choices.push({value: "window", label: t("settingContainerWindow")});
+            }
+            return createSelect<OpenContainerMode>(
+                choices,
                 current.defaultContainer,
                 (val) => void savePatch({defaultContainer: val}),
-            ),
+            );
+        },
     });
 
     setting.addItem({

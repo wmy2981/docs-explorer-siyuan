@@ -56,6 +56,7 @@ describe("normalizeSessionState", () => {
             ],
             homeCollapsedSections: ["recent", "recent"],
             dialogMaximized: true,
+            nativeWindowBounds: {x: 120.4, y: 80.6, width: 320, height: 9999, maximized: true},
         });
 
         expect(normalized).not.toBeNull();
@@ -75,6 +76,13 @@ describe("normalizeSessionState", () => {
         ]);
         expect(normalized!.homeCollapsedSections).toEqual(["recent"]);
         expect(normalized!.dialogMaximized).toBe(true);
+        expect(normalized!.nativeWindowBounds).toEqual({
+            x: 120,
+            y: 81,
+            width: 680,
+            height: 4320,
+            maximized: true,
+        });
     });
 });
 

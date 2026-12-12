@@ -8,10 +8,10 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 
 ## Features
 
-- **Workspace Tab & Floating Window**: Open Docs Explorer via the top bar icon, its right-click menu, or the Command Palette (`Open Docs Explorer`, `Open in Workspace Tab`, `Open in Floating Window`, `Explorer Settings`). Workspace tab mode uses SiYuan's native tabs directly, while the floating dialog provides a Win11 multi-tab strip and maximizes cleanly below SiYuan's top bar.
+- **Workspace Tab, Floating Window & Independent Native Window (Desktop)**: Open Docs Explorer via the top bar icon, its right-click menu, or the Command Palette (`Open Docs Explorer`, `Open in Workspace Tab`, `Open in Floating Window`, `Open in Independent Window`, `Explorer Settings`). Workspace tab mode uses SiYuan's native tabs directly, the floating dialog provides a Win11 multi-tab strip and maximizes cleanly below SiYuan's top bar, and on Electron desktop builds you can launch a true standalone OS native window with integrated title bar controls, always-on-top pinning, single-instance reuse, and remembered multi-monitor bounds (automatically hidden or degraded to a workspace tab where unavailable).
 - **Session Memory & Restore**: Automatically remembers your last tabs, navigation history, view/sort/group layout, search scope, expanded tree nodes, pane visibility, and dialog maximize state (configurable and resettable in settings).
 - **Windows 11 24H2 Explorer Layout**:
-  - **Built-in Multi-Tab Strip (Floating Window)**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings.
+  - **Built-in Multi-Tab Strip (Floating / Independent Window)**: Create, switch, close, and middle-click close tabs, each keeping its own navigation history, sort order, and view mode. Can be toggled off in settings; independent native windows integrate native caption controls, draggable titlebar areas, and an always-on-top pin toggle.
   - **Navigation & Address Bar**: Back, forward, history dropdown, up one level, refresh, clickable breadcrumb segments with inline child-folder dropdown menus, editable address bar (`Ctrl+L`) with live path autocomplete, `Tab` completion, direct notebook/doc paths (supporting `/` or `\`, `.sy`, optional Workspace prefix), SiYuan block ID / `siyuan://blocks/<id>` lookup, and scoped search (`Ctrl+F`) supporting both recursive search and current-folder instant filtering with quick clear.
   - **Command Bar**: New document / child document / daily note / notebook, cut, copy, paste, rename, open, copy SiYuan link, undo (`Ctrl+Z`), delete, sort & group menu, view layout switcher, more actions, and details pane toggle.
   - **Resizable Navigation Pane**: Home, Quick Access (user-pinned notebooks/docs), and This Workspace (all notebooks with lazy-loaded expandable document trees and drag-and-drop targets).
@@ -51,7 +51,7 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 
 ## Settings
 
-- **Container & Top Bar**: Default window mode (Workspace Tab / Floating Window), Top bar icon position (Left default / Right plugins area), Default start location (Home / This Workspace).
+- **Container & Top Bar**: Default window mode (Workspace Tab / Floating Window / Independent Window on Desktop), Top bar icon position (Left default / Right plugins area), Default start location (Home / This Workspace).
 - **Session & Panes**: Remember last full state (with one-click reset), Show built-in Win11 tab bar, Show navigation pane, Show details pane by default, Show bottom status bar, Show inline row quick actions.
 - **Interaction & Search**: Double-click behavior on parent documents, Close floating window after opening doc, Default search scope (recursive or local filter).
 - **Default Listing**: Default view layout, Compact view, Default sort field & direction, Default grouping, Show parent docs before leaf docs, Show hidden documents, and Home recent items limit (8–100).
@@ -59,6 +59,7 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 ## Limitations
 
 - Designed for desktop and desktop browser layouts; mobile frontends are not targeted.
+- Independent native window mode relies on `@electron/remote` exposed by the SiYuan Electron desktop runtime; on browser-desktop or runtimes without it, the entry is hidden and falls back to opening in a workspace tab.
 - Copying a document with child documents uses `/api/filetree/duplicateDocTree` when supported by the kernel and falls back to single-document duplication on older kernel builds.
 
 ## Development & Manual Verification

@@ -155,4 +155,36 @@ describe("settingsDialog", () => {
 
         expect(store.get().showHiddenDocs).toBe(previousHidden);
     });
+
+    it("shows the independent window option only when supported or already selected", async () => {
+        const store = createMemorySettingsStore();
+        await store.load();
+        const plugin = new (class extends Plugin {})({} as never);
+
+        openExplorerSettingsDialog({
+            plugin,
+            store,
+            i18n: en,
+            onChanged: vi.fn(),
+            nativeWindowSupported: false,
+        });
+        const hiddenSelect = mockSettings[0].items.find((i) => i.title === en.settingDefaultContainerTitle)
+            ?.actionElement as HTMLSelectElement;
+        expect(Array.from(hiddenSelect.options).map((o) => o.value)).toEqual(["tab", "dialog"]);
+
+        openExplorerSettingsDialog({
+            plugin,
+            store,
+            i18n: en,
+            onChanged: vi.fn(),
+            nativeWindowSupported: true,
+        });
+        const fullSelect = mockSettings[1].items.find((i) => i.title === en.settingDefaultContainerTitle)
+            ?.actionElement as HTMLSelectElement;
+        expect(Array.from(fullSelect.options).map((o) => o.value)).toEqual(["tab", "dialog", "window"]);
+        fullSelect.value = "window";
+        fullSelect.dispatchEvent(new Event("change"));
+        await flushMicrotasks();
+        expect(store.get().defaultContainer).toBe("window");
+    });
 });

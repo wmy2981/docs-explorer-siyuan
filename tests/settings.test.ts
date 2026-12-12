@@ -55,6 +55,7 @@ describe("normalizeSettings", () => {
 
     it("preserves valid extended settings overrides", () => {
         const normalized = normalizeSettings({
+            defaultContainer: "window",
             topBarPosition: "right",
             defaultStartLocation: "workspace",
             rememberSession: false,
@@ -67,6 +68,7 @@ describe("normalizeSettings", () => {
             defaultGroupBy: "kind",
         });
 
+        expect(normalized.defaultContainer).toBe("window");
         expect(normalized.topBarPosition).toBe("right");
         expect(normalized.defaultStartLocation).toBe("workspace");
         expect(normalized.rememberSession).toBe(false);

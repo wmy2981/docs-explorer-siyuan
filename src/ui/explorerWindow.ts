@@ -73,6 +73,7 @@ import {
     type FileTreeDefaultIconKind,
 } from "../utils/format";
 import {logger} from "../utils/logger";
+import type {NativeTitleBarMode} from "../utils/nativeWindow";
 import {
     buildSortSubmenu,
     buildViewSubmenu,
@@ -101,13 +102,21 @@ export interface ExplorerWindowOptions {
     plugin: Plugin;
     store: SettingsStore;
     i18n: I18nMap;
-    mode: "tab" | "dialog";
+    mode: "tab" | "dialog" | "window";
+    nativeTitleBarMode?: NativeTitleBarMode;
     initialLocation?: ExplorerLocation;
     initialSession?: ExplorerSessionState | null;
     onTitleChange?: (title: string) => void;
     onRequestClose?: () => void;
+    onMinimizeWindow?: () => void;
     onToggleMaximize?: () => void;
     isMaximized?: () => boolean;
+    onToggleAlwaysOnTop?: () => boolean;
+    isAlwaysOnTop?: () => boolean;
+    onOpenDoc?: (docId: string, mode: DocOpenMode) => void;
+    onRevealInDocTree?: (id: string) => Promise<void> | void;
+    onOpenScopedSearch?: (params: {idPath: string[]; hPath: string; hasReplace: boolean}) => void;
+    onOpenFlashcardReview?: (params: {type: "notebook" | "doc"; id: string; title: string}) => void;
     onStateChange?: (state: ExplorerSessionState) => void;
     onOpenInNewWorkspaceTab?: (location: ExplorerLocation) => void;
     onOpenSettings: () => void;
@@ -156,11 +165,19 @@ export class ExplorerWindow {
     private readonly plugin: Plugin;
     private readonly store: SettingsStore;
     private readonly i18n: I18nMap;
-    private readonly mode: "tab" | "dialog";
+    private readonly mode: "tab" | "dialog" | "window";
+    private readonly nativeTitleBarMode: NativeTitleBarMode;
     private readonly onTitleChange?: (title: string) => void;
     private readonly onRequestClose?: () => void;
+    private readonly onMinimizeWindow?: () => void;
     private readonly onToggleMaximize?: () => void;
     private readonly isMaximized?: () => boolean;
+    private readonly onToggleAlwaysOnTop?: () => boolean;
+    private readonly isAlwaysOnTop?: () => boolean;
+    private readonly onOpenDoc?: (docId: string, mode: DocOpenMode) => void;
+    private readonly onRevealInDocTree?: (id: string) => Promise<void> | void;
+    private readonly onOpenScopedSearch?: (params: {idPath: string[]; hPath: string; hasReplace: boolean}) => void;
+    private readonly onOpenFlashcardReview?: (params: {type: "notebook" | "doc"; id: string; title: string}) => void;
     private readonly onStateChange?: (state: ExplorerSessionState) => void;
     private readonly onOpenInNewWorkspaceTab?: (location: ExplorerLocation) => void;
     private readonly onOpenSettings: () => void;
@@ -239,10 +256,18 @@ export class ExplorerWindow {
         this.store = options.store;
         this.i18n = options.i18n;
         this.mode = options.mode;
+        this.nativeTitleBarMode = options.nativeTitleBarMode ?? (options.mode === "window" ? "custom" : "none");
         this.onTitleChange = options.onTitleChange;
         this.onRequestClose = options.onRequestClose;
+        this.onMinimizeWindow = options.onMinimizeWindow;
         this.onToggleMaximize = options.onToggleMaximize;
         this.isMaximized = options.isMaximized;
+        this.onToggleAlwaysOnTop = options.onToggleAlwaysOnTop;
+        this.isAlwaysOnTop = options.isAlwaysOnTop;
+        this.onOpenDoc = options.onOpenDoc;
+        this.onRevealInDocTree = options.onRevealInDocTree;
+        this.onOpenScopedSearch = options.onOpenScopedSearch;
+        this.onOpenFlashcardReview = options.onOpenFlashcardReview;
         this.onStateChange = options.onStateChange;
         this.onOpenInNewWorkspaceTab = options.onOpenInNewWorkspaceTab;
         this.onOpenSettings = options.onOpenSettings;
@@ -328,6 +353,22 @@ export class ExplorerWindow {
         } catch (error) {
             logger.warn("Background refresh failed:", error);
         }
+    }
+
+    /** 供独立窗口复用场景从外部导航到指定位置。 */
+    public async navigateExternal(location: ExplorerLocation): Promise<void> {
+        if (this.destroyed) {
+            return;
+        }
+        await this.navigateTo(location);
+    }
+
+    /** 同步独立窗口标题栏控件状态（如系统最大化/还原或置顶切换后刷新图标）。 */
+    public syncWindowChromeState(): void {
+        if (this.destroyed) {
+            return;
+        }
+        this.renderTabBar();
     }
 
     public destroy(): void {
@@ -782,14 +823,17 @@ export class ExplorerWindow {
                 return;
             }
             if (
-                this.mode === "dialog"
+                (this.mode === "dialog" || this.mode === "window")
                 && ctrl
                 && event.key.toLowerCase() === "w"
-                && this.settings.showTabBar
-                && this.tabs.length > 1
             ) {
-                event.preventDefault();
-                this.closeExplorerTab(this.activeTabId);
+                if (this.settings.showTabBar && this.tabs.length > 1) {
+                    event.preventDefault();
+                    this.closeExplorerTab(this.activeTabId);
+                } else if (this.mode === "window") {
+                    event.preventDefault();
+                    this.onRequestClose?.();
+                }
             }
         };
 
@@ -1112,12 +1156,28 @@ export class ExplorerWindow {
     private renderTabBar(): void {
         if (this.mode === "tab") {
             this.tabbarEl.classList.add("fn__none");
+            this.tabbarEl.classList.remove(
+                "de-tabbar--native",
+                "de-tabbar--native-overlay",
+                "de-tabbar--native-mac",
+                "de-tabbar--native-custom",
+            );
             this.tabbarEl.replaceChildren();
             return;
         }
-        const showWindowControls = true;
+        const isNativeWindow = this.mode === "window";
+        const nativeMode = isNativeWindow ? this.nativeTitleBarMode : "none";
         const showTabs = this.settings.showTabBar;
-        this.tabbarEl.classList.remove("fn__none");
+        this.tabbarEl.classList.remove(
+            "fn__none",
+            "de-tabbar--native",
+            "de-tabbar--native-overlay",
+            "de-tabbar--native-mac",
+            "de-tabbar--native-custom",
+        );
+        if (isNativeWindow) {
+            this.tabbarEl.classList.add("de-tabbar--native", `de-tabbar--native-${nativeMode}`);
+        }
         this.tabbarEl.replaceChildren();
 
         const tabsStrip = this.doc.createElement("div");
@@ -1188,10 +1248,10 @@ export class ExplorerWindow {
 
         this.tabbarEl.appendChild(tabsStrip);
 
-        // 弹性空白拖动手柄：弹窗模式下允许直接拖动标签栏移动窗口，双击切换最大化
+        // 弹性空白拖动手柄：浮窗模式使用思源 resize__move，独立原生窗口使用 -webkit-app-region: drag
         const dragSpacer = this.doc.createElement("div");
-        dragSpacer.className = `de-tabbar__drag${showWindowControls ? " resize__move" : ""}`;
-        if (showWindowControls) {
+        dragSpacer.className = isNativeWindow ? "de-tabbar__drag de-tabbar__drag--native" : "de-tabbar__drag resize__move";
+        if (!isNativeWindow) {
             dragSpacer.addEventListener("dblclick", () => {
                 this.onToggleMaximize?.();
                 this.renderTabBar();
@@ -1199,15 +1259,47 @@ export class ExplorerWindow {
         }
         this.tabbarEl.appendChild(dragSpacer);
 
-        if (showWindowControls) {
-            const controls = this.doc.createElement("div");
-            controls.className = "de-tabbar__controls";
+        const controls = this.doc.createElement("div");
+        controls.className = "de-tabbar__controls";
+
+        if (isNativeWindow && this.onToggleAlwaysOnTop) {
+            const pinned = this.isAlwaysOnTop?.() ?? false;
+            const pinBtn = this.doc.createElement("button");
+            pinBtn.type = "button";
+            pinBtn.className = `de-tabbar__win-btn de-tabbar__win-btn--pin${pinned ? " de-tabbar__win-btn--active" : ""}`;
+            const pinLabel = this.t(pinned ? "unpinWindow" : "pinWindow");
+            pinBtn.title = pinLabel;
+            pinBtn.setAttribute("aria-label", pinLabel);
+            pinBtn.appendChild(createSvgIcon(this.doc, pinned ? "iconUnpin" : "iconPin", "de-tabbar__win-icon"));
+            pinBtn.addEventListener("click", () => {
+                this.onToggleAlwaysOnTop?.();
+                this.renderTabBar();
+            });
+            controls.appendChild(pinBtn);
+        }
+
+        const renderCustomWindowButtons = !isNativeWindow || nativeMode === "custom";
+        if (renderCustomWindowButtons) {
+            if (isNativeWindow && this.onMinimizeWindow) {
+                const minBtn = this.doc.createElement("button");
+                minBtn.type = "button";
+                minBtn.className = "de-tabbar__win-btn";
+                minBtn.title = this.t("minimizeWindow");
+                minBtn.setAttribute("aria-label", this.t("minimizeWindow"));
+                minBtn.appendChild(createSvgIcon(this.doc, "iconMin", "de-tabbar__win-icon"));
+                minBtn.addEventListener("click", () => {
+                    this.onMinimizeWindow?.();
+                });
+                controls.appendChild(minBtn);
+            }
 
             const maxBtn = this.doc.createElement("button");
             maxBtn.type = "button";
             maxBtn.className = "de-tabbar__win-btn";
             const maximized = this.isMaximized?.() ?? false;
-            maxBtn.title = this.t(maximized ? "restoreWindow" : "maximize");
+            const maxLabel = this.t(maximized ? "restoreWindow" : "maximize");
+            maxBtn.title = maxLabel;
+            maxBtn.setAttribute("aria-label", maxLabel);
             maxBtn.appendChild(
                 createSvgIcon(
                     this.doc,
@@ -1224,13 +1316,23 @@ export class ExplorerWindow {
             closeWinBtn.type = "button";
             closeWinBtn.className = "de-tabbar__win-btn de-tabbar__win-btn--close";
             closeWinBtn.title = this.t("closeWindow");
+            closeWinBtn.setAttribute("aria-label", this.t("closeWindow"));
             closeWinBtn.appendChild(createSvgIcon(this.doc, "iconClose", "de-tabbar__win-icon"));
             closeWinBtn.addEventListener("click", () => {
                 this.onRequestClose?.();
             });
 
             controls.append(maxBtn, closeWinBtn);
+        }
+
+        if (controls.childElementCount > 0) {
             this.tabbarEl.appendChild(controls);
+        }
+
+        if (isNativeWindow && nativeMode === "overlay") {
+            const overlaySpacer = this.doc.createElement("div");
+            overlaySpacer.className = "de-tabbar__overlay-spacer";
+            this.tabbarEl.appendChild(overlaySpacer);
         }
     }
 
@@ -2027,8 +2129,12 @@ export class ExplorerWindow {
         return createSvgIcon(this.doc, getLocationIcon(location), "b3-menu__icon").outerHTML;
     }
 
-    /** 在文档树定位：先展开文档树侧边栏（若已收起），dialog 形态再关闭对话框。 */
+    /** 在文档树定位：独立窗口经通信桥交由主窗口执行；主窗内先展开文档树侧边栏，dialog 形态再关闭对话框。 */
     private async revealInDocTree(id: string): Promise<void> {
+        if (this.onRevealInDocTree) {
+            await this.onRevealInDocTree(id);
+            return;
+        }
         this.ensureFileTreeDockOpen();
         try {
             await expandDocTree({id, isSetCurrent: true});
@@ -4997,6 +5103,9 @@ export class ExplorerWindow {
     }
 
     private canOpenWindow(): boolean {
+        if (this.mode === "window" && this.onOpenDoc) {
+            return true;
+        }
         return (
             typeof openWindow === "function"
             && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
@@ -5004,7 +5113,9 @@ export class ExplorerWindow {
     }
 
     private getSecondaryOpenMode(): "split-right" | "new-window" {
-        return this.mode === "dialog" && this.canOpenWindow() ? "new-window" : "split-right";
+        return (this.mode === "dialog" || this.mode === "window") && this.canOpenWindow()
+            ? "new-window"
+            : "split-right";
     }
 
     private getSecondaryOpenMeta(): {mode: "split-right" | "new-window"; icon: string; label: string} {
@@ -5045,6 +5156,10 @@ export class ExplorerWindow {
     }
 
     private openDocByIdImpl(docId: string, mode: DocOpenMode, allowAutoClose: boolean): void {
+        if (this.onOpenDoc) {
+            this.onOpenDoc(docId, mode);
+            return;
+        }
         if (mode === "new-window") {
             if (typeof openWindow === "function") {
                 openWindow({doc: {id: docId}});
@@ -6009,6 +6124,10 @@ export class ExplorerWindow {
         const hPath = isNotebooks
             ? entries.map((e) => e.name).join(" ")
             : entries.map((e) => formatFullHPath(e.notebookName, e.hPath)).join(" ");
+        if (this.onOpenScopedSearch) {
+            this.onOpenScopedSearch({idPath, hPath, hasReplace});
+            return;
+        }
         void openTab({
             app: this.plugin.app,
             search: {
@@ -6025,10 +6144,19 @@ export class ExplorerWindow {
     }
 
     private openFlashcardReview(entry: ExplorerEntry): void {
+        const targetType = entry.kind === "notebook" ? "notebook" : "doc";
+        if (this.onOpenFlashcardReview) {
+            this.onOpenFlashcardReview({
+                type: targetType,
+                id: entry.id,
+                title: entry.name,
+            });
+            return;
+        }
         void openTab({
             app: this.plugin.app,
             card: {
-                type: entry.kind === "notebook" ? "notebook" : "doc",
+                type: targetType,
                 id: entry.id,
                 title: entry.name,
             },

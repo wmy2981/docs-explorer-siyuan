@@ -3,6 +3,7 @@ import type {
     ExplorerLocation,
     ExplorerSessionState,
     GroupBy,
+    NativeWindowBounds,
     SavedExplorerTabState,
     SortField,
     SortOrder,
@@ -177,6 +178,34 @@ function normalizeExpandedDocNodes(raw: unknown): ExpandedDocNodeRef[] {
     return result;
 }
 
+function normalizeNativeWindowBounds(raw: unknown): NativeWindowBounds | null {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return null;
+    }
+    const r = raw as Record<string, unknown>;
+    if (
+        typeof r.x !== "number"
+        || !Number.isFinite(r.x)
+        || typeof r.y !== "number"
+        || !Number.isFinite(r.y)
+        || typeof r.width !== "number"
+        || !Number.isFinite(r.width)
+        || typeof r.height !== "number"
+        || !Number.isFinite(r.height)
+    ) {
+        return null;
+    }
+    const width = Math.min(7680, Math.max(680, Math.round(r.width)));
+    const height = Math.min(4320, Math.max(460, Math.round(r.height)));
+    return {
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+        width,
+        height,
+        maximized: typeof r.maximized === "boolean" ? r.maximized : false,
+    };
+}
+
 /** 归一化持久化会话状态；数据为空或无有效标签页时返回 null。 */
 export function normalizeSessionState(raw: unknown): ExplorerSessionState | null {
     if (!raw || typeof raw !== "object") {
@@ -202,6 +231,8 @@ export function normalizeSessionState(raw: unknown): ExplorerSessionState | null
             : 0;
     const activeTabIndex = Math.min(tabs.length - 1, Math.max(0, rawActiveIdx));
 
+    const nativeWindowBounds = normalizeNativeWindowBounds(r.nativeWindowBounds);
+
     return {
         tabs,
         activeTabIndex,
@@ -211,6 +242,7 @@ export function normalizeSessionState(raw: unknown): ExplorerSessionState | null
         expandedDocNodes: normalizeExpandedDocNodes(r.expandedDocNodes),
         homeCollapsedSections: normalizeStringArray(r.homeCollapsedSections),
         dialogMaximized: typeof r.dialogMaximized === "boolean" ? r.dialogMaximized : false,
+        ...(nativeWindowBounds ? {nativeWindowBounds} : {}),
     };
 }
 

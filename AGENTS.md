@@ -25,7 +25,7 @@
 - `src/ui/explorerWindow.ts`: Win11-layout Explorer UI component (`ExplorerWindow`) using `container.ownerDocument`, native SiYuan `--b3-*` styles, marquee selection, inline F2 rename, HTML5 drag-and-drop, and resizable navigation/details panes.
 - `src/ui/contextMenu.ts`: native SiYuan `Menu` builders including the top quick-action bar, blank-area menu, sort submenu, and view submenu.
 - `src/ui/settingsDialog.ts`: SiYuan native `Setting` dialog integration.
-- `src/utils/format.ts` & `src/utils/logger.ts`: `.sy` stripping, path/timestamp/byte formatting, safe SVG/emoji/dynamic icon rendering, clipboard helper, and prefixed logger.
+- `src/utils/format.ts`, `src/utils/logger.ts` & `src/utils/nativeWindow.ts`: `.sy` stripping, path/timestamp/byte formatting, safe SVG/emoji/dynamic icon rendering, clipboard helper, prefixed logger, and Electron `@electron/remote` standalone native window manager + `BroadcastChannel` cross-window bridge.
 
 ## Manifest & Known Constraints
 

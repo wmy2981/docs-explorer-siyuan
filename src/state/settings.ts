@@ -16,7 +16,7 @@ import {logger} from "../utils/logger";
 
 export const SETTINGS_STORAGE_KEY = "settings.json";
 
-const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog"]);
+const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog", "window"]);
 const VALID_TOP_BAR_POSITIONS = new Set<TopBarPosition>(["left", "right"]);
 const VALID_START_LOCATIONS = new Set<StartLocationMode>(["home", "workspace"]);
 const VALID_DOUBLE_CLICK_MODES = new Set<DoubleClickMode>(["enter-folder", "open-doc"]);

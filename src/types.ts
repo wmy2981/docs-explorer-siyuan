@@ -24,7 +24,7 @@ export type DetailColumnWidths = Partial<Record<DetailColumnKey, number>>;
 export type DoubleClickMode = "enter-folder" | "open-doc";
 
 /** 点击顶栏图标或命令时的默认打开方式。 */
-export type OpenContainerMode = "tab" | "dialog";
+export type OpenContainerMode = "tab" | "dialog" | "window";
 
 /** 顶栏快捷图标固定位置。 */
 export type TopBarPosition = "left" | "right";
@@ -212,6 +212,15 @@ export interface ExpandedDocNodeRef {
     path: string;
 }
 
+/** 独立原生窗口上次关闭时的位置、尺寸与最大化状态。 */
+export interface NativeWindowBounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    maximized: boolean;
+}
+
 /** 资源管理器完整会话状态（跨关闭与重启恢复）。 */
 export interface ExplorerSessionState {
     tabs: SavedExplorerTabState[];
@@ -222,4 +231,5 @@ export interface ExplorerSessionState {
     expandedDocNodes: ExpandedDocNodeRef[];
     homeCollapsedSections: string[];
     dialogMaximized: boolean;
+    nativeWindowBounds?: NativeWindowBounds | null;
 }
