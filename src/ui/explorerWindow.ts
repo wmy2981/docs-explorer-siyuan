@@ -33,6 +33,7 @@ import {stripSyExt, type FileTreeDefaultIconKind} from "../utils/format";
 import {logger} from "../utils/logger";
 import type {NativeTitleBarMode} from "../utils/nativeWindow";
 import {
+    closeAllTrackedMenus,
     createSimpleMenu,
     type ContextMenuActions,
     type CopyTextFormat,
@@ -388,6 +389,7 @@ export class ExplorerWindow implements ExplorerContext {
             return;
         }
         this.destroyed = true;
+        closeAllTrackedMenus();
         this.cancelSearchDebounce();
         this.activeTouchSessionCleanup?.();
         this.activeTouchSessionCleanup = null;
@@ -994,6 +996,7 @@ export class ExplorerWindow implements ExplorerContext {
         transition: "forward" | "back" = "forward",
     ): Promise<void> {
         const tab = this.getActiveTab();
+        closeAllTrackedMenus();
         this.cancelSearchDebounce();
         this.editingAddress = false;
         this.editingAddressDraft = null;

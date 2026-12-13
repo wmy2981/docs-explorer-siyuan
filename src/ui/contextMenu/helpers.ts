@@ -6,6 +6,116 @@ const activeMenuCleanups = new WeakMap<HTMLElement, () => void>();
 
 const SUBMENU_HIDE_DELAY_MS = 140;
 
+interface TrackedMenuHandle {
+    menu: Menu;
+    close: () => void;
+}
+
+const activeTrackedMenus = new Set<TrackedMenuHandle>();
+
+/** 主动关闭由本插件打开的所有右键菜单与下拉菜单（切页签、导航、重命名、销毁时调用）。 */
+export function closeAllTrackedMenus(): void {
+    for (const handle of [...activeTrackedMenus]) {
+        handle.close();
+    }
+}
+
+function isTargetInsideAnyMenu(target: Node | null, menuEl: HTMLElement | null): boolean {
+    if (!target) {
+        return false;
+    }
+    if (menuEl && typeof menuEl.contains === "function" && menuEl.contains(target)) {
+        return true;
+    }
+    const el = target instanceof Element ? target : target.parentElement;
+    if (!el || typeof el.closest !== "function") {
+        return false;
+    }
+    return Boolean(el.closest(".b3-menu, .b3-menu__submenu, .de-touch-menu-shield"));
+}
+
+function bindMenuOutsideDismiss(menu: Menu, targetDoc: Document | null, onClosed: () => void): () => void {
+    const rawEl = (menu as {element?: HTMLElement} | null | undefined)?.element;
+    const doc = targetDoc ?? rawEl?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    if (!doc || typeof doc.addEventListener !== "function") {
+        return () => {};
+    }
+
+    const resolveMenuEl = (): HTMLElement | null => {
+        const cur = (menu as {element?: HTMLElement} | null | undefined)?.element;
+        if (cur) {
+            return cur;
+        }
+        return typeof doc.getElementById === "function" ? doc.getElementById("commonMenu") : null;
+    };
+
+    let disposed = false;
+    const dismiss = (): void => {
+        if (disposed) {
+            return;
+        }
+        cleanup();
+        onClosed();
+        try {
+            menu.close();
+        } catch {
+            // 忽略宿主菜单已卸载导致的关闭异常
+        }
+    };
+
+    const onOutsidePointer = (ev: Event): void => {
+        const menuEl = resolveMenuEl();
+        if (menuEl?.classList?.contains("fn__none")) {
+            cleanup();
+            onClosed();
+            return;
+        }
+        if (isTargetInsideAnyMenu(ev.target as Node | null, menuEl)) {
+            return;
+        }
+        dismiss();
+    };
+
+    const onKeyDown = (ev: Event): void => {
+        if ((ev as KeyboardEvent).key === "Escape") {
+            dismiss();
+        }
+    };
+
+    const onOutsideWheel = (ev: Event): void => {
+        const menuEl = resolveMenuEl();
+        if (menuEl?.classList?.contains("fn__none")) {
+            cleanup();
+            onClosed();
+            return;
+        }
+        if (isTargetInsideAnyMenu(ev.target as Node | null, menuEl)) {
+            return;
+        }
+        dismiss();
+    };
+
+    // 在捕获阶段监听外部点击/按下/滚轮/Esc，彻底避免子元素 stopPropagation 阻断菜单关闭
+    doc.addEventListener("pointerdown", onOutsidePointer, true);
+    doc.addEventListener("mousedown", onOutsidePointer, true);
+    doc.addEventListener("click", onOutsidePointer, true);
+    doc.addEventListener("keydown", onKeyDown, true);
+    doc.addEventListener("wheel", onOutsideWheel, {capture: true, passive: true});
+
+    const cleanup = (): void => {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        doc.removeEventListener("pointerdown", onOutsidePointer, true);
+        doc.removeEventListener("mousedown", onOutsidePointer, true);
+        doc.removeEventListener("click", onOutsidePointer, true);
+        doc.removeEventListener("keydown", onKeyDown, true);
+        doc.removeEventListener("wheel", onOutsideWheel, true);
+    };
+    return cleanup;
+}
+
 /**
  * 修正思源原生菜单在鼠标移出条目、悬停到分隔线/只读快捷栏或离开菜单后
  * `.b3-menu__item--current` 高亮状态与 `.b3-menu__item--show` 子菜单常显残留的问题。
@@ -119,13 +229,39 @@ export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | obje
     return cleanup;
 }
 
-export function createTrackedMenu(menuId: string): Menu {
+export function createTrackedMenu(menuId: string, targetDoc?: Document | null): Menu {
+    closeAllTrackedMenus();
     let cleanupHover: (() => void) | null = null;
-    const menu = new Menu(menuId, () => {
+    let cleanupDismiss: (() => void) | null = null;
+    let handle: TrackedMenuHandle | null = null;
+
+    const detachAll = (): void => {
         cleanupHover?.();
         cleanupHover = null;
+        cleanupDismiss?.();
+        cleanupDismiss = null;
+        if (handle) {
+            activeTrackedMenus.delete(handle);
+        }
+    };
+
+    const menu = new Menu(menuId, () => {
+        detachAll();
     });
+    handle = {
+        menu,
+        close: () => {
+            detachAll();
+            try {
+                menu.close();
+            } catch {
+                // 忽略重复关闭异常
+            }
+        },
+    };
+    activeTrackedMenus.add(handle);
     cleanupHover = bindMenuHoverCleanup(menu);
+    cleanupDismiss = bindMenuOutsideDismiss(menu, targetDoc ?? null, detachAll);
     return menu;
 }
 
@@ -229,7 +365,7 @@ export function openPopupMenuAtElement(
 ): void {
     const doc = getSafeDoc(anchor.ownerDocument);
     const rect = anchor.getBoundingClientRect();
-    const menu = createTrackedMenu(menuId);
+    const menu = createTrackedMenu(menuId, doc);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();
@@ -245,9 +381,14 @@ export function openPopupMenuAtElement(
     });
 }
 
-export function createSimpleMenu(menuId: string, items: IMenu[], position: {x: number; y: number}): void {
-    const doc = getSafeDoc();
-    const menu = createTrackedMenu(menuId);
+export function createSimpleMenu(
+    menuId: string,
+    items: IMenu[],
+    position: {x: number; y: number},
+    targetDoc?: Document | null,
+): void {
+    const doc = getSafeDoc(targetDoc ?? undefined);
+    const menu = createTrackedMenu(menuId, doc);
     for (const item of items) {
         if (item.type === "separator") {
             menu.addSeparator();

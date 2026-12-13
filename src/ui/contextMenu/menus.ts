@@ -483,7 +483,7 @@ export function showEntryContextMenu(
         return;
     }
 
-    const menu = createTrackedMenu("docs-explorer-entry-menu");
+    const menu = createTrackedMenu("docs-explorer-entry-menu", doc);
     const builder = new SafeMenuBuilder(menu, doc);
     const single = selectedEntries.length === 1 ? selectedEntries[0] : null;
     const allDocs = selectedEntries.every((e) => e.kind === "doc");
@@ -586,9 +586,10 @@ export function showBlankContextMenu(
         groupBy: GroupBy;
     },
     actions: ContextMenuActions,
+    targetDoc?: Document,
 ): void {
-    const doc = getSafeDoc();
-    const menu = createTrackedMenu("docs-explorer-blank-menu");
+    const doc = getSafeDoc(targetDoc);
+    const menu = createTrackedMenu("docs-explorer-blank-menu", doc);
     const builder = new SafeMenuBuilder(menu, doc);
 
     if (actions.canCreateDoc()) {

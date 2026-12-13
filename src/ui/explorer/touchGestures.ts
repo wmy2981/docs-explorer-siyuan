@@ -338,6 +338,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
                     groupBy: tab.groupBy,
                 },
                 ctx.buildContextMenuActions(),
+                ctx.doc,
             );
         }
     };

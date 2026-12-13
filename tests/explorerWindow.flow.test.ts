@@ -1382,4 +1382,39 @@ describe("ExplorerWindow user interaction flows", () => {
         const docTabIcon = tabs[1].querySelector<HTMLElement>(".de-tabbar__node-icon");
         expect(docTabIcon?.textContent).toContain("📄");
     });
+
+    it("右键菜单打开后，选中其他文档、滚轮滚动外部或按 Esc 均自动关闭菜单", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+
+        // 1) 右键打开 folderRow 菜单后，左键选中 leafRow，菜单必须立即关闭
+        folderRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 40}));
+        expect(mockMenus).toHaveLength(1);
+        const firstMenu = mockMenus[0];
+        leafRow.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));
+        leafRow.click();
+        expect(firstMenu.close).toHaveBeenCalledTimes(1);
+        expect(leafRow.classList.contains("is-selected")).toBe(true);
+
+        // 2) 再次打开菜单后，在菜单外按 Escape 也自动关闭
+        mockMenus.length = 0;
+        leafRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 60}));
+        expect(mockMenus).toHaveLength(1);
+        document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+
+        // 3) 再次打开菜单后，在菜单外触发滚轮滚动也自动关闭
+        mockMenus.length = 0;
+        leafRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 60}));
+        expect(mockMenus).toHaveLength(1);
+        container.dispatchEvent(new Event("wheel", {bubbles: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+    });
 });

@@ -545,6 +545,7 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
                 groupBy: tab.groupBy,
             },
             ctx.buildContextMenuActions(),
+            ctx.doc,
         );
     });
 

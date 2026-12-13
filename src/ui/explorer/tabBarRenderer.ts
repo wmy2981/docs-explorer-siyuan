@@ -3,7 +3,7 @@ import * as api from "../../api/siyuanApi";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
 import {copyPlainText, createSvgIcon, renderFileTreeIconElement} from "../../utils/format";
-import {createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
+import {closeAllTrackedMenus, createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
 
 const MAX_CLOSED_TAB_HISTORY = 20;
@@ -16,6 +16,7 @@ function recordClosedTabLocation(ctx: ExplorerContext, location: ExplorerLocatio
 }
 
 function finalizeTabMutation(ctx: ExplorerContext, nextActiveId: string, switchedTab: boolean): void {
+    closeAllTrackedMenus();
     ctx.cancelSearchDebounce();
     ctx.activeTabId = nextActiveId;
     if (switchedTab) {
@@ -115,7 +116,7 @@ function openSingleTabContextMenu(ctx: ExplorerContext, tab: ExplorerTabState, p
     if (idx < 0) {
         return;
     }
-    const menu = createTrackedMenu("docs-explorer-tab-menu");
+    const menu = createTrackedMenu("docs-explorer-tab-menu", ctx.doc);
     const builder = new SafeMenuBuilder(menu, ctx.doc);
 
     builder.addItem({
@@ -231,7 +232,7 @@ function openSingleTabContextMenu(ctx: ExplorerContext, tab: ExplorerTabState, p
 }
 
 function openTabBarBlankContextMenu(ctx: ExplorerContext, position: {x: number; y: number}): void {
-    const menu = createTrackedMenu("docs-explorer-tabbar-menu");
+    const menu = createTrackedMenu("docs-explorer-tabbar-menu", ctx.doc);
     const builder = new SafeMenuBuilder(menu, ctx.doc);
 
     if (ctx.settings.showTabBar) {
@@ -580,6 +581,7 @@ export function activateExplorerTab(ctx: ExplorerContext, tabId: string): void {
     if (ctx.activeTabId === tabId) {
         return;
     }
+    closeAllTrackedMenus();
     ctx.cancelSearchDebounce();
     ctx.activeTabId = tabId;
     ctx.pendingContentTransition = "tab";
