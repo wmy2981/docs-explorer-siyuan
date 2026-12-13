@@ -1483,4 +1483,45 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
         expect(document.documentElement.classList.contains("de-menu-open")).toBe(false);
     });
+
+    it("页签栏下拉切换按钮展示全部页签并支持一键切换与关闭", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        explorer.openNewExplorerTab({kind: "home"});
+        explorer.openNewExplorerTab({kind: "workspace"});
+        await flushAsync(20);
+
+        const moreBtn = container.querySelector<HTMLButtonElement>(".de-tabbar__more")!;
+        expect(moreBtn).not.toBeNull();
+
+        mockMenus.length = 0;
+        moreBtn.click();
+        expect(mockMenus).toHaveLength(1);
+        const listMenu = mockMenus[0];
+        expect(listMenu.items).toHaveLength(3);
+        expect(listMenu.items.map((item) => item.label)).toEqual(["Notes", en.home, en.workspace]);
+        expect(listMenu.items[2].current).toBe(true);
+
+        // 点击第一项应切换到 Notes 页签
+        listMenu.items[0].element?.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        await flushAsync(20);
+        const tabsAfterSwitch = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabsAfterSwitch[0].classList.contains("de-tabbar__tab--active")).toBe(true);
+
+        // 点击第二项的关闭按钮应关闭对应页签
+        mockMenus.length = 0;
+        container.querySelector<HTMLButtonElement>(".de-tabbar__more")!.click();
+        const secondItemEl = mockMenus[0].items[1].element!;
+        const actionBtn = document.createElement("span");
+        actionBtn.className = "b3-menu__action";
+        secondItemEl.appendChild(actionBtn);
+        actionBtn.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+    });
 });

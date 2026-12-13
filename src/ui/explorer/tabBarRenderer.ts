@@ -2,7 +2,7 @@ import {showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
-import {copyPlainText, createSvgIcon, renderFileTreeIconElement} from "../../utils/format";
+import {copyPlainText, createSvgIcon, escapeHtml, renderFileTreeIconElement} from "../../utils/format";
 import {closeAllTrackedMenus, createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
 
@@ -282,6 +282,67 @@ function openTabBarBlankContextMenu(ctx: ExplorerContext, position: {x: number; 
     menu.open(position);
 }
 
+/** 参考思源原生页签栏下拉菜单，展示全部已打开页签并支持一键切换与关闭。 */
+function openTabListMenu(ctx: ExplorerContext, anchor: HTMLElement): void {
+    if (ctx.tabs.length === 0) {
+        return;
+    }
+    const menu = createTrackedMenu("docs-explorer-tab-list", ctx.doc);
+    const builder = new SafeMenuBuilder(menu, ctx.doc);
+    const missingDocIds: string[] = [];
+    const canClose = ctx.tabs.length > 1;
+
+    for (const tab of ctx.tabs) {
+        const title = ctx.getTabTitle(tab);
+        const isActive = tab.id === ctx.activeTabId;
+        const isNodeLoc = tab.location.kind === "notebook" || tab.location.kind === "doc";
+        let iconHTML: string | undefined;
+        let icon: string | undefined;
+        if (isNodeLoc) {
+            const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
+            iconHTML = `<span class="b3-menu__icon de-tabbar__menu-icon">${iconEl.outerHTML}</span>`;
+        } else {
+            icon = getLocationIcon(tab.location);
+        }
+
+        builder.addRawItem({
+            label: escapeHtml(title),
+            icon,
+            iconHTML,
+            current: isActive,
+            action: canClose ? "iconCloseRound" : undefined,
+            bind: canClose
+                ? (element) => {
+                      element.addEventListener("click", (ev) => {
+                          const target = ev.target as Element | null;
+                          if (target?.closest?.(".b3-menu__action")) {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              ctx.closeExplorerTab(tab.id);
+                              menu.close();
+                              return;
+                          }
+                          ev.preventDefault();
+                          ev.stopPropagation();
+                          ctx.activateExplorerTab(tab.id);
+                          menu.close();
+                      });
+                  }
+                : undefined,
+            click: canClose ? undefined : () => ctx.activateExplorerTab(tab.id),
+        });
+    }
+
+    hydrateMissingTabDocIcons(ctx, missingDocIds);
+    const rect = anchor.getBoundingClientRect();
+    menu.open({
+        x: rect.left,
+        y: rect.bottom + 4,
+        w: rect.width,
+        h: rect.height,
+    });
+}
+
 function buildTabIconElement(ctx: ExplorerContext, tab: ExplorerTabState, missingDocIds: string[]): HTMLElement | SVGSVGElement {
     const loc = tab.location;
     if (loc.kind === "notebook") {
@@ -385,6 +446,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
     const tabsStrip = ctx.doc.createElement("div");
     tabsStrip.className = "de-tabbar__strip";
     let addBtn: HTMLButtonElement | null = null;
+    let moreBtn: HTMLButtonElement | null = null;
     let activeTabEl: HTMLElement | null = null;
 
     if (showTabs) {
@@ -448,6 +510,17 @@ export function renderTabBar(ctx: ExplorerContext): void {
         addBtn.addEventListener("click", () => {
             ctx.openNewExplorerTab(ctx.getDefaultLocation());
         });
+
+        moreBtn = ctx.doc.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "de-tabbar__more";
+        moreBtn.title = ctx.t("switchTab");
+        moreBtn.setAttribute("aria-label", ctx.t("switchTab"));
+        moreBtn.appendChild(createSvgIcon(ctx.doc, "iconDown", "de-tabbar__more-icon"));
+        moreBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            openTabListMenu(ctx, moreBtn!);
+        });
         tabsStrip.addEventListener(
             "wheel",
             (ev) => {
@@ -476,6 +549,9 @@ export function renderTabBar(ctx: ExplorerContext): void {
     ctx.tabbarEl.appendChild(tabsStrip);
     if (addBtn) {
         ctx.tabbarEl.appendChild(addBtn);
+    }
+    if (moreBtn) {
+        ctx.tabbarEl.appendChild(moreBtn);
     }
 
     // 弹性空白拖动手柄：浮窗模式使用思源 resize__move，独立原生窗口使用 -webkit-app-region: drag
