@@ -161,7 +161,7 @@ export function renderNavBar(ctx: ExplorerContext): void {
     const upBtn = createNavButton(ctx, "iconUp", ctx.t("upLevel"), !parentLoc, () => {
         ctx.goUp();
     });
-    const refreshBtn = createNavButton(ctx, "iconRefresh", ctx.t("refresh"), false, () => {
+    const refreshBtn = createNavButton(ctx, "iconRefresh", `${ctx.t("refresh")} (F5)`, false, () => {
         void ctx.refreshActiveTab();
     });
 

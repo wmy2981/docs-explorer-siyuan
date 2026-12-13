@@ -23,7 +23,7 @@
   "forward": "Forward (Alt+Right)",
   "history": "Recent locations",
   "upLevel": "Up one level (Alt+Up)",
-  "refresh": "Refresh (F5)",
+  "refresh": "Refresh",
   "addressPlaceholder": "Enter path like /Notebook/Doc or press Esc",
   "searchPlaceholder": "Search ${scope}...",
   "searchScopeAll": "all documents",

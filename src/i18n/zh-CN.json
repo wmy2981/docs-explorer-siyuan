@@ -23,7 +23,7 @@
   "forward": "前进 (Alt+→)",
   "history": "最近浏览位置",
   "upLevel": "上一级 (Alt+↑)",
-  "refresh": "刷新 (F5)",
+  "refresh": "刷新",
   "addressPlaceholder": "输入路径，如 /笔记本名称/文档路径，或按 Esc 取消",
   "searchPlaceholder": "搜索 ${scope}...",
   "searchScopeAll": "全部文档",

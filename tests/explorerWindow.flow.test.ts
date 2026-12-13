@@ -1228,7 +1228,7 @@ describe("ExplorerWindow user interaction flows", () => {
         const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
         leafRow.click();
         vi.mocked(openTab).mockClear();
-        const refreshBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.refresh}"]`)!;
+        const refreshBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.refresh} (F5)"]`)!;
         refreshBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
         expect(openTab).not.toHaveBeenCalled();
 
