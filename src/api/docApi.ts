@@ -239,11 +239,15 @@ function assertDuplicateDocPayload(data: DuplicateDocPayload | null | undefined,
 /** 检测指定文档路径下是否存在子文档（用于 SQL 视图条目缺省 `subFileCount` 时的兜底校验）。 */
 export async function hasChildDocs(notebookId: string, docPath: string): Promise<boolean> {
     try {
-        const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
-            notebook: notebookId,
-            path: normalizeDocPath(docPath),
-            showHidden: true,
-        });
+        const data = await postApi<{files?: Array<FileTreeFile | null>}>(
+            "/api/filetree/listDocsByPath",
+            {
+                notebook: notebookId,
+                path: normalizeDocPath(docPath),
+                showHidden: true,
+            },
+            {silent: true},
+        );
         return (data?.files ?? []).some((file) => Boolean(file?.id));
     } catch {
         return false;
@@ -260,12 +264,16 @@ interface DocSubtreeSnapshot {
 /** 列出指定目录（笔记本根目录或父文档）当前已有的直接子文档标题集合。 */
 async function listDirectChildTitles(notebookId: string, parentPath: string): Promise<Set<string> | null> {
     try {
-        const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
-            notebook: notebookId,
-            path: normalizeDocPath(parentPath),
-            ignoreMaxListHint: true,
-            showHidden: true,
-        });
+        const data = await postApi<{files?: Array<FileTreeFile | null>}>(
+            "/api/filetree/listDocsByPath",
+            {
+                notebook: notebookId,
+                path: normalizeDocPath(parentPath),
+                ignoreMaxListHint: true,
+                showHidden: true,
+            },
+            {silent: true},
+        );
         if (!data || !Array.isArray(data.files)) {
             return null;
         }
@@ -363,8 +371,9 @@ export async function duplicateDoc(
 ): Promise<{id: string; notebook: string; path: string; hPath: string; childrenSkipped: boolean}> {
     if (hasChildren) {
         try {
+            // 静默尝试 duplicateDocTree，避免内核校验报 invalid or duplicate source block ID 时触发宿主全局报错弹窗
             const treeData = assertDuplicateDocPayload(
-                await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDocTree", {id}),
+                await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDocTree", {id}, {silent: true}),
                 "/api/filetree/duplicateDocTree",
             );
             return {...treeData, childrenSkipped: false};

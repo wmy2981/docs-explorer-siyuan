@@ -592,5 +592,9 @@ describe("siyuanApi wrappers", () => {
             {id: "dup-3", title: "GrandChild"},
             {id: "dup-1", title: "Parent"},
         ]);
+
+        // duplicateDocTree 必须以 process=false 静默调用，防止内核报 invalid or duplicate source block ID 时弹宿主全局错误提示
+        const dupTreeCall = mockFetchSyncPost.mock.calls.find(([ep]) => ep === "/api/filetree/duplicateDocTree");
+        expect(dupTreeCall).toEqual(["/api/filetree/duplicateDocTree", {id: "p1"}, undefined, false]);
     });
 });

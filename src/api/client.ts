@@ -20,12 +20,25 @@ export type ApiResponse<T> = {
     data: T;
 };
 
-export async function postApi<T>(url: string, data?: Record<string, unknown>): Promise<T> {
+export interface PostApiOptions {
+    /** 为 true 时传 process=false 给思源 fetchSyncPost，避免降级探测接口失败时触发宿主全局红色报错提示。 */
+    silent?: boolean;
+}
+
+export async function postApi<T>(
+    url: string,
+    data?: Record<string, unknown>,
+    options?: PostApiOptions,
+): Promise<T> {
     const syncPost = fetchSyncPost as unknown as (
         endpoint: string,
         payload?: Record<string, unknown>,
+        headers?: Record<string, string>,
+        process?: boolean,
     ) => Promise<ApiResponse<T> | undefined>;
-    const res = await syncPost(url, data ?? {});
+    const res = options?.silent
+        ? await syncPost(url, data ?? {}, undefined, false)
+        : await syncPost(url, data ?? {});
     if (!res || typeof res.code !== "number") {
         throw new Error(`Invalid response from ${url}`);
     }
