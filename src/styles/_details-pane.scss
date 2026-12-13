@@ -171,6 +171,20 @@
     }
 }
 
+.de-inline-code {
+    display: inline-block;
+    max-width: 100%;
+    padding: 1px 5px;
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    font-family: var(--b3-font-family-code);
+    background-color: var(--b3-protyle-code-background, var(--b3-theme-background));
+    border-radius: var(--b3-border-radius-s);
+    word-break: break-all;
+    user-select: text;
+}
+
 .de-tag-chip {
     display: inline-block;
     padding: 1px 6px;

@@ -362,28 +362,36 @@ export async function openNotebookPropertiesDialog(ctx: ExplorerContext, noteboo
     if (body) {
         const dl = ctx.doc.createElement("dl");
         dl.className = "de-details__props";
-        const pairs: Array<[string, string]> = [
-            [ctx.t("colName"), conf?.name || nb?.name || notebookName],
-            [ctx.t("detailsDocId"), notebookId],
-            [
-                ctx.t("propStatus"),
-                ctx.t(conf?.closed ?? nb?.closed ? "propStatusClosed" : "propStatusOpen"),
-            ],
-            [
-                ctx.t("propEncrypted"),
-                ctx.t(nb?.encrypted ? "propYes" : "propNo"),
-            ],
-            [ctx.t("propRefSavePath"), conf?.refCreateSavePath || ""],
-            [ctx.t("propDailyNotePath"), conf?.dailyNoteSavePath || ""],
+        const pairs: Array<{label: string; value: string; code?: boolean}> = [
+            {label: ctx.t("colName"), value: conf?.name || nb?.name || notebookName},
+            {label: ctx.t("detailsDocId"), value: notebookId, code: true},
+            {
+                label: ctx.t("propStatus"),
+                value: ctx.t(conf?.closed ?? nb?.closed ? "propStatusClosed" : "propStatusOpen"),
+            },
+            {
+                label: ctx.t("propEncrypted"),
+                value: ctx.t(nb?.encrypted ? "propYes" : "propNo"),
+            },
+            {label: ctx.t("propRefSavePath"), value: conf?.refCreateSavePath || "", code: true},
+            {label: ctx.t("propDailyNotePath"), value: conf?.dailyNoteSavePath || "", code: true},
         ];
-        for (const [k, v] of pairs) {
-            if (!v) {
+        for (const item of pairs) {
+            if (!item.value) {
                 continue;
             }
             const dt = ctx.doc.createElement("dt");
-            dt.textContent = k;
+            dt.textContent = item.label;
             const dd = ctx.doc.createElement("dd");
-            dd.textContent = v;
+            if (item.code) {
+                const codeEl = ctx.doc.createElement("code");
+                codeEl.className = "fn__code de-inline-code";
+                codeEl.textContent = item.value;
+                dd.appendChild(codeEl);
+            } else {
+                dd.textContent = item.value;
+            }
+            dd.title = item.value;
             dl.append(dt, dd);
         }
         body.appendChild(dl);

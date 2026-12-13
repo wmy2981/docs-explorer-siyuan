@@ -173,34 +173,41 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
     propList.className = "de-details__props";
 
     const detail = matchedDetail;
-    const rows: Array<[string, string]> =
+    const rows: Array<{label: string; value: string; code?: boolean}> =
         entry.kind === "notebook"
             ? [
-                [ctx.t("detailsNotebook"), entry.notebookName],
-                [ctx.t("detailsDocId"), entry.id],
+                {label: ctx.t("detailsNotebook"), value: entry.notebookName},
+                {label: ctx.t("detailsDocId"), value: entry.id, code: true},
             ]
             : [
-                [ctx.t("detailsNotebook"), detail?.notebookName || entry.notebookName],
-                [ctx.t("detailsPath"), detail?.hPath || entry.hPath],
-                [ctx.t("detailsModified"), detail?.hMtime || entry.hMtime],
-                [ctx.t("detailsCreated"), detail?.hCtime || entry.hCtime],
-                [ctx.t("colSubDocs"), String(detail?.subFileCount ?? entry.subFileCount)],
-                [ctx.t("detailsRefs"), detail ? String(detail.refCount) : "—"],
-                [ctx.t("detailsAlias"), detail?.alias || entry.alias],
-                [ctx.t("detailsBookmark"), detail?.bookmark || entry.bookmark],
-                [ctx.t("detailsMemo"), detail?.memo || entry.memo],
-                [ctx.t("detailsDocId"), entry.id],
+                {label: ctx.t("detailsNotebook"), value: detail?.notebookName || entry.notebookName},
+                {label: ctx.t("detailsPath"), value: detail?.hPath || entry.hPath},
+                {label: ctx.t("detailsModified"), value: detail?.hMtime || entry.hMtime},
+                {label: ctx.t("detailsCreated"), value: detail?.hCtime || entry.hCtime},
+                {label: ctx.t("colSubDocs"), value: String(detail?.subFileCount ?? entry.subFileCount)},
+                {label: ctx.t("detailsRefs"), value: detail ? String(detail.refCount) : "—"},
+                {label: ctx.t("detailsAlias"), value: detail?.alias || entry.alias},
+                {label: ctx.t("detailsBookmark"), value: detail?.bookmark || entry.bookmark},
+                {label: ctx.t("detailsMemo"), value: detail?.memo || entry.memo},
+                {label: ctx.t("detailsDocId"), value: entry.id, code: true},
             ];
 
-    for (const [k, v] of rows) {
-        if (!v) {
+    for (const row of rows) {
+        if (!row.value) {
             continue;
         }
         const dt = ctx.doc.createElement("dt");
-        dt.textContent = k;
+        dt.textContent = row.label;
         const dd = ctx.doc.createElement("dd");
-        dd.textContent = v;
-        dd.title = v;
+        if (row.code) {
+            const codeEl = ctx.doc.createElement("code");
+            codeEl.className = "fn__code de-inline-code";
+            codeEl.textContent = row.value;
+            dd.appendChild(codeEl);
+        } else {
+            dd.textContent = row.value;
+        }
+        dd.title = row.value;
         propList.append(dt, dd);
     }
 
