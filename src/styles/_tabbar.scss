@@ -1,0 +1,239 @@
+/* ==================== 1. 顶部多标签栏（对齐思源原生表面与标签样式） ==================== */
+.de-tabbar {
+    display: flex;
+    align-items: center;
+    height: 36px;
+    padding: 4px 8px 0;
+    background-color: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    flex-shrink: 0;
+    gap: 4px;
+
+    &__strip {
+        display: flex;
+        align-items: flex-end;
+        flex: 0 1 auto;
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: auto;
+        touch-action: pan-x;
+        -webkit-overflow-scrolling: touch;
+        gap: 4px;
+        overflow-x: auto;
+        scrollbar-width: none;
+
+        &::-webkit-scrollbar {
+            display: none;
+        }
+    }
+
+    &__drag {
+        flex: 1 1 24px;
+        min-width: 16px;
+        height: 100%;
+        cursor: default;
+    }
+
+    &__window-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 8px;
+        font-weight: 500;
+        font-size: 13px;
+        color: var(--b3-theme-on-background);
+    }
+
+    &__tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        min-width: 104px;
+        max-width: 210px;
+        padding: 0 8px 0 10px;
+        border-radius: var(--b3-border-radius) var(--b3-border-radius) 0 0;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out),
+            border-color var(--de-dur-fast) var(--de-ease-out),
+            transform var(--de-dur-fast) var(--de-ease-out);
+        flex: 0 1 170px;
+        position: relative;
+
+        &--enter {
+            animation: deTabEnter var(--de-dur-normal) var(--de-ease-spring);
+        }
+
+        &:hover {
+            background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
+        }
+
+        &--active {
+            background-color: var(--b3-theme-background);
+            color: var(--b3-theme-on-background);
+            font-weight: 500;
+            position: relative;
+            margin-bottom: -1px;
+            padding-bottom: 1px;
+            border: 1px solid var(--b3-border-color);
+            border-bottom-color: var(--b3-theme-background);
+
+            &:hover {
+                background-color: var(--b3-theme-background);
+            }
+        }
+    }
+
+    &__icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+        color: var(--b3-theme-on-surface);
+    }
+
+    &__title {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13px;
+    }
+
+    &__close,
+    &__add,
+    &__win-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: none;
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        border-radius: var(--b3-border-radius);
+        padding: 0;
+        flex-shrink: 0;
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out),
+            transform var(--de-dur-fast) var(--de-ease-out);
+
+        &:hover {
+            background-color: var(--b3-list-icon-hover);
+            color: var(--b3-theme-on-background);
+        }
+
+        &:active {
+            transform: scale(0.93);
+        }
+    }
+
+    &__close {
+        width: 20px;
+        height: 20px;
+    }
+
+    &__close-icon {
+        display: block;
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+
+    &__add {
+        width: 28px;
+        height: 28px;
+        margin-bottom: 2px;
+    }
+
+    &__add-icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+
+    &__controls {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding-bottom: 2px;
+        flex-shrink: 0;
+    }
+
+    &__win-btn {
+        width: 28px;
+        height: 28px;
+
+        &--active {
+            color: var(--b3-theme-primary);
+            background-color: var(--b3-theme-primary-lightest);
+
+            &:hover {
+                color: var(--b3-theme-primary);
+                background-color: var(--b3-theme-primary-lighter);
+            }
+        }
+
+        &--close:hover {
+            background-color: var(--b3-theme-error);
+            color: var(--b3-theme-on-error);
+        }
+    }
+
+    &__overlay-spacer {
+        width: var(--de-wco-right, 138px);
+        flex-shrink: 0;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    &--native {
+        height: 38px;
+        -webkit-app-region: drag;
+
+        .de-tabbar__tab,
+        .de-tabbar__close,
+        .de-tabbar__add,
+        .de-tabbar__controls,
+        .de-tabbar__win-btn,
+        button,
+        input {
+            -webkit-app-region: no-drag;
+        }
+    }
+
+    &--native-overlay {
+        padding-right: 0;
+    }
+
+    &--native-mac {
+        padding-left: var(--b3-toolbar-left-mac, 76px);
+    }
+
+    &__win-icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+
+        &--max {
+            width: 12px;
+            height: 12px;
+        }
+    }
+}
+
+body.body--fullscreen .de-tabbar--native-mac {
+    padding-left: 8px;
+}

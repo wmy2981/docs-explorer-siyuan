@@ -1,0 +1,182 @@
+/* ==================== 6. 右侧详情预览窗格 ==================== */
+.de-details {
+    flex-shrink: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 14px;
+    background-color: var(--b3-theme-surface);
+    display: flex;
+    flex-direction: column;
+    transition:
+        width var(--de-dur-pane) var(--de-ease-out),
+        padding var(--de-dur-pane) var(--de-ease-out),
+        opacity var(--de-dur-normal) var(--de-ease-out);
+
+    &.is-collapsed {
+        width: 0 !important;
+        min-width: 0 !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        visibility: hidden;
+    }
+
+    &__inner {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+
+    &__body--enter {
+        animation: deDetailsFade var(--de-dur-normal) var(--de-ease-out);
+    }
+
+    &__empty,
+    &__multi {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        min-height: 220px;
+        gap: 10px;
+        color: var(--b3-theme-on-surface);
+        padding: 12px;
+        font-size: 13px;
+    }
+
+    &__empty-icon,
+    &__hero-icon {
+        display: block;
+        width: 40px;
+        height: 40px;
+        flex-shrink: 0;
+        fill: currentColor;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    &__muted {
+        margin: 0;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface-light);
+    }
+
+    &__header {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: 6px;
+        padding-bottom: 12px;
+        border-bottom: 1px solid var(--b3-border-color);
+    }
+
+    &__hero {
+        width: 52px;
+        height: 52px;
+        font-size: 38px;
+
+        .de-item-icon__svg {
+            width: 40px;
+            height: 40px;
+        }
+
+        .de-item-icon__img {
+            width: 46px;
+            height: 46px;
+        }
+    }
+
+    &__title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        word-break: break-word;
+        color: var(--b3-theme-on-background);
+    }
+
+    &__subtitle {
+        font-size: 12px;
+        color: var(--b3-theme-on-surface);
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+        margin-top: 4px;
+    }
+
+    &__action-btn {
+        font-size: 12px;
+        padding: 4px 10px;
+    }
+
+    &__section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__section-title {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--b3-theme-on-surface);
+    }
+
+    &__props {
+        margin: 0;
+        display: grid;
+        grid-template-columns: 78px minmax(0, 1fr);
+        gap: 6px 8px;
+        font-size: 12.5px;
+
+        dt {
+            color: var(--b3-theme-on-surface-light);
+            white-space: nowrap;
+        }
+
+        dd {
+            margin: 0;
+            color: var(--b3-theme-on-background);
+            word-break: break-all;
+        }
+    }
+
+    &__tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+    }
+
+    &__preview-text {
+        padding: 10px;
+        border-radius: var(--b3-border-radius);
+        background-color: var(--b3-theme-background);
+        border: 1px solid var(--b3-border-color);
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: var(--b3-theme-on-background);
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 260px;
+        overflow-y: auto;
+        user-select: text;
+    }
+}
+
+.de-tag-chip {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: var(--b3-border-radius-s);
+    background-color: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+}
