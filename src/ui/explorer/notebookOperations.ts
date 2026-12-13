@@ -79,34 +79,140 @@ export function openConfirmDialog(ctx: ExplorerContext, options: {
     dialog.element.focus({preventScroll: true});
 }
 
+/**
+ * 兼容思源 3.1.0+ 的单行输入对话框（优先调用宿主 `openInputDialog`，缺失时降级为原生 `Dialog`），
+ * 并内置防连点/重复提交保护。
+ */
+export function openSafeInputDialog(
+    ctx: ExplorerContext,
+    options: {
+        title: string;
+        value: string;
+        onConfirm: (value: string, dialog: Dialog) => Promise<void> | void;
+    },
+): void {
+    let pending = false;
+    const runConfirm = (value: string, dialog: Dialog): void => {
+        if (pending) {
+            return;
+        }
+        pending = true;
+        void Promise.resolve(options.onConfirm(value, dialog)).finally(() => {
+            pending = false;
+        });
+    };
+
+    if (typeof openInputDialog === "function") {
+        openInputDialog({
+            title: options.title,
+            value: options.value,
+            onConfirm: (value, dialog) => {
+                runConfirm(value, dialog);
+            },
+        });
+        return;
+    }
+
+    const dialog = new Dialog({
+        title: options.title,
+        width: "480px",
+        beforeClose: () => !pending,
+        content: `<div class="b3-dialog__content"><input class="b3-text-field fn__block" spellcheck="false" id="deFallbackInput"></div>
+<div class="b3-dialog__action de-dialog-action">
+<button type="button" class="b3-button b3-button--cancel b3-button--focus-visible" id="deFallbackInputCancel"></button>
+<div class="fn__space"></div>
+<button type="button" class="b3-button b3-button--text b3-button--focus-visible" id="deFallbackInputOk"></button>
+</div>`,
+    });
+
+    const inputEl = dialog.element.querySelector<HTMLInputElement>("#deFallbackInput");
+    const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deFallbackInputCancel");
+    const okBtn = dialog.element.querySelector<HTMLButtonElement>("#deFallbackInputOk");
+    if (inputEl) {
+        inputEl.value = options.value;
+        let composing = false;
+        inputEl.addEventListener("compositionstart", () => {
+            composing = true;
+        });
+        inputEl.addEventListener("compositionend", () => {
+            composing = false;
+        });
+        inputEl.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter" && !composing && !ev.isComposing) {
+                ev.preventDefault();
+                runConfirm(inputEl.value, dialog);
+            } else if (ev.key === "Escape" && !pending) {
+                ev.preventDefault();
+                dialog.destroy();
+            }
+        });
+    }
+    if (cancelBtn) {
+        cancelBtn.textContent = ctx.t("cancel");
+        cancelBtn.addEventListener("click", () => {
+            if (!pending) {
+                dialog.destroy();
+            }
+        });
+    }
+    if (okBtn) {
+        okBtn.textContent = ctx.t("confirm");
+        okBtn.addEventListener("click", () => {
+            runConfirm(inputEl?.value ?? "", dialog);
+        });
+    }
+    queueMicrotask(() => {
+        inputEl?.focus({preventScroll: true});
+        inputEl?.select();
+    });
+}
+
+function pruneClipboardByNotebooks(ctx: ExplorerContext, notebookIds: ReadonlySet<string>): void {
+    if (!ctx.clipboard || notebookIds.size === 0) {
+        return;
+    }
+    const remaining = ctx.clipboard.items.filter((item) => !notebookIds.has(item.notebookId));
+    ctx.clipboard = remaining.length > 0 ? {...ctx.clipboard, items: remaining} : null;
+}
+
 export async function openClosedNotebooks(ctx: ExplorerContext, entries: ExplorerEntry[]): Promise<void> {
     const closed = entries.filter((e) => e.kind === "notebook");
     if (closed.length === 0) {
         return;
     }
-    try {
-        for (const entry of closed) {
+    const opened: ExplorerEntry[] = [];
+    let firstError: unknown = null;
+    for (const entry of closed) {
+        try {
             await api.openNotebook(entry.notebookId);
+            opened.push(entry);
             ctx.undoManager.push({
                 kind: "open-notebook",
                 notebookId: entry.notebookId,
                 notebookName: entry.notebookName,
                 label: ctx.t("undoActionOpenNotebook", {name: entry.notebookName}),
             });
+        } catch (error) {
+            firstError = error;
+            break;
         }
+    }
+    if (opened.length > 0) {
         ctx.renderCommandBar();
         await ctx.reloadNotebooks();
-        if (closed.length === 1) {
+        ctx.invalidateNavTree(true);
+        if (!firstError && opened.length === 1 && closed.length === 1) {
             await ctx.navigateTo({
                 kind: "notebook",
-                notebookId: closed[0].notebookId,
-                notebookName: closed[0].notebookName,
+                notebookId: opened[0].notebookId,
+                notebookName: opened[0].notebookName,
             });
         } else {
             await ctx.loadTabContent(ctx.getActiveTab());
         }
-    } catch (error) {
-        showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+    }
+    if (firstError) {
+        showMessage(ctx.t("msgOperationFailed", {error: String(firstError)}), 5000, "error");
     }
 }
 
@@ -121,16 +227,30 @@ export function closeNotebooksWithConfirm(ctx: ExplorerContext, entries: Explore
         message: ctx.t("confirmCloseNotebook", {name: names}),
         confirmLabel: ctx.t("confirm"),
         onConfirm: async () => {
+            const closedIds = new Set<string>();
+            let firstError: unknown = null;
             for (const entry of targets) {
-                await api.closeNotebook(entry.notebookId);
-                ctx.undoManager.push({
-                    kind: "close-notebook",
-                    notebookId: entry.notebookId,
-                    notebookName: entry.name,
-                    label: ctx.t("undoActionCloseNotebook", {name: entry.name}),
-                });
+                try {
+                    await api.closeNotebook(entry.notebookId);
+                    closedIds.add(entry.notebookId);
+                    ctx.undoManager.push({
+                        kind: "close-notebook",
+                        notebookId: entry.notebookId,
+                        notebookName: entry.name,
+                        label: ctx.t("undoActionCloseNotebook", {name: entry.name}),
+                    });
+                } catch (error) {
+                    firstError = error;
+                    break;
+                }
             }
-            await ctx.refreshActiveTab();
+            if (closedIds.size > 0) {
+                pruneClipboardByNotebooks(ctx, closedIds);
+                await ctx.refreshActiveTab();
+            }
+            if (firstError) {
+                throw firstError;
+            }
         },
     });
 }
@@ -154,55 +274,68 @@ export function deleteNotebooksWithConfirm(ctx: ExplorerContext, entries: Explor
         confirmLabel: ctx.t("delete"),
         isDelete: true,
         onConfirm: async () => {
-            const deletedIds = new Set(targets.map((n) => n.notebookId));
+            const deletedIds = new Set<string>();
+            let firstError: unknown = null;
             for (const nb of targets) {
-                await api.removeNotebook(nb.notebookId);
-                ctx.expandedNotebookIds.delete(nb.notebookId);
-            }
-            ctx.navTreeState.clear();
-            const remainingPins = ctx.settings.pinnedItems.filter((p) => !deletedIds.has(p.notebookId));
-            if (remainingPins.length !== ctx.settings.pinnedItems.length) {
                 try {
-                    ctx.settings = await ctx.store.update({pinnedItems: remainingPins});
-                } catch {
-                    // 清理固定项失败不影响删除结果
+                    await api.removeNotebook(nb.notebookId);
+                    deletedIds.add(nb.notebookId);
+                    ctx.expandedNotebookIds.delete(nb.notebookId);
+                } catch (error) {
+                    firstError = error;
+                    break;
                 }
             }
-            await ctx.reloadNotebooks();
-            const tab = ctx.getActiveTab();
-            if (
-                (tab.location.kind === "notebook" || tab.location.kind === "doc")
-                && deletedIds.has(tab.location.notebookId)
-            ) {
-                await ctx.navigateTo({kind: "home"}, "back");
-            } else {
-                await ctx.loadTabContent(tab);
+            if (deletedIds.size > 0) {
+                pruneClipboardByNotebooks(ctx, deletedIds);
+                ctx.invalidateNavTree(true);
+                const remainingPins = ctx.settings.pinnedItems.filter((p) => !deletedIds.has(p.notebookId));
+                if (remainingPins.length !== ctx.settings.pinnedItems.length) {
+                    try {
+                        ctx.settings = await ctx.store.update({pinnedItems: remainingPins});
+                    } catch {
+                        // 清理固定项失败不影响删除结果
+                    }
+                }
+                await ctx.reloadNotebooks();
+                const tab = ctx.getActiveTab();
+                if (
+                    (tab.location.kind === "notebook" || tab.location.kind === "doc")
+                    && deletedIds.has(tab.location.notebookId)
+                ) {
+                    await ctx.navigateTo({kind: "home"}, "back");
+                } else {
+                    await ctx.loadTabContent(tab);
+                }
+                if (!firstError) {
+                    showMessage(ctx.t("msgNotebookDeleted", {count: deletedIds.size}), 2500);
+                }
             }
-            showMessage(ctx.t("msgNotebookDeleted", {count: targets.length}), 2500);
+            if (firstError) {
+                throw firstError;
+            }
         },
     });
 }
 
 export function promptCreateNotebook(ctx: ExplorerContext): void {
-    openInputDialog({
+    openSafeInputDialog(ctx, {
         title: ctx.t("promptNewNotebookTitle"),
         value: ctx.t("promptDefaultNotebookName"),
-        onConfirm: (value, dialog) => {
+        onConfirm: async (value, dialog) => {
             const name = value.trim();
             if (!name) {
                 showMessage(ctx.t("msgCannotRenameEmpty"), 3000, "error");
                 return;
             }
-            void (async () => {
-                try {
-                    await api.createNotebook(name);
-                    dialog.destroy();
-                    showMessage(ctx.t("msgCreatedNotebook", {name}), 2500);
-                    await ctx.refreshActiveTab();
-                } catch (error) {
-                    showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
-                }
-            })();
+            try {
+                await api.createNotebook(name);
+                dialog.destroy();
+                showMessage(ctx.t("msgCreatedNotebook", {name}), 2500);
+                await ctx.refreshActiveTab();
+            } catch (error) {
+                showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            }
         },
     });
 }
@@ -277,7 +410,10 @@ export async function openNotebookPropertiesDialog(ctx: ExplorerContext, noteboo
 
 export async function openNotebookConfigDialog(ctx: ExplorerContext, entry: ExplorerEntry): Promise<void> {
     const conf = await api.getNotebookConfRaw(entry.notebookId);
-    if (!conf || ctx.destroyed) {
+    if (ctx.destroyed) {
+        return;
+    }
+    if (!conf) {
         showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
         return;
     }

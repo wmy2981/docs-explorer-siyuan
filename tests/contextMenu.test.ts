@@ -388,6 +388,27 @@ describe("contextMenu builders", () => {
         const labels = entries.filter((e) => e.type === "item").map((e) => e.label);
         expect(labels).toContain("Undo: Rename Doc");
         expect(labels.indexOf("Undo: Rename Doc")).toBeLessThan(labels.indexOf("refresh"));
+
+        // 撤销标签含 HTML 特殊字符时必须转义，防止菜单项 XSS
+        menuInstances.length = 0;
+        showBlankContextMenu(
+            {x: 10, y: 20},
+            {
+                location: {kind: "home"},
+                viewMode: "details",
+                compactMode: false,
+                sortField: "sort",
+                sortOrder: "asc",
+                groupBy: "none",
+            },
+            makeActions({
+                canCreateDoc: () => false,
+                canUndo: () => true,
+                getUndoLabel: () => 'Undo: Rename "<img src=x onerror=alert(1)>"',
+            }),
+        );
+        const escapedLabels = menuInstances[0].entries.filter((e) => e.type === "item").map((e) => e.label);
+        expect(escapedLabels).toContain("Undo: Rename &quot;&lt;img src=x onerror=alert(1)&gt;&quot;");
     });
 
     it("adapts secondary open mode between tab (split-right) and dialog (new-window) without duplication", () => {

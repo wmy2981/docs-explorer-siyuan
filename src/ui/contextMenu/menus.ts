@@ -8,6 +8,7 @@ import type {
     ViewMode,
 } from "../../types";
 import {formatI18n} from "../settingsDialog";
+import {escapeHtml} from "../../utils/format";
 import {
     buildQuickActionBar,
     createTrackedMenu,
@@ -279,8 +280,9 @@ function populateSingleDocMenu(
             click: () => actions.onChangeIcon(single, position),
         });
     }
+    const isSingleEncrypted = Boolean(single.encrypted || actions.isEncrypted?.(single));
     builder.addSeparator();
-    if (!single.encrypted) {
+    if (!isSingleEncrypted) {
         builder.addItem({
             icon: "iconRiffCard",
             label: actions.t("flashcardReview"),
@@ -313,11 +315,13 @@ function populateSingleDocMenu(
         label: actions.t("importMenu"),
         submenu: buildImportSubmenu(single, actions),
     });
-    builder.addItem({
-        icon: "iconDownload",
-        label: actions.t("exportMenu"),
-        submenu: buildExportSubmenu([single], "doc", actions),
-    });
+    if (!isSingleEncrypted) {
+        builder.addItem({
+            icon: "iconDownload",
+            label: actions.t("exportMenu"),
+            submenu: buildExportSubmenu([single], "doc", actions),
+        });
+    }
     builder.addSeparator();
     builder.addItem({
         icon: "iconAttr",
@@ -348,12 +352,14 @@ function populateMultiDocsMenu(
         label: actions.t("moveTo"),
         click: () => actions.onMoveTo(docs),
     });
-    builder.addSeparator();
-    builder.addItem({
-        icon: "iconDownload",
-        label: actions.t("exportMenu"),
-        submenu: buildExportSubmenu(docs, "docs", actions),
-    });
+    if (!docs.some((doc) => doc.encrypted || actions.isEncrypted?.(doc))) {
+        builder.addSeparator();
+        builder.addItem({
+            icon: "iconDownload",
+            label: actions.t("exportMenu"),
+            submenu: buildExportSubmenu(docs, "docs", actions),
+        });
+    }
 }
 
 /** 打开条目的 Win11 风格右键菜单（顶部快捷图标栏 + 思源原生菜单项）。 */
@@ -511,7 +517,7 @@ export function showBlankContextMenu(
     builder.addSeparator();
     builder.addItem({
         icon: "iconUndo",
-        label: actions.getUndoLabel(),
+        label: escapeHtml(actions.getUndoLabel()),
         accelerator: "Ctrl+Z",
         disabled: !actions.canUndo(),
         click: () => actions.onUndo(),

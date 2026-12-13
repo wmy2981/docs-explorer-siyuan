@@ -10,6 +10,12 @@ export function bindSplitterResize(ctx: ExplorerContext, splitter: HTMLElement, 
         ev.stopPropagation();
     }, {passive: true});
 
+    let activeCleanup: (() => void) | null = null;
+    ctx.globalListeners.push(() => {
+        activeCleanup?.();
+        activeCleanup = null;
+    });
+
     const onPointerDown = (startEvent: PointerEvent): void => {
         if (startEvent.pointerType === "mouse" && startEvent.button !== 0) {
             return;
@@ -63,6 +69,9 @@ export function bindSplitterResize(ctx: ExplorerContext, splitter: HTMLElement, 
                 return;
             }
             finished = true;
+            if (activeCleanup === forceCleanup) {
+                activeCleanup = null;
+            }
             splitter.classList.remove("de-splitter--dragging");
             ctx.bodyEl?.classList.remove("de-body--resizing");
             try {
@@ -77,18 +86,25 @@ export function bindSplitterResize(ctx: ExplorerContext, splitter: HTMLElement, 
             ctx.doc.removeEventListener("pointercancel", cleanup);
             splitter.removeEventListener("lostpointercapture", cleanup);
 
-            if (latestWidth !== currentPaneWidth) {
+            if (!ctx.destroyed && latestWidth !== currentPaneWidth) {
                 const patch =
                     side === "left"
                         ? {navPaneWidth: Math.round(latestWidth)}
                         : {detailsPaneWidth: Math.round(latestWidth)};
                 void ctx.store.update(patch).then((next) => {
-                    ctx.settings = next;
+                    if (!ctx.destroyed) {
+                        ctx.settings = next;
+                    }
                 }).catch(() => {
-                    ctx.applyPaneWidths();
+                    if (!ctx.destroyed) {
+                        ctx.applyPaneWidths();
+                    }
                 });
             }
         };
+        const forceCleanup = (): void => cleanup();
+        activeCleanup?.();
+        activeCleanup = forceCleanup;
 
         ctx.doc.addEventListener("pointermove", onPointerMove, {passive: false});
         ctx.doc.addEventListener("pointerup", cleanup);
@@ -108,20 +124,23 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             target
             && (target.tagName === "INPUT"
                 || target.tagName === "TEXTAREA"
+                || target.tagName === "SELECT"
                 || target.isContentEditable);
 
         if (isInput) {
             return;
         }
 
-        const ctrl = event.ctrlKey || event.metaKey;
+        const isInteractiveButton = Boolean(target?.closest("button, a[href]"));
+        const ctrl = (event.ctrlKey || event.metaKey) && !event.altKey;
+        const plainCtrl = ctrl && !event.shiftKey;
 
-        if (event.key === "F5" || (ctrl && event.key.toLowerCase() === "r")) {
+        if (event.key === "F5" || (plainCtrl && event.key.toLowerCase() === "r")) {
             event.preventDefault();
             void ctx.refreshActiveTab();
             return;
         }
-        if (event.key === "F2") {
+        if (event.key === "F2" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
             const selected = ctx.getSelectedEntries();
             if (selected.length === 1) {
@@ -129,7 +148,7 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (event.key === "Delete") {
+        if (event.key === "Delete" && !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
             const docs = ctx.getSelectedEntries().filter((e) => e.kind === "doc");
             if (docs.length > 0) {
@@ -137,7 +156,7 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (event.altKey && event.key === "Enter") {
+        if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "Enter") {
             const selected = ctx.getSelectedEntries();
             if (selected.length === 1) {
                 event.preventDefault();
@@ -145,7 +164,7 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (event.key === "Enter") {
+        if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey && !isInteractiveButton) {
             const selected = ctx.getSelectedEntries();
             if (selected.length === 1) {
                 event.preventDefault();
@@ -153,43 +172,43 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            ctx.moveSelectionByDelta(event.key === "ArrowDown" ? 1 : -1, event.shiftKey);
-            return;
-        }
-        if (event.key === "Home" || event.key === "End") {
-            event.preventDefault();
-            ctx.moveSelectionToEdge(event.key === "Home" ? "first" : "last", event.shiftKey);
-            return;
-        }
-        if (event.key === "Backspace" || (event.altKey && event.key === "ArrowUp")) {
+        if (event.key === "Backspace" || (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowUp")) {
             event.preventDefault();
             ctx.goUp();
             return;
         }
-        if (event.altKey && event.key === "ArrowLeft") {
+        if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowLeft") {
             event.preventDefault();
             ctx.goBack();
             return;
         }
-        if (event.altKey && event.key === "ArrowRight") {
+        if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowRight") {
             event.preventDefault();
             ctx.goForward();
             return;
         }
-        if (ctrl && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+            event.preventDefault();
+            ctx.moveSelectionByDelta(event.key === "ArrowDown" ? 1 : -1, event.shiftKey);
+            return;
+        }
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "Home" || event.key === "End")) {
+            event.preventDefault();
+            ctx.moveSelectionToEdge(event.key === "Home" ? "first" : "last", event.shiftKey);
+            return;
+        }
+        if (plainCtrl && event.key.toLowerCase() === "z") {
             event.preventDefault();
             event.stopPropagation();
             void ctx.performUndo();
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "a") {
+        if (plainCtrl && event.key.toLowerCase() === "a") {
             event.preventDefault();
             ctx.selectAll();
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "c") {
+        if (plainCtrl && event.key.toLowerCase() === "c") {
             const docs = ctx.getSelectedEntries().filter((e) => e.kind === "doc");
             if (docs.length > 0) {
                 event.preventDefault();
@@ -197,7 +216,7 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "x") {
+        if (plainCtrl && event.key.toLowerCase() === "x") {
             const docs = ctx.getSelectedEntries().filter((e) => e.kind === "doc");
             if (docs.length > 0) {
                 event.preventDefault();
@@ -205,34 +224,34 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "v") {
+        if (plainCtrl && event.key.toLowerCase() === "v") {
             if (ctx.canPaste() && ctx.canCreateDocInCurrentLocation()) {
                 event.preventDefault();
                 void ctx.pasteItems();
             }
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "l") {
+        if (plainCtrl && event.key.toLowerCase() === "l") {
             event.preventDefault();
             ctx.editingAddress = true;
             ctx.editingAddressDraft = null;
             ctx.renderNavBar();
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "f") {
+        if (plainCtrl && event.key.toLowerCase() === "f") {
             event.preventDefault();
             ctx.searchInputEl?.focus();
             ctx.searchInputEl?.select();
             return;
         }
-        if (ctrl && event.key.toLowerCase() === "t") {
+        if (plainCtrl && event.key.toLowerCase() === "t") {
             event.preventDefault();
             ctx.openNewExplorerTab(ctx.getDefaultLocation());
             return;
         }
         if (
             (ctx.mode === "dialog" || ctx.mode === "window")
-            && ctrl
+            && plainCtrl
             && event.key.toLowerCase() === "w"
         ) {
             if (ctx.settings.showTabBar && ctx.tabs.length > 1) {
@@ -369,10 +388,15 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
         );
     });
 
-    // HTML5 拖拽移动（仅对文档开放）
+    // HTML5 拖拽移动（仅对文档开放，原地重命名期间禁用以免干扰划词）
     if (entry.kind === "doc") {
-        el.draggable = true;
+        el.draggable = ctx.renamingId !== entry.id;
         el.addEventListener("dragstart", (ev) => {
+            const target = ev.target as HTMLElement | null;
+            if (ctx.renamingId === entry.id || target?.closest(".de-rename-input, input, textarea")) {
+                ev.preventDefault();
+                return;
+            }
             const tab = ctx.getActiveTab();
             if (!tab.selectedIds.includes(entry.id)) {
                 tab.selectedIds = [entry.id];
@@ -415,6 +439,10 @@ export function bindDropTarget(ctx: ExplorerContext,
         if (ctx.dragSelectionIds.length === 0) {
             return;
         }
+        const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
+        if (targetNb?.closed) {
+            return;
+        }
         const sources = ctx.resolveEntriesByIds(ctx.dragSelectionIds);
         if (isInvalidMoveTarget(sources, targetNotebookId, targetDocPath)) {
             return;
@@ -437,6 +465,11 @@ export function bindDropTarget(ctx: ExplorerContext,
         const ids = [...ctx.dragSelectionIds];
         ctx.dragSelectionIds = [];
         if (ids.length === 0) {
+            return;
+        }
+        const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
+        if (targetNb?.closed) {
+            showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
             return;
         }
         const sources = ctx.resolveEntriesByIds(ids);
@@ -502,11 +535,13 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
 
         const startClientX = downEvent.clientX;
         const startClientY = downEvent.clientY;
+        const view = ctx.doc.defaultView ?? window;
         let marqueeEl: HTMLElement | null = null;
         let active = false;
+        let finished = false;
 
         const onPointerMove = (moveEvent: PointerEvent): void => {
-            if (moveEvent.pointerId !== pointerId) {
+            if (finished || ctx.destroyed || moveEvent.pointerId !== pointerId) {
                 return;
             }
             const dx = moveEvent.clientX - startClientX;
@@ -551,25 +586,39 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
             ctx.renderStatusBar();
         };
 
-        const finish = (upEvent?: PointerEvent): void => {
-            if (upEvent && upEvent.pointerId !== pointerId) {
+        const finish = (upEvent?: PointerEvent | Event): void => {
+            if (upEvent && "pointerId" in upEvent && upEvent.pointerId !== pointerId) {
                 return;
             }
+            if (finished) {
+                return;
+            }
+            finished = true;
             ctx.doc.removeEventListener("pointermove", onPointerMove);
             ctx.doc.removeEventListener("pointerup", finish);
             ctx.doc.removeEventListener("pointercancel", finish);
+            view.removeEventListener("blur", finish);
+            const idx = ctx.globalListeners.indexOf(disposeMarquee);
+            if (idx >= 0) {
+                ctx.globalListeners.splice(idx, 1);
+            }
             if (marqueeEl) {
                 marqueeEl.remove();
                 marqueeEl = null;
             }
-            ctx.renderCommandBar();
-            ctx.renderStatusBar();
-            void ctx.refreshDetailsForSelection();
+            if (!ctx.destroyed) {
+                ctx.renderCommandBar();
+                ctx.renderStatusBar();
+                void ctx.refreshDetailsForSelection();
+            }
         };
+        const disposeMarquee = (): void => finish();
 
+        ctx.globalListeners.push(disposeMarquee);
         ctx.doc.addEventListener("pointermove", onPointerMove);
         ctx.doc.addEventListener("pointerup", finish);
         ctx.doc.addEventListener("pointercancel", finish);
+        view.addEventListener("blur", finish);
     });
 }
 

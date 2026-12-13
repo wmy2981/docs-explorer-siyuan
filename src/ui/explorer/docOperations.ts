@@ -1,11 +1,34 @@
-import {Dialog, openEmoji, openInputDialog, showMessage} from "siyuan";
+import {Dialog, openEmoji, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import {isInvalidMoveTarget} from "../../state/explorerLogic";
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
 import type {ExplorerContext} from "./context";
-import {openConfirmDialog} from "./notebookOperations";
+import {openConfirmDialog, openSafeInputDialog} from "./notebookOperations";
+
+function pruneClipboardByDocIds(ctx: ExplorerContext, docIds: ReadonlySet<string>): void {
+    if (!ctx.clipboard || docIds.size === 0) {
+        return;
+    }
+    const remaining = ctx.clipboard.items.filter((item) => !docIds.has(item.id));
+    ctx.clipboard = remaining.length > 0 ? {...ctx.clipboard, items: remaining} : null;
+}
+
+function isDocPathAffected(targetNotebookId: string, targetPath: string, deletedDocs: ReadonlyArray<{notebookId: string; docPath: string}>): boolean {
+    const normTarget = normalizeDocPath(targetPath);
+    return deletedDocs.some((doc) => {
+        if (doc.notebookId !== targetNotebookId) {
+            return false;
+        }
+        const normDel = normalizeDocPath(doc.docPath);
+        if (normTarget === normDel) {
+            return true;
+        }
+        const prefix = `${normDel.replace(/\.sy$/i, "")}/`;
+        return normTarget.startsWith(prefix);
+    });
+}
 
 export async function promptCreateDoc(ctx: ExplorerContext, targetEntry?: ExplorerEntry): Promise<void> {
     let notebookId = "";
@@ -49,35 +72,34 @@ function promptCreateDocAt(ctx: ExplorerContext, notebookId: string, parentPath:
         return;
     }
 
-    openInputDialog({
+    openSafeInputDialog(ctx, {
         title: ctx.t("promptNewDocTitle"),
         value: ctx.t("promptDefaultDocName"),
-        onConfirm: (value, dialog) => {
+        onConfirm: async (value, dialog) => {
             const title = value.trim();
             if (!title) {
                 showMessage(ctx.t("msgCannotRenameEmpty"), 3000, "error");
                 return;
             }
-            void (async () => {
-                try {
-                    const createdId = await api.createDoc(notebookId, parentPath, title, "");
-                    dialog.destroy();
-                    if (createdId) {
-                        ctx.undoManager.push({
-                            kind: "create-doc",
-                            docId: createdId,
-                            notebookId,
-                            title,
-                            label: ctx.t("undoActionCreateDoc", {name: title}),
-                        });
-                    }
-                    showMessage(ctx.t("msgCreatedDoc", {name: title}), 2500);
-                    await ctx.loadTabContent(ctx.getActiveTab());
-                    ctx.focusShellSafely();
-                } catch (error) {
-                    showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            try {
+                const createdId = await api.createDoc(notebookId, parentPath, title, "");
+                dialog.destroy();
+                if (createdId) {
+                    ctx.undoManager.push({
+                        kind: "create-doc",
+                        docId: createdId,
+                        notebookId,
+                        title,
+                        label: ctx.t("undoActionCreateDoc", {name: title}),
+                    });
                 }
-            })();
+                ctx.invalidateNavTree(true);
+                showMessage(ctx.t("msgCreatedDoc", {name: title}), 2500);
+                await ctx.loadTabContent(ctx.getActiveTab());
+                ctx.focusShellSafely();
+            } catch (error) {
+                showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            }
         },
     });
 }
@@ -86,7 +108,7 @@ export async function createDailyNoteForNotebook(ctx: ExplorerContext, entry: Ex
     try {
         const {id} = await api.createDailyNote(entry.notebookId);
         ctx.openDocById(id, ctx.getPrimaryOpenMode());
-        ctx.navTreeState.clear();
+        ctx.invalidateNavTree(true);
         await ctx.loadTabContent(ctx.getActiveTab());
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -96,6 +118,26 @@ export async function createDailyNoteForNotebook(ctx: ExplorerContext, entry: Ex
 export function startRename(ctx: ExplorerContext, entry: ExplorerEntry): void {
     if (entry.kind === "notebook" && entry.closed) {
         showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3000, "error");
+        return;
+    }
+    const isVisibleInMain = ctx.getAllVisibleEntries(ctx.getActiveTab()).some((item) => item.id === entry.id);
+    if (!isVisibleInMain) {
+        // 条目仅在左侧导航树可见、未在主区渲染时，改用输入弹窗重命名，避免 renamingId 悬空阻塞主区点击
+        openSafeInputDialog(ctx, {
+            title: ctx.t("rename"),
+            value: entry.name,
+            onConfirm: async (value, dialog) => {
+                const nextTitle = value.trim();
+                if (!nextTitle) {
+                    showMessage(ctx.t("msgCannotRenameEmpty"), 3000, "error");
+                    return;
+                }
+                dialog.destroy();
+                if (nextTitle !== entry.name) {
+                    await ctx.performRename(entry, nextTitle);
+                }
+            },
+        });
         return;
     }
     ctx.renamingId = entry.id;
@@ -127,6 +169,7 @@ export async function performRename(ctx: ExplorerContext, entry: ExplorerEntry, 
                 label: ctx.t("undoActionRename", {name: nextTitle}),
             });
         }
+        ctx.invalidateNavTree(true);
         const pinnedIdx = ctx.settings.pinnedItems.findIndex(
             (pin) => pin.kind === entry.kind && pin.id === entry.id,
         );
@@ -171,23 +214,66 @@ export function deleteDocs(ctx: ExplorerContext, entries: ExplorerEntry[]): void
         isDelete: true,
         onConfirm: async () => {
             const deletedAtMs = Date.now();
-            const snapshots = docs.map((item) => ({
-                docId: item.id,
-                notebookId: item.notebookId,
-                docPath: item.path,
-                name: item.name,
-            }));
+            const succeededSnapshots: Array<{docId: string; notebookId: string; docPath: string; name: string}> = [];
+            let firstError: unknown = null;
             for (const item of docs) {
-                await api.removeDoc(item.notebookId, item.path);
+                try {
+                    await api.removeDoc(item.notebookId, item.path);
+                    succeededSnapshots.push({
+                        docId: item.id,
+                        notebookId: item.notebookId,
+                        docPath: item.path,
+                        name: item.name,
+                    });
+                } catch (error) {
+                    firstError = error;
+                    break;
+                }
             }
-            ctx.undoManager.push({
-                kind: "delete-docs",
-                docs: snapshots,
-                deletedAtMs,
-                label: ctx.t("undoActionDelete", {count: snapshots.length}),
-            });
-            showMessage(ctx.t("msgDeleted", {count: docs.length}), 2500);
-            await ctx.loadTabContent(ctx.getActiveTab());
+            if (succeededSnapshots.length > 0) {
+                const deletedIdSet = new Set(succeededSnapshots.map((s) => s.docId));
+                pruneClipboardByDocIds(ctx, deletedIdSet);
+                ctx.undoManager.push({
+                    kind: "delete-docs",
+                    docs: succeededSnapshots,
+                    deletedAtMs,
+                    label: ctx.t("undoActionDelete", {count: succeededSnapshots.length}),
+                });
+                ctx.invalidateNavTree(true);
+                const remainingPins = ctx.settings.pinnedItems.filter(
+                    (pin) => !(pin.kind === "doc" && (deletedIdSet.has(pin.id) || isDocPathAffected(pin.notebookId, pin.path, succeededSnapshots))),
+                );
+                if (remainingPins.length !== ctx.settings.pinnedItems.length) {
+                    try {
+                        ctx.settings = await ctx.store.update({pinnedItems: remainingPins});
+                    } catch {
+                        // 清理固定项失败不影响删除结果
+                    }
+                }
+                if (!firstError) {
+                    showMessage(ctx.t("msgDeleted", {count: succeededSnapshots.length}), 2500);
+                }
+                const tab = ctx.getActiveTab();
+                if (
+                    tab.location.kind === "doc"
+                    && (deletedIdSet.has(tab.location.docId)
+                        || isDocPathAffected(tab.location.notebookId, tab.location.docPath, succeededSnapshots))
+                ) {
+                    await ctx.navigateTo(
+                        {
+                            kind: "notebook",
+                            notebookId: tab.location.notebookId,
+                            notebookName: tab.location.notebookName,
+                        },
+                        "back",
+                    );
+                } else {
+                    await ctx.loadTabContent(tab);
+                }
+            }
+            if (firstError) {
+                throw firstError;
+            }
         },
     });
 }
@@ -223,6 +309,12 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
     }
 
     if (!targetNotebookId || !targetDocId) {
+        return;
+    }
+
+    const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
+    if (targetNb?.closed) {
+        showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
         return;
     }
 
@@ -274,7 +366,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
                 showMessage(ctx.t("msgPasted"), 2500);
             }
         }
-        ctx.navTreeState.clear();
+        ctx.invalidateNavTree(true);
         await ctx.loadTabContent(ctx.getActiveTab());
         ctx.focusShellSafely();
     } catch (error) {
@@ -297,13 +389,14 @@ export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEn
             docs.map((s) => s.id),
             targetId,
         );
+        pruneClipboardByDocIds(ctx, new Set(docs.map((d) => d.id)));
         ctx.undoManager.push({
             kind: "move-docs",
             items: moveSnapshots,
             targetId,
             label: ctx.t("undoActionMove", {count: moveSnapshots.length}),
         });
-        ctx.navTreeState.clear();
+        ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgMoved", {count: docs.length}), 2500);
         await ctx.loadTabContent(ctx.getActiveTab());
         ctx.focusShellSafely();
@@ -317,34 +410,41 @@ export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEn
     if (docs.length === 0) {
         return;
     }
-    try {
-        const createdIds: string[] = [];
-        let childrenSkipped = false;
-        for (const doc of docs) {
+    const createdIds: string[] = [];
+    let childrenSkipped = false;
+    let firstError: unknown = null;
+    for (const doc of docs) {
+        try {
             const res = await api.duplicateDoc(doc.id, withSubTree && doc.subFileCount > 0);
             createdIds.push(res.id);
             if (res.childrenSkipped) {
                 childrenSkipped = true;
             }
+        } catch (error) {
+            firstError = error;
+            break;
         }
-        if (createdIds.length > 0) {
-            ctx.undoManager.push({
-                kind: "duplicate-docs",
-                createdIds,
-                label: ctx.t("undoActionDuplicate", {count: createdIds.length}),
-            });
+    }
+    if (createdIds.length > 0) {
+        ctx.undoManager.push({
+            kind: "duplicate-docs",
+            createdIds,
+            label: ctx.t("undoActionDuplicate", {count: createdIds.length}),
+        });
+        ctx.invalidateNavTree(true);
+        if (!firstError) {
+            showMessage(
+                childrenSkipped
+                    ? ctx.t("msgPasteChildrenSkipped")
+                    : ctx.t("msgDuplicated", {count: createdIds.length}),
+                2800,
+            );
         }
-        ctx.navTreeState.clear();
-        showMessage(
-            childrenSkipped
-                ? ctx.t("msgPasteChildrenSkipped")
-                : ctx.t("msgDuplicated", {count: createdIds.length}),
-            2800,
-        );
         await ctx.loadTabContent(ctx.getActiveTab());
         ctx.focusShellSafely();
-    } catch (error) {
-        showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+    }
+    if (firstError) {
+        showMessage(ctx.t("msgOperationFailed", {error: String(firstError)}), 5000, "error");
     }
 }
 
@@ -460,7 +560,21 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
             return `${c.title} ${c.subtitle}`.toLowerCase().includes(q);
         });
 
-        if (filtered.length === 0) {
+        const visibleSlice = filtered.slice(0, 80);
+        const selectedStillVisible = Boolean(
+            selectedTargetId
+            && visibleSlice.some(
+                (cand) => cand.targetId === selectedTargetId && !isInvalidMoveTarget(docs, cand.notebookId, cand.docPath),
+            ),
+        );
+        if (!selectedStillVisible) {
+            selectedTargetId = null;
+            if (confirmBtn) {
+                confirmBtn.disabled = true;
+            }
+        }
+
+        if (visibleSlice.length === 0) {
             const empty = ctx.doc.createElement("div");
             empty.className = "de-move-picker__empty";
             empty.textContent = ctx.t("moveTargetEmpty");
@@ -468,7 +582,7 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
             return;
         }
 
-        for (const cand of filtered.slice(0, 80)) {
+        for (const cand of visibleSlice) {
             const invalid = isInvalidMoveTarget(docs, cand.notebookId, cand.docPath);
             const row = ctx.doc.createElement("button");
             row.type = "button";
@@ -591,7 +705,7 @@ export function changeEntryIcon(ctx: ExplorerContext, entry: ExplorerEntry, posi
                         });
                         await syncPinnedMeta(ctx, entry.id, "doc", {icon: emoji});
                     }
-                    ctx.navTreeState.clear();
+                    ctx.invalidateNavTree(true);
                     showMessage(ctx.t("msgIconUpdated"), 2000);
                     await ctx.loadTabContent(ctx.getActiveTab());
                 } catch (error) {
@@ -685,12 +799,14 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
                     await api.renameDoc(action.notebookId, action.docPath, action.oldTitle);
                 }
                 await syncPinnedTitle(ctx, action.docId, "doc", action.oldTitle);
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "rename-notebook": {
                 await api.renameNotebook(action.notebookId, action.oldName);
                 await syncPinnedTitle(ctx, action.notebookId, "notebook", action.oldName);
                 await ctx.reloadNotebooks();
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "move-docs": {
@@ -703,19 +819,22 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
                 for (const [parentId, docIds] of groups.entries()) {
                     await api.moveDocsByID(docIds, parentId);
                 }
-                ctx.navTreeState.clear();
+                pruneClipboardByDocIds(ctx, new Set(action.items.map((item) => item.docId)));
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "create-doc": {
                 await api.removeDocByID(action.docId);
-                ctx.navTreeState.clear();
+                pruneClipboardByDocIds(ctx, new Set([action.docId]));
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "paste-copy-docs": {
                 for (const id of action.createdIds) {
                     await api.removeDocByID(id);
                 }
-                ctx.navTreeState.clear();
+                pruneClipboardByDocIds(ctx, new Set(action.createdIds));
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "delete-docs": {
@@ -727,7 +846,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
                         action.deletedAtMs,
                     );
                 }
-                ctx.navTreeState.clear();
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "toggle-pin": {
@@ -738,31 +857,34 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
             case "close-notebook": {
                 await api.openNotebook(action.notebookId);
                 await ctx.reloadNotebooks();
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "open-notebook": {
                 await api.closeNotebook(action.notebookId);
                 await ctx.reloadNotebooks();
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "duplicate-docs": {
                 for (const id of action.createdIds) {
                     await api.removeDocByID(id);
                 }
-                ctx.navTreeState.clear();
+                pruneClipboardByDocIds(ctx, new Set(action.createdIds));
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "change-doc-icon": {
                 await api.setBlockIcon(action.docId, action.previousIcon);
                 await syncPinnedMeta(ctx, action.docId, "doc", {icon: action.previousIcon});
-                ctx.navTreeState.clear();
+                ctx.invalidateNavTree(true);
                 break;
             }
             case "change-notebook-icon": {
                 await api.setNotebookIcon(action.notebookId, action.previousIcon);
                 await syncPinnedMeta(ctx, action.notebookId, "notebook", {icon: action.previousIcon});
                 await ctx.reloadNotebooks();
-                ctx.navTreeState.clear();
+                ctx.invalidateNavTree(true);
                 break;
             }
         }
@@ -775,6 +897,9 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
         } else {
             showMessage(ctx.t("msgOperationFailed", {error: msg}), 5000, "error");
         }
+        // 批量撤销中途失败时刷新界面，避免已部分回滚的条目与视图状态脱节
+        ctx.invalidateNavTree(true);
+        await ctx.loadTabContent(ctx.getActiveTab());
     } finally {
         ctx.undoing = false;
         ctx.renderCommandBar();

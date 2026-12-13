@@ -1,15 +1,14 @@
 import {
     expandDocTree,
-    getFrontend,
     hideMessage,
     openAttributePanel,
     openEmoji,
-    openInputDialog,
     openTab,
     openWindow,
     showMessage,
 } from "siyuan";
 import * as api from "../../api/siyuanApi";
+import {isOpenWindowSupported} from "../../plugin/hostHelpers";
 import {getDocOpenModeMeta, resolveEffectiveDocOpenMode} from "../../state/settings";
 import type {
     DocOpenMode,
@@ -29,8 +28,15 @@ import type {
     ImportZipFormat,
 } from "../contextMenu";
 import type {ExplorerContext} from "./context";
-import {openConfirmDialog, openNotebookPropertiesDialog} from "./notebookOperations";
+import {openConfirmDialog, openNotebookPropertiesDialog, openSafeInputDialog} from "./notebookOperations";
 import {HELP_NOTEBOOK_IDS, type SiyuanLayoutWindow} from "./types";
+
+function isEntryEncrypted(ctx: ExplorerContext, entry: ExplorerEntry): boolean {
+    if (entry.encrypted) {
+        return true;
+    }
+    return Boolean(ctx.notebooks.find((nb) => nb.id === entry.notebookId)?.encrypted);
+}
 
 export async function revealInDocTree(ctx: ExplorerContext, id: string): Promise<void> {
     if (ctx.onRevealInDocTree) {
@@ -39,7 +45,9 @@ export async function revealInDocTree(ctx: ExplorerContext, id: string): Promise
     }
     ensureFileTreeDockOpen(ctx);
     try {
-        await expandDocTree({id, isSetCurrent: true});
+        if (typeof expandDocTree === "function") {
+            await expandDocTree({id, isSetCurrent: true});
+        }
     } finally {
         if (ctx.mode === "dialog") {
             ctx.onRequestClose?.();
@@ -76,10 +84,7 @@ export function canOpenWindow(ctx: ExplorerContext): boolean {
     if (ctx.mode === "window" && ctx.onOpenDoc) {
         return true;
     }
-    return (
-        typeof openWindow === "function"
-        && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
-    );
+    return isOpenWindowSupported(ctx.doc.defaultView ?? (typeof window !== "undefined" ? window : null));
 }
 
 export function getPrimaryOpenMode(ctx: ExplorerContext): DocOpenMode {
@@ -122,9 +127,11 @@ export function openDocsInSiYuan(ctx: ExplorerContext, entries: ExplorerEntry[],
         return;
     }
     const effectiveMode = resolveEffectiveDocOpenMode(mode, ctx.canOpenWindow());
-    for (const doc of docs) {
-        openDocByIdImpl(ctx, doc.id, effectiveMode, false);
-    }
+    docs.forEach((doc, index) => {
+        // 多选以“替换当前页签”打开时，仅首篇替换当前页签，其余以新页签打开，避免连续关闭多个页签
+        const itemMode = effectiveMode === "current-tab" && index > 0 ? "new-tab" : effectiveMode;
+        openDocByIdImpl(ctx, doc.id, itemMode, false);
+    });
     if (effectiveMode !== "new-window" && ctx.mode === "dialog" && ctx.settings.closeDialogOnOpen) {
         ctx.onRequestClose?.();
     }
@@ -169,7 +176,14 @@ export async function openProperties(ctx: ExplorerContext, target: ExplorerEntry
     if (target.kind === "doc") {
         const docId = "docId" in target ? target.docId : target.id;
         try {
+            if (typeof openAttributePanel !== "function") {
+                showMessage(ctx.t("msgOperationFailed", {error: "openAttributePanel unavailable"}), 4000, "error");
+                return;
+            }
             const attrs = await api.getBlockAttrs(docId);
+            if (ctx.destroyed) {
+                return;
+            }
             openAttributePanel({
                 data: attrs,
                 focusName: "bookmark",
@@ -299,6 +313,7 @@ export function triggerImportZip(ctx: ExplorerContext, target: ExplorerEntry, fo
         }
     };
 
+    input.addEventListener("cancel", cleanup);
     input.addEventListener("change", () => {
         const file = input.files?.[0];
         cleanup();
@@ -313,7 +328,7 @@ export function triggerImportZip(ctx: ExplorerContext, target: ExplorerEntry, fo
                 } else {
                     await api.importMarkdownZip(file, target.notebookId, toPath);
                 }
-                ctx.navTreeState.clear();
+                ctx.invalidateNavTree(true);
                 showMessage(ctx.t("msgImported"), 2500);
                 await ctx.refreshActiveTab();
             } catch (error) {
@@ -340,7 +355,7 @@ export async function exportEntries(ctx: ExplorerContext, entries: ExplorerEntry
 
     const notebooks = entries.filter((e) => e.kind === "notebook");
     const docs = entries.filter((e) => e.kind === "doc");
-    if (notebooks.some((n) => n.encrypted) || docs.some((d) => d.encrypted)) {
+    if (notebooks.some((n) => isEntryEncrypted(ctx, n)) || docs.some((d) => isEntryEncrypted(ctx, d))) {
         showMessage(ctx.t("msgEncryptedNotebookNoExport"), 3500, "error");
         return;
     }
@@ -392,8 +407,10 @@ export async function exportEntries(ctx: ExplorerContext, entries: ExplorerEntry
             hideMessage?.(msgId);
             return;
         }
-        await api.saveExportZip(result.zip, msgId);
-        showMessage(ctx.t("msgExported"), 2500);
+        const saveStatus = await api.saveExportZip(result.zip, msgId);
+        if (saveStatus === "success") {
+            showMessage(ctx.t("msgExported"), 2500);
+        }
     } catch (error) {
         if (msgId) {
             hideMessage?.(msgId);
@@ -404,36 +421,34 @@ export async function exportEntries(ctx: ExplorerContext, entries: ExplorerEntry
 
 function promptSaveAsTemplate(ctx: ExplorerContext, entry: ExplorerEntry): void {
     const defaultName = entry.name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 32) || "template";
-    openInputDialog({
+    openSafeInputDialog(ctx, {
         title: ctx.t("promptTemplateNameTitle"),
         value: defaultName,
-        onConfirm: (value, dialog) => {
+        onConfirm: async (value, dialog) => {
             const cleanName = value.trim().replace(/[\\/:*?"<>|]/g, "_").slice(0, 32);
             if (!cleanName) {
                 showMessage(ctx.t("msgCannotRenameEmpty"), 3000, "error");
                 return;
             }
-            void (async () => {
-                try {
-                    const res = await api.docSaveAsTemplate(entry.id, cleanName, false);
-                    dialog.destroy();
-                    if (res.conflict) {
-                        openConfirmDialog(ctx, {
-                            title: ctx.t("confirmOverwriteTemplateTitle"),
-                            message: ctx.t("confirmOverwriteTemplate", {name: cleanName}),
-                            confirmLabel: ctx.t("confirm"),
-                            onConfirm: async () => {
-                                await api.docSaveAsTemplate(entry.id, cleanName, true);
-                                showMessage(ctx.t("msgExportedTemplate", {name: cleanName}), 2500);
-                            },
-                        });
-                    } else {
-                        showMessage(ctx.t("msgExportedTemplate", {name: cleanName}), 2500);
-                    }
-                } catch (error) {
-                    showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            try {
+                const res = await api.docSaveAsTemplate(entry.id, cleanName, false);
+                dialog.destroy();
+                if (res.conflict) {
+                    openConfirmDialog(ctx, {
+                        title: ctx.t("confirmOverwriteTemplateTitle"),
+                        message: ctx.t("confirmOverwriteTemplate", {name: cleanName}),
+                        confirmLabel: ctx.t("confirm"),
+                        onConfirm: async () => {
+                            await api.docSaveAsTemplate(entry.id, cleanName, true);
+                            showMessage(ctx.t("msgExportedTemplate", {name: cleanName}), 2500);
+                        },
+                    });
+                } else {
+                    showMessage(ctx.t("msgExportedTemplate", {name: cleanName}), 2500);
                 }
-            })();
+            } catch (error) {
+                showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            }
         },
     });
 }
@@ -450,6 +465,7 @@ export function buildContextMenuActions(ctx: ExplorerContext): ContextMenuAction
         getPrimaryOpenMode: () => ctx.getPrimaryOpenMode(),
         getSecondaryOpenMode: () => ctx.getSecondaryOpenMode(),
         isHelpNotebook: (notebookId) => HELP_NOTEBOOK_IDS.has(notebookId),
+        isEncrypted: (entry) => isEntryEncrypted(ctx, entry),
         getNotebookSortMode: (notebookId) =>
             ctx.notebooks.find((n) => n.id === notebookId)?.sortMode ?? 0,
         getUndoLabel: () => ctx.getUndoMenuLabel(),

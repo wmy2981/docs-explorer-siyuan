@@ -12,7 +12,11 @@ import type {ExplorerContext} from "./context";
 
 export function bindTouchGestures(ctx: ExplorerContext): void {
     const win = ctx.doc.defaultView;
+    let activeDraggableRestore: (() => void) | null = null;
     const onPointerDownCapture = (ev: PointerEvent): void => {
+        if (ctx.destroyed) {
+            return;
+        }
         const isTouch = ev.pointerType === "touch" || ev.pointerType === "pen";
         ctx.shellEl.classList.toggle("de-shell--touch", isTouch);
         const target = ev.target as HTMLElement | null;
@@ -23,18 +27,27 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
                 draggableRow.draggable = true;
                 ctx.doc.removeEventListener("pointerup", restore, true);
                 ctx.doc.removeEventListener("pointercancel", restore, true);
+                if (activeDraggableRestore === restore) {
+                    activeDraggableRestore = null;
+                }
             };
+            activeDraggableRestore?.();
+            activeDraggableRestore = restore;
             ctx.doc.addEventListener("pointerup", restore, true);
             ctx.doc.addEventListener("pointercancel", restore, true);
         } else if (!isTouch && draggableRow && draggableRow.dataset.entryKind !== "notebook") {
             const entry = ctx.resolveEntriesByIds([draggableRow.dataset.entryId || ""])[0];
             if (entry?.kind === "doc") {
-                draggableRow.draggable = true;
+                draggableRow.draggable = ctx.renamingId !== entry.id;
             }
         }
     };
     ctx.shellEl.addEventListener("pointerdown", onPointerDownCapture, {capture: true});
-    ctx.globalListeners.push(() => ctx.shellEl.removeEventListener("pointerdown", onPointerDownCapture, true));
+    ctx.globalListeners.push(() => {
+        activeDraggableRestore?.();
+        activeDraggableRestore = null;
+        ctx.shellEl.removeEventListener("pointerdown", onPointerDownCapture, true);
+    });
 
     interface ActiveTouchSession {
         touchId: number;
@@ -563,7 +576,9 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
                 y: touch.clientY,
             };
             if (isDoubleTapMatch(ctx.lastTapRecord, nextTap)) {
+                ev.preventDefault();
                 ctx.lastTapRecord = null;
+                ctx.suppressNextClickUntil = Date.now() + 450;
                 ctx.suppressNextDblClickUntil = Date.now() + 500;
                 const tappedEntry = s.entry;
                 cleanupSession();

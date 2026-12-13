@@ -45,6 +45,7 @@ export interface ContextMenuActions {
     getPrimaryOpenMode?(): DocOpenMode;
     getSecondaryOpenMode(): DocOpenMode;
     isHelpNotebook(notebookId: string): boolean;
+    isEncrypted?(entry: ExplorerEntry): boolean;
     getNotebookSortMode(notebookId: string): number;
     getUndoLabel(): string;
     isPinned(entry: ExplorerEntry): boolean;

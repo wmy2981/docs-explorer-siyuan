@@ -14,7 +14,7 @@ import {
 import en from "../src/i18n/en.json";
 import {DEFAULT_SETTINGS, SettingsStore, type SettingsHost} from "../src/state/settings";
 import {ExplorerWindow} from "../src/ui/explorerWindow";
-import type {ExplorerLocation} from "../src/types";
+import type {ExplorerLocation, ExplorerSessionState} from "../src/types";
 import {mockDialogs, mockMenus, resetAllSiyuanMocks} from "./mocks/siyuan";
 
 interface FakeDocNode {
@@ -359,6 +359,7 @@ function createFakeBackend() {
 async function mountExplorer(options?: {
     mode?: "tab" | "dialog";
     initialLocation?: ExplorerLocation;
+    initialSession?: ExplorerSessionState;
     settingsPatch?: Record<string, unknown>;
     onRequestClose?: () => void;
 }) {
@@ -386,11 +387,14 @@ async function mountExplorer(options?: {
         store,
         i18n: en,
         mode: options?.mode ?? "tab",
-        initialLocation: options?.initialLocation ?? {
-            kind: "notebook",
-            notebookId: "nb-1",
-            notebookName: "Notes",
-        },
+        initialLocation: options?.initialSession
+            ? options.initialLocation
+            : (options?.initialLocation ?? {
+                kind: "notebook",
+                notebookId: "nb-1",
+                notebookName: "Notes",
+            }),
+        initialSession: options?.initialSession,
         onRequestClose: options?.onRequestClose,
         onOpenSettings: vi.fn(),
     });
@@ -1144,5 +1148,95 @@ describe("ExplorerWindow user interaction flows", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("handles Alt+ArrowUp goUp, avoids hijacking Enter on focused buttons, escapes history menu labels, and loads restored inactive tabs", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialSession: {
+                tabs: [
+                    {
+                        location: {
+                            kind: "doc",
+                            notebookId: "nb-1",
+                            notebookName: "Notes",
+                            docId: "d-folder",
+                            docPath: "/d-folder.sy",
+                            docName: "Folder <script>",
+                            hPath: "/Folder <script>",
+                        },
+                        history: [
+                            {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+                            {
+                                kind: "doc",
+                                notebookId: "nb-1",
+                                notebookName: "Notes",
+                                docId: "d-folder",
+                                docPath: "/d-folder.sy",
+                                docName: "Folder <script>",
+                                hPath: "/Folder <script>",
+                            },
+                        ],
+                        historyIndex: 1,
+                        viewMode: "details",
+                        compactMode: false,
+                        sortField: "sort",
+                        sortOrder: "asc",
+                        groupBy: "none",
+                        searchQuery: "",
+                        searchRecursive: true,
+                    },
+                    {
+                        location: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+                        history: [{kind: "notebook", notebookId: "nb-1", notebookName: "Notes"}],
+                        historyIndex: 0,
+                        viewMode: "details",
+                        compactMode: false,
+                        sortField: "sort",
+                        sortOrder: "asc",
+                        groupBy: "none",
+                        searchQuery: "",
+                        searchRecursive: true,
+                    },
+                ],
+                activeTabIndex: 0,
+                showDetailsPane: false,
+                workspaceExpanded: true,
+                expandedNotebookIds: [],
+                expandedDocNodes: [],
+                homeCollapsedSections: [],
+                dialogMaximized: false,
+            },
+        });
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        // 1) 历史菜单标签应对用户文档标题做 HTML 转义，防止 XSS
+        const historyBtn = container.querySelector<HTMLButtonElement>('.de-navbar__btn[data-menu="true"]')!;
+        historyBtn.click();
+        await flushAsync(40);
+        expect(mockMenus).toHaveLength(1);
+        expect(mockMenus[0].items.map((item) => item.label)).toContain("Folder &lt;script&gt;");
+
+        // 2) Alt+ArrowUp 应正常触发返回上一级（从子文档返回笔记本）
+        shell.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowUp", altKey: true, bubbles: true, cancelable: true}));
+        await flushAsync(40);
+        expect(explorer.exportSessionState().tabs[0].location.kind).toBe("notebook");
+
+        // 3) 焦点位于按钮上按 Enter 不应拦截并打开当前选中的文档
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        vi.mocked(openTab).mockClear();
+        const refreshBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.refresh}"]`)!;
+        refreshBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        expect(openTab).not.toHaveBeenCalled();
+
+        // 4) 切换到会话恢复时的未激活标签页，应自动触发加载而不是显示空文件夹
+        const tabEls = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabEls).toHaveLength(2);
+        tabEls[1].click();
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).not.toBeNull();
     });
 });
