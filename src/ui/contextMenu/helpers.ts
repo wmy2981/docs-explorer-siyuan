@@ -12,6 +12,34 @@ interface TrackedMenuHandle {
 }
 
 const activeTrackedMenus = new Set<TrackedMenuHandle>();
+const docOpenMenuCounts = new WeakMap<Document, number>();
+const MENU_OPEN_CLASS = "de-menu-open";
+
+function acquireMenuOpenClass(doc: Document | null): () => void {
+    const root = doc?.documentElement;
+    if (!doc || !root?.classList) {
+        return () => {};
+    }
+    const nextCount = (docOpenMenuCounts.get(doc) ?? 0) + 1;
+    docOpenMenuCounts.set(doc, nextCount);
+    if (nextCount === 1) {
+        root.classList.add(MENU_OPEN_CLASS);
+    }
+    let released = false;
+    return () => {
+        if (released) {
+            return;
+        }
+        released = true;
+        const current = docOpenMenuCounts.get(doc) ?? 0;
+        if (current <= 1) {
+            docOpenMenuCounts.delete(doc);
+            root.classList.remove(MENU_OPEN_CLASS);
+        } else {
+            docOpenMenuCounts.set(doc, current - 1);
+        }
+    };
+}
 
 /** 主动关闭由本插件打开的所有右键菜单与下拉菜单（切页签、导航、重命名、销毁时调用）。 */
 export function closeAllTrackedMenus(): void {
@@ -95,12 +123,17 @@ function bindMenuOutsideDismiss(menu: Menu, targetDoc: Document | null, onClosed
         dismiss();
     };
 
-    // 在捕获阶段监听外部点击/按下/滚轮/Esc，彻底避免子元素 stopPropagation 阻断菜单关闭
+    // 在捕获阶段监听外部点击/按下/滚轮/Esc 以及窗口失焦，彻底避免子元素 stopPropagation 或独立窗口拖拽区阻断菜单关闭
     doc.addEventListener("pointerdown", onOutsidePointer, true);
     doc.addEventListener("mousedown", onOutsidePointer, true);
     doc.addEventListener("click", onOutsidePointer, true);
     doc.addEventListener("keydown", onKeyDown, true);
     doc.addEventListener("wheel", onOutsideWheel, {capture: true, passive: true});
+    const win = doc.defaultView;
+    const onWindowBlur = (): void => {
+        dismiss();
+    };
+    win?.addEventListener("blur", onWindowBlur);
 
     const cleanup = (): void => {
         if (disposed) {
@@ -112,6 +145,7 @@ function bindMenuOutsideDismiss(menu: Menu, targetDoc: Document | null, onClosed
         doc.removeEventListener("click", onOutsidePointer, true);
         doc.removeEventListener("keydown", onKeyDown, true);
         doc.removeEventListener("wheel", onOutsideWheel, true);
+        win?.removeEventListener("blur", onWindowBlur);
     };
     return cleanup;
 }
@@ -233,6 +267,7 @@ export function createTrackedMenu(menuId: string, targetDoc?: Document | null): 
     closeAllTrackedMenus();
     let cleanupHover: (() => void) | null = null;
     let cleanupDismiss: (() => void) | null = null;
+    let releaseMenuOpenClass: (() => void) | null = null;
     let handle: TrackedMenuHandle | null = null;
 
     const detachAll = (): void => {
@@ -240,6 +275,8 @@ export function createTrackedMenu(menuId: string, targetDoc?: Document | null): 
         cleanupHover = null;
         cleanupDismiss?.();
         cleanupDismiss = null;
+        releaseMenuOpenClass?.();
+        releaseMenuOpenClass = null;
         if (handle) {
             activeTrackedMenus.delete(handle);
         }
@@ -248,6 +285,8 @@ export function createTrackedMenu(menuId: string, targetDoc?: Document | null): 
     const menu = new Menu(menuId, () => {
         detachAll();
     });
+    const resolvedDoc = targetDoc ?? (menu as {element?: HTMLElement} | null | undefined)?.element?.ownerDocument
+        ?? (typeof document !== "undefined" ? document : null);
     handle = {
         menu,
         close: () => {
@@ -260,8 +299,9 @@ export function createTrackedMenu(menuId: string, targetDoc?: Document | null): 
         },
     };
     activeTrackedMenus.add(handle);
+    releaseMenuOpenClass = acquireMenuOpenClass(resolvedDoc);
     cleanupHover = bindMenuHoverCleanup(menu);
-    cleanupDismiss = bindMenuOutsideDismiss(menu, targetDoc ?? null, detachAll);
+    cleanupDismiss = bindMenuOutsideDismiss(menu, resolvedDoc, detachAll);
     return menu;
 }
 

@@ -357,7 +357,7 @@ function createFakeBackend() {
 }
 
 async function mountExplorer(options?: {
-    mode?: "tab" | "dialog";
+    mode?: "tab" | "dialog" | "window";
     initialLocation?: ExplorerLocation;
     initialSession?: ExplorerSessionState;
     settingsPatch?: Record<string, unknown>;
@@ -1451,5 +1451,36 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"] .de-item-name')?.textContent).toBe(
             "LeafNote Renamed",
         );
+    });
+
+    it("页签右键菜单打开时标记 de-menu-open，点击页签栏空白处或窗口失焦后自动收起", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "window",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const tabEl = container.querySelector<HTMLElement>(".de-tabbar__tab")!;
+        const dragSpacer = container.querySelector<HTMLElement>(".de-tabbar__drag")!;
+
+        // 1) 右键打开页签菜单后，documentElement 带有 de-menu-open（解除独立窗口拖拽区拦截）
+        tabEl.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 24, clientY: 16}));
+        expect(mockMenus).toHaveLength(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(true);
+
+        // 点击页签栏空白处后菜单关闭并移除 de-menu-open
+        dragSpacer.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(false);
+
+        // 2) 再次打开页签菜单后，窗口失焦也自动关闭并清理标记
+        mockMenus.length = 0;
+        tabEl.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 24, clientY: 16}));
+        expect(mockMenus).toHaveLength(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(true);
+        window.dispatchEvent(new Event("blur"));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(false);
     });
 });
