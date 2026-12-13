@@ -138,6 +138,7 @@
 
         .de-row-actions {
             opacity: 1;
+            pointer-events: auto;
             transform: translateX(0);
         }
     }
@@ -188,6 +189,7 @@
     align-items: center;
     gap: 2px;
     opacity: 0;
+    pointer-events: none;
     transform: translateX(4px);
     margin-left: auto;
     flex-shrink: 0;

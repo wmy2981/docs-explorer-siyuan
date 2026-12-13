@@ -63,11 +63,6 @@
             box-shadow: inset 0 0 0 1px var(--b3-border-color);
         }
 
-        &--danger:hover:not(:disabled) {
-            color: var(--b3-theme-error);
-            background-color: var(--b3-list-hover);
-        }
-
         &.is-active {
             background-color: var(--b3-list-hover);
             color: var(--b3-theme-on-background);
@@ -77,6 +72,11 @@
         &:hover:not(:disabled) {
             background-color: var(--b3-list-hover);
             color: var(--b3-theme-on-background);
+        }
+
+        &--danger:hover:not(:disabled) {
+            color: var(--b3-theme-error);
+            background-color: var(--b3-list-hover);
         }
 
         &:active:not(:disabled) {

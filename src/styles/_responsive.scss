@@ -31,6 +31,7 @@
 
     .de-selectable.is-selected .de-row-actions {
         opacity: 1;
+        pointer-events: auto;
     }
 
     .de-nav__row,
@@ -67,6 +68,7 @@
 
     .de-selectable.is-selected .de-row-actions {
         opacity: 1;
+        pointer-events: auto;
     }
 
     .de-nav__row,
