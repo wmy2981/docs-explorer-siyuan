@@ -26,7 +26,7 @@
     <div class="de-tabbar">
       <div class="de-tabbar__strip">
         <div class="de-tabbar__tab de-tabbar__tab--active">
-          <svg class="de-tabbar__icon"><use xlink:href="#iconFolder"></use></svg>
+          <span class="de-item-icon de-tabbar__icon"><span class="de-item-icon__emoji">🧩</span></span>
           <span class="de-tabbar__title">产品研发与架构设计</span>
           <button type="button" class="de-tabbar__close">
             <svg class="de-tabbar__close-icon"><use xlink:href="#iconClose"></use></svg>
@@ -46,10 +46,13 @@
             <svg class="de-tabbar__close-icon"><use xlink:href="#iconClose"></use></svg>
           </button>
         </div>
-        <button type="button" class="de-tabbar__add">
-          <svg class="de-tabbar__add-icon"><use xlink:href="#iconAdd"></use></svg>
-        </button>
       </div>
+      <button type="button" class="de-tabbar__add">
+        <svg class="de-tabbar__add-icon"><use xlink:href="#iconAdd"></use></svg>
+      </button>
+      <button type="button" class="de-tabbar__more">
+        <svg class="de-tabbar__more-icon"><use xlink:href="#iconDown"></use></svg>
+      </button>
       <div class="de-tabbar__drag"></div>
     </div>
 
@@ -109,6 +112,7 @@
         <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconEdit"></use></svg></button>
         <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconFile"></use></svg></button>
         <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconLink"></use></svg></button>
+        <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon"><svg class="de-cmdbar__icon"><use xlink:href="#iconUndo"></use></svg></button>
         <button type="button" class="de-cmdbar__btn de-cmdbar__btn--icon de-cmdbar__btn--danger"><svg class="de-cmdbar__icon"><use xlink:href="#iconTrashcan"></use></svg></button>
         <span class="de-cmdbar__sep"></span>
         <button type="button" class="de-cmdbar__btn">
@@ -293,6 +297,15 @@
             <dt>路径</dt><dd>/产品研发与架构设计/系统状态与事件总线</dd>
             <dt>修改时间</dt><dd>2026-12-06 17:12</dd>
             <dt>引用数</dt><dd>3</dd>
+            <dt>文档 ID</dt>
+            <dd>
+              <span class="de-prop-copy-row">
+                <code class="fn__code de-inline-code">20261206171200-a9k3m2p</code>
+                <button type="button" class="de-prop-copy-btn" title="复制 ID" aria-label="复制 ID">
+                  <svg class="de-prop-copy-btn__icon"><use xlink:href="#iconCopy"></use></svg>
+                </button>
+              </span>
+            </dd>
             <dt>标签</dt>
             <dd class="de-details__tags">
               <span class="de-tag-chip">#架构</span>
@@ -300,7 +313,7 @@
             </dd>
           </dl>
         </div>
-        <div class="de-details__section">
+        <div class="de-details__section de-details__section--preview">
           <div class="de-details__section-title">正文摘要</div>
           <div class="de-details__preview-text">1. 状态分层与单向数据流
 资源管理器的每个内置标签页独立维护位置栈、排序字段与选区状态，写入配置时采用串行队列并执行读回校验。
