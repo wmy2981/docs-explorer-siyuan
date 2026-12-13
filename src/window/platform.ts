@@ -2,6 +2,7 @@ import type {ExplorerLocation, NativeWindowBounds} from "../types";
 import {
     NATIVE_WINDOW_MIN_HEIGHT,
     NATIVE_WINDOW_MIN_WIDTH,
+    STANDALONE_HOST_QUERY_KEY,
     STANDALONE_LOC_QUERY_KEY,
     STANDALONE_QUERY_KEY,
     type DisplayWorkArea,
@@ -180,6 +181,7 @@ export function buildStandaloneWindowUrl(
         backgroundColor: string;
         foregroundColor: string;
         initialLocation?: ExplorerLocation;
+        hostId?: string;
     },
 ): string {
     const currentUrl = new URL(currentHref);
@@ -191,6 +193,9 @@ export function buildStandaloneWindowUrl(
     targetUrl.searchParams.set("windowThemeMode", options.themeMode);
     targetUrl.searchParams.set("windowBackground", options.backgroundColor);
     targetUrl.searchParams.set("windowForeground", options.foregroundColor);
+    if (options.hostId) {
+        targetUrl.searchParams.set(STANDALONE_HOST_QUERY_KEY, options.hostId);
+    }
     if (options.initialLocation) {
         targetUrl.searchParams.set(STANDALONE_LOC_QUERY_KEY, JSON.stringify(options.initialLocation));
     }
@@ -201,24 +206,26 @@ export function buildStandaloneWindowUrl(
 export function parseStandaloneWindowParams(search: string): {
     isStandalone: boolean;
     initialLocation?: ExplorerLocation;
+    hostId?: string;
 } {
     try {
         const params = new URLSearchParams(search);
         if (params.get(STANDALONE_QUERY_KEY) !== "1") {
             return {isStandalone: false};
         }
+        const rawHost = params.get(STANDALONE_HOST_QUERY_KEY)?.trim() || undefined;
         const rawLoc = params.get(STANDALONE_LOC_QUERY_KEY);
         if (rawLoc) {
             try {
                 const parsed = JSON.parse(rawLoc) as unknown;
                 if (isValidExplorerLocation(parsed)) {
-                    return {isStandalone: true, initialLocation: parsed};
+                    return {isStandalone: true, initialLocation: parsed, ...(rawHost ? {hostId: rawHost} : {})};
                 }
             } catch {
                 // 忽略非法位置参数，回退默认起始位置或会话恢复
             }
         }
-        return {isStandalone: true};
+        return rawHost ? {isStandalone: true, hostId: rawHost} : {isStandalone: true};
     } catch {
         return {isStandalone: false};
     }

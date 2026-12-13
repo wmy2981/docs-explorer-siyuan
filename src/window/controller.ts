@@ -48,7 +48,7 @@ export function createStandaloneWindowController(options: {
         return "custom";
     };
 
-    const titleBarMode = resolveTitleBarMode();
+    let titleBarMode: NativeTitleBarMode = resolveTitleBarMode();
     const cleanups: Array<() => void> = [];
     let overlayTimer: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
@@ -121,15 +121,28 @@ export function createStandaloneWindowController(options: {
     };
 
     const syncOverlay = (): void => {
-        if (disposed || titleBarMode !== "overlay") {
+        if (disposed) {
+            return;
+        }
+        const nextMode = resolveTitleBarMode();
+        if (nextMode !== titleBarMode) {
+            titleBarMode = nextMode;
+            options.onChromeStateChange?.();
+        }
+        if (titleBarMode !== "overlay") {
             return;
         }
         const rootEl = doc.documentElement;
         try {
+            const inFullScreen = Boolean(currentWin && !currentWin.isDestroyed() && currentWin.isFullScreen?.());
             const rect = overlay?.getTitlebarAreaRect?.();
-            if (rect && rect.width > 0 && win.innerWidth > rect.width) {
+            if (inFullScreen) {
+                rootEl.style.setProperty("--de-wco-right", "0px");
+            } else if (rect && rect.width > 0 && win.innerWidth > rect.width) {
                 const rightInset = Math.max(0, Math.round(win.innerWidth - (rect.x + rect.width)));
                 rootEl.style.setProperty("--de-wco-right", `${rightInset}px`);
+            } else if (rect && (rect.width === 0 || rect.width >= win.innerWidth)) {
+                rootEl.style.setProperty("--de-wco-right", "0px");
             } else {
                 rootEl.style.setProperty("--de-wco-right", "138px");
             }
@@ -157,7 +170,7 @@ export function createStandaloneWindowController(options: {
     };
 
     const scheduleOverlaySync = (): void => {
-        if (disposed || titleBarMode !== "overlay") {
+        if (disposed || (platform !== "win32" && titleBarMode !== "overlay")) {
             return;
         }
         if (overlayTimer !== null) {
@@ -191,10 +204,10 @@ export function createStandaloneWindowController(options: {
         }
     }
 
-    if (titleBarMode === "overlay") {
+    if (platform === "win32" && overlay) {
         const onGeometryChange = (): void => scheduleOverlaySync();
-        overlay?.addEventListener?.("geometrychange", onGeometryChange);
-        cleanups.push(() => overlay?.removeEventListener?.("geometrychange", onGeometryChange));
+        overlay.addEventListener?.("geometrychange", onGeometryChange);
+        cleanups.push(() => overlay.removeEventListener?.("geometrychange", onGeometryChange));
 
         win.addEventListener("resize", onGeometryChange);
         cleanups.push(() => win.removeEventListener("resize", onGeometryChange));
@@ -206,7 +219,12 @@ export function createStandaloneWindowController(options: {
                 attributeFilter: ["data-theme-mode", "data-ui-density", "class"],
             });
             if (doc.head) {
-                themeObserver.observe(doc.head, {childList: true, subtree: true});
+                themeObserver.observe(doc.head, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ["href"],
+                });
             }
             cleanups.push(() => themeObserver.disconnect());
         }
@@ -215,7 +233,9 @@ export function createStandaloneWindowController(options: {
     }
 
     return {
-        titleBarMode,
+        get titleBarMode() {
+            return titleBarMode;
+        },
         isMaximized,
         isAlwaysOnTop,
         minimize,

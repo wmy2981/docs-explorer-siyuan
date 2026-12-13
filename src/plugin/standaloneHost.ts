@@ -32,6 +32,7 @@ export interface MountStandaloneOptions {
     sessionStore: SessionStore;
     i18n: I18nMap;
     initialLocation?: ExplorerLocation;
+    ownerHostId?: string;
     windowBridge: ExplorerWindowBridge | null;
     mergeSessionSnapshot: (snapshot: ExplorerSessionState) => ExplorerSessionState;
     onOpenSettings: () => void;
@@ -47,6 +48,7 @@ export function mountStandaloneExplorerWindow(options: MountStandaloneOptions): 
         sessionStore,
         i18n,
         initialLocation,
+        ownerHostId,
         windowBridge,
         mergeSessionSnapshot,
         onOpenSettings,
@@ -63,7 +65,7 @@ export function mountStandaloneExplorerWindow(options: MountStandaloneOptions): 
     const controller = createStandaloneWindowController({
         win: window,
         onChromeStateChange: () => {
-            explorer?.syncWindowChromeState();
+            explorer?.syncWindowChromeState(controller.titleBarMode);
         },
     });
 
@@ -98,7 +100,7 @@ export function mountStandaloneExplorerWindow(options: MountStandaloneOptions): 
             onForwardOpenDoc(docId, mode);
         },
         onRevealInDocTree: (id) => {
-            windowBridge?.post({type: "reveal-in-tree", id});
+            windowBridge?.post({type: "reveal-in-tree", id, ...(ownerHostId ? {hostId: ownerHostId} : {})});
         },
         onOpenScopedSearch: (params) => {
             windowBridge?.post({
@@ -106,6 +108,7 @@ export function mountStandaloneExplorerWindow(options: MountStandaloneOptions): 
                 idPath: params.idPath,
                 hPath: params.hPath,
                 hasReplace: params.hasReplace,
+                ...(ownerHostId ? {hostId: ownerHostId} : {}),
             });
         },
         onOpenFlashcardReview: (params) => {
@@ -114,6 +117,7 @@ export function mountStandaloneExplorerWindow(options: MountStandaloneOptions): 
                 targetType: params.type,
                 id: params.id,
                 title: params.title,
+                ...(ownerHostId ? {hostId: ownerHostId} : {}),
             });
         },
         onStateChange: (snapshot) => {
@@ -196,7 +200,9 @@ export function dispatchHostBridgeMessage(
         }
         case "reveal-in-tree": {
             ensureHostFileTreeDockOpen(document);
-            void expandDocTree({id: msg.id, isSetCurrent: true});
+            if (typeof expandDocTree === "function") {
+                void expandDocTree({id: msg.id, isSetCurrent: true});
+            }
             deps.nativeWindowManager?.focusCurrentHostWindow();
             break;
         }

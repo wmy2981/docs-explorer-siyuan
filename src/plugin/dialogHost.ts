@@ -54,6 +54,8 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         maxHeight: string;
     } | null = null;
 
+    const getView = (): Window => containerEl?.ownerDocument?.defaultView ?? window;
+
     const syncMaximizedOffset = (): void => {
         if (!containerEl || !maximized) {
             return;
@@ -64,7 +66,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
 
     const unbindResize = (): void => {
         if (resizeBound) {
-            window.removeEventListener("resize", syncMaximizedOffset);
+            getView().removeEventListener("resize", syncMaximizedOffset);
             resizeBound = false;
         }
     };
@@ -73,13 +75,14 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         if (!containerEl) {
             return;
         }
+        const view = getView();
         if (maximizeAnimTimer !== null) {
-            window.clearTimeout(maximizeAnimTimer);
+            view.clearTimeout(maximizeAnimTimer);
             maximizeAnimTimer = null;
         }
         if (animate) {
             containerEl.classList.add("de-dialog--animating");
-            maximizeAnimTimer = window.setTimeout(() => {
+            maximizeAnimTimer = view.setTimeout(() => {
                 maximizeAnimTimer = null;
                 containerEl?.classList.remove("de-dialog--animating");
             }, 260);
@@ -102,7 +105,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
             syncMaximizedOffset();
             containerEl.classList.add("de-dialog--maximized");
             if (!resizeBound) {
-                window.addEventListener("resize", syncMaximizedOffset);
+                view.addEventListener("resize", syncMaximizedOffset);
                 resizeBound = true;
             }
         } else {
@@ -119,6 +122,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
                 containerEl.style.height = savedRect.height;
                 containerEl.style.maxWidth = savedRect.maxWidth;
                 containerEl.style.maxHeight = savedRect.maxHeight;
+                savedRect = null;
             }
         }
     };
@@ -128,6 +132,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
             return null;
         }
         const container = containerEl;
+        let activeFinish: (() => void) | null = null;
         const onTouchStart = (ev: TouchEvent): void => {
             const target = ev.target as HTMLElement | null;
             if (!target) {
@@ -231,6 +236,9 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
                     return;
                 }
                 done = true;
+                if (activeFinish === forceFinish) {
+                    activeFinish = null;
+                }
                 container.classList.remove("de-resize-active");
                 try {
                     if (handleEl.hasPointerCapture(pointerId)) {
@@ -244,6 +252,9 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
                 doc.removeEventListener("pointercancel", finish);
                 handleEl.removeEventListener("lostpointercapture", finish);
             };
+            const forceFinish = (): void => finish();
+            activeFinish?.();
+            activeFinish = forceFinish;
 
             doc.addEventListener("pointermove", onPointerMove, {passive: false});
             doc.addEventListener("pointerup", finish);
@@ -254,6 +265,8 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         container.addEventListener("touchstart", onTouchStart, {passive: true});
         container.addEventListener("pointerdown", onPointerDown);
         return () => {
+            activeFinish?.();
+            activeFinish = null;
             container.removeEventListener("touchstart", onTouchStart);
             container.removeEventListener("pointerdown", onPointerDown);
         };
@@ -270,7 +283,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         content: '<div class="de-tab-root"></div>',
         destroyCallback: () => {
             if (maximizeAnimTimer !== null) {
-                window.clearTimeout(maximizeAnimTimer);
+                getView().clearTimeout(maximizeAnimTimer);
                 maximizeAnimTimer = null;
             }
             unbindResize();

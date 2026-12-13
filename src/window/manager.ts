@@ -91,6 +91,7 @@ export class NativeWindowManager {
                 backgroundColor: appearance.backgroundColor,
                 foregroundColor: appearance.foregroundColor,
                 initialLocation: options.initialLocation,
+                hostId: options.hostId,
             });
         } catch (error) {
             logger.warn("Failed to build standalone window URL:", error);
@@ -187,6 +188,18 @@ export class NativeWindowManager {
         }
 
         // 限制页面意外跳离当前思源窗口页，外部链接改由系统浏览器打开
+        const openExternalSafely = (url: string): void => {
+            try {
+                const res = remote.shell?.openExternal?.(url);
+                if (res && typeof (res as Promise<void>).catch === "function") {
+                    void (res as Promise<void>).catch((err) => {
+                        logger.warn("Failed to open external URL from standalone window:", err);
+                    });
+                }
+            } catch (err) {
+                logger.warn("Failed to open external URL from standalone window:", err);
+            }
+        };
         try {
             const allowedOrigin = new URL(targetUrl).origin;
             win.webContents?.on?.("will-navigate", (...args: unknown[]) => {
@@ -206,11 +219,25 @@ export class NativeWindowManager {
                     }
                     event?.preventDefault?.();
                     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-                        void remote.shell?.openExternal?.(nextUrl);
+                        openExternalSafely(nextUrl);
                     }
                 } catch {
                     event?.preventDefault?.();
                 }
+            });
+            win.webContents?.setWindowOpenHandler?.((details) => {
+                const nextUrl = typeof details?.url === "string" ? details.url : "";
+                if (nextUrl) {
+                    try {
+                        const parsed = new URL(nextUrl);
+                        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+                            openExternalSafely(nextUrl);
+                        }
+                    } catch {
+                        // 忽略非法 URL
+                    }
+                }
+                return {action: "deny"};
             });
         } catch {
             // 忽略不支持导航事件的环境
@@ -331,6 +358,7 @@ export class NativeWindowManager {
                 void (result as Promise<void>).catch((error) => {
                     logger.warn("Native BrowserWindow loadURL failed:", error);
                     this.destroyWindow(win);
+                    options.onLoadFailed?.(error);
                 });
             }
         } catch (error) {
