@@ -52,6 +52,7 @@ export interface ExplorerContext {
     settings: PluginSettings;
     tabs: ExplorerTabState[];
     activeTabId: string;
+    closedTabLocations: ExplorerLocation[];
     notebooks: NotebookSummary[];
     notebookNames: Map<string, string>;
     navTreeState: Map<string, NavTreeNodeState>;

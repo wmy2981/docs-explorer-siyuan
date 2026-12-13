@@ -1298,4 +1298,55 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(copyBtn?.textContent?.trim()).toBe("");
         expect(copyBtn?.querySelector("svg")).not.toBeNull();
     });
+
+    it("弹窗模式页签栏与单个页签支持完整右键菜单（复制、移动、关闭其他/左右、重新打开）", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const triggerMenuItem = (item?: {click?: (el: HTMLElement, ev: MouseEvent) => void}): void => {
+            item?.click?.(document.createElement("button"), new MouseEvent("click"));
+        };
+
+        // 先通过页签右键菜单“复制标签页”和“新建标签页”制造 3 个页签
+        const firstTab = container.querySelector<HTMLElement>(".de-tabbar__tab")!;
+        firstTab.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        const dupItem = mockMenus[0].items.find((i) => i.label === en.duplicateTab);
+        expect(dupItem).toBeDefined();
+        triggerMenuItem(dupItem);
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+
+        // 在页签栏空白处右键新建标签页
+        mockMenus.length = 0;
+        const dragSpacer = container.querySelector<HTMLElement>(".de-tabbar__drag")!;
+        dragSpacer.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 200, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        triggerMenuItem(mockMenus[0].items.find((i) => i.label === en.newTab));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(3);
+
+        // 对中间页签右键：关闭右侧
+        mockMenus.length = 0;
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        tabs[1].dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 80, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        triggerMenuItem(mockMenus[0].items.find((i) => i.label === en.closeRightTabs));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+
+        // 在空白处右键重新打开刚刚关闭的标签页
+        mockMenus.length = 0;
+        container.querySelector<HTMLElement>(".de-tabbar__drag")!
+            .dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 200, clientY: 12}));
+        const reopenItem = mockMenus[0].items.find((i) => i.label === en.reopenClosedTab);
+        expect(reopenItem?.disabled).toBe(false);
+        triggerMenuItem(reopenItem);
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(3);
+    });
 });

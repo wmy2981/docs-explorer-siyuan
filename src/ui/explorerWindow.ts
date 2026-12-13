@@ -179,6 +179,7 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public settings: PluginSettings;
     /** @internal */ public tabs: ExplorerTabState[] = [];
     /** @internal */ public activeTabId = "";
+    /** @internal */ public closedTabLocations: ExplorerLocation[] = [];
     private tabCounter = 0;
 
     /** @internal */ public notebooks: NotebookSummary[] = [];

@@ -1,7 +1,284 @@
+import {showMessage} from "siyuan";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
-import {createSvgIcon} from "../../utils/format";
+import {copyPlainText, createSvgIcon} from "../../utils/format";
+import {createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
+
+const MAX_CLOSED_TAB_HISTORY = 20;
+
+function recordClosedTabLocation(ctx: ExplorerContext, location: ExplorerLocation): void {
+    ctx.closedTabLocations.push({...location});
+    if (ctx.closedTabLocations.length > MAX_CLOSED_TAB_HISTORY) {
+        ctx.closedTabLocations.splice(0, ctx.closedTabLocations.length - MAX_CLOSED_TAB_HISTORY);
+    }
+}
+
+function finalizeTabMutation(ctx: ExplorerContext, nextActiveId: string, switchedTab: boolean): void {
+    ctx.cancelSearchDebounce();
+    ctx.activeTabId = nextActiveId;
+    if (switchedTab) {
+        ctx.pendingContentTransition = "tab";
+        ctx.editingAddress = false;
+        ctx.editingAddressDraft = null;
+        ctx.renamingId = null;
+    }
+    const activeTab = ctx.getActiveTab();
+    ctx.syncOuterTabTitle();
+    if (!activeTab.loaded && !activeTab.loading) {
+        ctx.emitStateChange();
+        void ctx.loadTabContent(activeTab);
+        return;
+    }
+    ctx.renderAll();
+    ctx.emitStateChange();
+    if (switchedTab) {
+        void ctx.refreshDetailsForSelection();
+    }
+}
+
+export function duplicateExplorerTab(ctx: ExplorerContext, tabId: string): void {
+    const idx = ctx.tabs.findIndex((t) => t.id === tabId);
+    if (idx < 0) {
+        return;
+    }
+    const source = ctx.tabs[idx];
+    const cloned = ctx.createTabState({...source.location});
+    cloned.viewMode = source.viewMode;
+    cloned.compactMode = source.compactMode;
+    cloned.sortField = source.sortField;
+    cloned.sortOrder = source.sortOrder;
+    cloned.groupBy = source.groupBy;
+    cloned.searchQuery = source.searchQuery;
+    cloned.searchRecursive = source.searchRecursive;
+    ctx.tabs.splice(idx + 1, 0, cloned);
+    ctx.lastAddedTabId = cloned.id;
+    finalizeTabMutation(ctx, cloned.id, true);
+}
+
+export function closeOtherExplorerTabs(ctx: ExplorerContext, keepTabId: string): void {
+    const keepTab = ctx.tabs.find((t) => t.id === keepTabId);
+    if (!keepTab || ctx.tabs.length <= 1) {
+        return;
+    }
+    for (const tab of ctx.tabs) {
+        if (tab.id !== keepTabId) {
+            recordClosedTabLocation(ctx, tab.location);
+        }
+    }
+    const switched = ctx.activeTabId !== keepTabId;
+    ctx.tabs = [keepTab];
+    finalizeTabMutation(ctx, keepTabId, switched);
+}
+
+export function closeExplorerTabsBySide(ctx: ExplorerContext, tabId: string, side: "left" | "right"): void {
+    const idx = ctx.tabs.findIndex((t) => t.id === tabId);
+    if (idx < 0) {
+        return;
+    }
+    const toClose = side === "left" ? ctx.tabs.slice(0, idx) : ctx.tabs.slice(idx + 1);
+    if (toClose.length === 0) {
+        return;
+    }
+    for (const tab of toClose) {
+        recordClosedTabLocation(ctx, tab.location);
+    }
+    const closedIds = new Set(toClose.map((t) => t.id));
+    ctx.tabs = ctx.tabs.filter((t) => !closedIds.has(t.id));
+    const activeClosed = closedIds.has(ctx.activeTabId);
+    finalizeTabMutation(ctx, activeClosed ? tabId : ctx.activeTabId, activeClosed);
+}
+
+export function moveExplorerTab(ctx: ExplorerContext, tabId: string, direction: -1 | 1): void {
+    const idx = ctx.tabs.findIndex((t) => t.id === tabId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ctx.tabs.length) {
+        return;
+    }
+    const [tab] = ctx.tabs.splice(idx, 1);
+    ctx.tabs.splice(targetIdx, 0, tab);
+    ctx.renderTabBar();
+    ctx.emitStateChange();
+}
+
+export function reopenClosedExplorerTab(ctx: ExplorerContext): void {
+    const lastLocation = ctx.closedTabLocations.pop();
+    if (!lastLocation) {
+        return;
+    }
+    ctx.openNewExplorerTab(lastLocation);
+}
+
+function openSingleTabContextMenu(ctx: ExplorerContext, tab: ExplorerTabState, position: {x: number; y: number}): void {
+    const idx = ctx.tabs.findIndex((t) => t.id === tab.id);
+    if (idx < 0) {
+        return;
+    }
+    const menu = createTrackedMenu("docs-explorer-tab-menu");
+    const builder = new SafeMenuBuilder(menu, ctx.doc);
+
+    builder.addItem({
+        icon: "iconAdd",
+        label: ctx.t("newTab"),
+        accelerator: "Ctrl+T",
+        click: () => ctx.openNewExplorerTab(ctx.getDefaultLocation()),
+    });
+    builder.addItem({
+        icon: "iconCopy",
+        label: ctx.t("duplicateTab"),
+        click: () => duplicateExplorerTab(ctx, tab.id),
+    });
+    builder.addItem({
+        icon: "iconRefresh",
+        label: ctx.t("refreshTab"),
+        accelerator: tab.id === ctx.activeTabId ? "F5" : undefined,
+        click: () => {
+            if (tab.id === ctx.activeTabId) {
+                ctx.refreshActiveTab();
+            } else {
+                void ctx.loadTabContent(tab);
+            }
+        },
+    });
+
+    if (tab.location.kind === "doc" || tab.location.kind === "notebook") {
+        const loc = tab.location;
+        builder.addSeparator();
+        if (loc.kind === "doc") {
+            const primary = ctx.getPrimaryOpenMeta();
+            builder.addItem({
+                icon: primary.icon,
+                label: ctx.t("openDoc"),
+                click: () => ctx.openDocById(loc.docId, primary.mode),
+            });
+            builder.addItem({
+                icon: "iconFocus",
+                label: ctx.t("locateInFileTree"),
+                click: () => void ctx.revealInDocTree(loc.docId),
+            });
+        }
+        builder.addItem({
+            icon: "iconCopy",
+            label: ctx.t("copyTabPath"),
+            click: () => {
+                const pathText = ctx.formatLocationPathString(loc);
+                void copyPlainText(ctx.doc, pathText).then((ok) => {
+                    if (ok) {
+                        showMessage(ctx.t("msgCopied"), 2000);
+                    }
+                });
+            },
+        });
+        builder.addItem({
+            icon: "iconAttr",
+            label: ctx.t("properties"),
+            click: () => void ctx.openProperties(loc),
+        });
+    }
+
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconLeft",
+        label: ctx.t("moveTabLeft"),
+        disabled: idx <= 0,
+        click: () => moveExplorerTab(ctx, tab.id, -1),
+    });
+    builder.addItem({
+        icon: "iconRight",
+        label: ctx.t("moveTabRight"),
+        disabled: idx >= ctx.tabs.length - 1,
+        click: () => moveExplorerTab(ctx, tab.id, 1),
+    });
+
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconClose",
+        label: ctx.t("closeTab"),
+        accelerator: "Ctrl+W",
+        disabled: ctx.tabs.length <= 1,
+        click: () => ctx.closeExplorerTab(tab.id),
+    });
+    builder.addItem({
+        icon: "iconClose",
+        label: ctx.t("closeOtherTabs"),
+        disabled: ctx.tabs.length <= 1,
+        click: () => closeOtherExplorerTabs(ctx, tab.id),
+    });
+    builder.addItem({
+        icon: "iconClose",
+        label: ctx.t("closeLeftTabs"),
+        disabled: idx <= 0,
+        click: () => closeExplorerTabsBySide(ctx, tab.id, "left"),
+    });
+    builder.addItem({
+        icon: "iconClose",
+        label: ctx.t("closeRightTabs"),
+        disabled: idx >= ctx.tabs.length - 1,
+        click: () => closeExplorerTabsBySide(ctx, tab.id, "right"),
+    });
+
+    if (ctx.closedTabLocations.length > 0) {
+        builder.addSeparator();
+        builder.addItem({
+            icon: "iconUndo",
+            label: ctx.t("reopenClosedTab"),
+            click: () => reopenClosedExplorerTab(ctx),
+        });
+    }
+
+    menu.open(position);
+}
+
+function openTabBarBlankContextMenu(ctx: ExplorerContext, position: {x: number; y: number}): void {
+    const menu = createTrackedMenu("docs-explorer-tabbar-menu");
+    const builder = new SafeMenuBuilder(menu, ctx.doc);
+
+    if (ctx.settings.showTabBar) {
+        builder.addItem({
+            icon: "iconAdd",
+            label: ctx.t("newTab"),
+            accelerator: "Ctrl+T",
+            click: () => ctx.openNewExplorerTab(ctx.getDefaultLocation()),
+        });
+        builder.addItem({
+            icon: "iconUndo",
+            label: ctx.t("reopenClosedTab"),
+            disabled: ctx.closedTabLocations.length === 0,
+            click: () => reopenClosedExplorerTab(ctx),
+        });
+        builder.addSeparator();
+    }
+
+    builder.addItem({
+        icon: "iconRefresh",
+        label: ctx.t("refresh"),
+        accelerator: "F5",
+        click: () => ctx.refreshActiveTab(),
+    });
+
+    if (ctx.settings.showTabBar && ctx.tabs.length > 1) {
+        builder.addItem({
+            icon: "iconClose",
+            label: ctx.t("closeOtherTabs"),
+            click: () => closeOtherExplorerTabs(ctx, ctx.activeTabId),
+        });
+    }
+
+    if (ctx.mode === "window" && ctx.onToggleAlwaysOnTop) {
+        const pinned = ctx.isAlwaysOnTop?.() ?? false;
+        builder.addSeparator();
+        builder.addItem({
+            icon: pinned ? "iconUnpin" : "iconPin",
+            label: ctx.t(pinned ? "unpinWindow" : "pinWindow"),
+            click: () => {
+                ctx.onToggleAlwaysOnTop?.();
+                ctx.renderTabBar();
+            },
+        });
+    }
+
+    menu.open(position);
+}
 
 export function getTabTitle(ctx: ExplorerContext, tab: ExplorerTabState): string {
     return getLocationLabel(tab.location, {
@@ -79,6 +356,11 @@ export function renderTabBar(ctx: ExplorerContext): void {
                     ctx.closeExplorerTab(tab.id);
                 }
             });
+            tabEl.addEventListener("contextmenu", (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                openSingleTabContextMenu(ctx, tab, {x: ev.clientX, y: ev.clientY});
+            });
 
             tabsStrip.appendChild(tabEl);
         }
@@ -115,6 +397,19 @@ export function renderTabBar(ctx: ExplorerContext): void {
             ctx.renderTabBar();
         });
     }
+    dragSpacer.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openTabBarBlankContextMenu(ctx, {x: ev.clientX, y: ev.clientY});
+    });
+    tabsStrip.addEventListener("contextmenu", (ev) => {
+        if ((ev.target as HTMLElement | null)?.closest(".de-tabbar__tab")) {
+            return;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        openTabBarBlankContextMenu(ctx, {x: ev.clientX, y: ev.clientY});
+    });
     ctx.tabbarEl.appendChild(dragSpacer);
 
     const controls = ctx.doc.createElement("div");
@@ -243,24 +538,12 @@ export function closeExplorerTab(ctx: ExplorerContext, tabId: string): void {
     if (idx < 0) {
         return;
     }
+    recordClosedTabLocation(ctx, ctx.tabs[idx].location);
     ctx.cancelSearchDebounce();
     ctx.tabs.splice(idx, 1);
-    if (ctx.activeTabId === tabId) {
-        const nextIdx = Math.min(idx, ctx.tabs.length - 1);
-        ctx.activeTabId = ctx.tabs[nextIdx].id;
-        ctx.pendingContentTransition = "tab";
-    }
-    ctx.editingAddress = false;
-    ctx.editingAddressDraft = null;
-    ctx.renamingId = null;
-    const activeTab = ctx.getActiveTab();
-    ctx.syncOuterTabTitle();
-    if (!activeTab.loaded && !activeTab.loading) {
-        ctx.emitStateChange();
-        void ctx.loadTabContent(activeTab);
-        return;
-    }
-    ctx.renderAll();
-    ctx.emitStateChange();
-    void ctx.refreshDetailsForSelection();
+    const switched = ctx.activeTabId === tabId;
+    const nextActiveId = switched
+        ? ctx.tabs[Math.min(idx, ctx.tabs.length - 1)].id
+        : ctx.activeTabId;
+    finalizeTabMutation(ctx, nextActiveId, switched);
 }
