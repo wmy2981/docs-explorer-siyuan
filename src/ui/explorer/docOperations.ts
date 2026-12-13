@@ -794,7 +794,32 @@ export function getUndoMenuLabel(ctx: ExplorerContext): string {
     if (!action) {
         return ctx.t("undo");
     }
-    return ctx.t("undoWithAction", {action: action.label});
+    switch (action.kind) {
+        case "rename-doc":
+        case "rename-notebook":
+            return ctx.t("undoMenuRename");
+        case "move-docs":
+            return ctx.t("undoMenuMove");
+        case "create-doc":
+            return ctx.t("undoMenuCreate");
+        case "paste-copy-docs":
+            return ctx.t("undoMenuPaste");
+        case "delete-docs":
+            return ctx.t("undoMenuDelete");
+        case "duplicate-docs":
+            return ctx.t("undoMenuDuplicate");
+        case "change-doc-icon":
+        case "change-notebook-icon":
+            return ctx.t("undoMenuChangeIcon");
+        case "toggle-pin":
+            return ctx.t("undoMenuPin");
+        case "close-notebook":
+            return ctx.t("undoMenuCloseNotebook");
+        case "open-notebook":
+            return ctx.t("undoMenuOpenNotebook");
+        default:
+            return ctx.t("undo");
+    }
 }
 
 export async function performUndo(ctx: ExplorerContext): Promise<void> {

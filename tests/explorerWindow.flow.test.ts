@@ -1524,4 +1524,31 @@ describe("ExplorerWindow user interaction flows", () => {
         await flushAsync(20);
         expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
     });
+
+    it("右键菜单的撤销项仅展示简短操作类型，不带长文档名撑宽菜单", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const veryLongName = "这是一个非常长非常长非常长非常长用于测试右键菜单不会被撑宽的文档标题名称";
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        renameInput.value = veryLongName;
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        mockMenus.length = 0;
+        const mainArea = container.querySelector<HTMLElement>(".de-content")!;
+        mainArea.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 40, clientY: 40}));
+        expect(mockMenus).toHaveLength(1);
+        const labels = mockMenus[0].items.map((item) => item.label);
+        expect(labels).toContain(en.undoMenuRename);
+        expect(labels.some((label) => typeof label === "string" && label.includes(veryLongName))).toBe(false);
+    });
 });
