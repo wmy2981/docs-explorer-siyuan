@@ -78,6 +78,14 @@
             animation: deTabEnter var(--de-dur-normal) var(--de-ease-spring);
         }
 
+        &-ghost {
+            position: absolute;
+            margin: 0 !important;
+            pointer-events: none;
+            z-index: 0;
+            animation: deTabExit var(--de-dur-fast) var(--de-ease-out) forwards;
+        }
+
         &:hover {
             background-color: var(--b3-list-hover);
             color: var(--b3-theme-on-background);

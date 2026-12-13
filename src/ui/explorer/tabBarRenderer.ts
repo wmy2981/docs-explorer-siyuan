@@ -7,6 +7,38 @@ import {closeAllTrackedMenus, createTrackedMenu, SafeMenuBuilder} from "../conte
 import type {ExplorerContext} from "./context";
 
 const MAX_CLOSED_TAB_HISTORY = 20;
+const TAB_FLIP_DURATION_MS = 180;
+const TAB_FLIP_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+const TAB_EXIT_FALLBACK_MS = 220;
+
+interface TabRectSnapshot {
+    rect: DOMRect;
+    clone: HTMLElement;
+}
+
+const activeEnteringTabs = new WeakMap<HTMLElement, {tabId: string; startedAt: number}>();
+
+function prefersReducedMotion(doc: Document): boolean {
+    try {
+        return Boolean(doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+        return false;
+    }
+}
+
+function animateTranslateX(el: HTMLElement, dx: number): void {
+    if (Math.abs(dx) < 0.5 || typeof el.animate !== "function") {
+        return;
+    }
+    try {
+        el.animate(
+            [{transform: `translateX(${dx}px)`}, {transform: "translateX(0)"}],
+            {duration: TAB_FLIP_DURATION_MS, easing: TAB_FLIP_EASING},
+        );
+    } catch {
+        // 忽略不支持 Web Animations API 的宿主环境
+    }
+}
 
 function recordClosedTabLocation(ctx: ExplorerContext, location: ExplorerLocation): void {
     ctx.closedTabLocations.push({...location});
@@ -441,6 +473,42 @@ export function renderTabBar(ctx: ExplorerContext): void {
     if (isNativeWindow) {
         ctx.tabbarEl.classList.add("de-tabbar--native", `de-tabbar--native-${nativeMode}`);
     }
+
+    const animateTabs = showTabs && !prefersReducedMotion(ctx.doc);
+    const prevTabSnapshots = new Map<string, TabRectSnapshot>();
+    let prevAddLeft: number | null = null;
+    let prevMoreLeft: number | null = null;
+    const preservedGhosts: HTMLElement[] = [];
+
+    if (animateTabs) {
+        for (const ghost of Array.from(ctx.tabbarEl.querySelectorAll<HTMLElement>(":scope > .de-tabbar__tab-ghost"))) {
+            preservedGhosts.push(ghost);
+        }
+        for (const existingTab of Array.from(ctx.tabbarEl.querySelectorAll<HTMLElement>(".de-tabbar__tab[data-tab-id]"))) {
+            const tabId = existingTab.dataset.tabId;
+            if (!tabId) {
+                continue;
+            }
+            const rect = existingTab.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+                prevTabSnapshots.set(tabId, {
+                    rect,
+                    clone: existingTab.cloneNode(true) as HTMLElement,
+                });
+            }
+        }
+        const prevAddEl = ctx.tabbarEl.querySelector<HTMLElement>(".de-tabbar__add");
+        const prevAddRect = prevAddEl?.getBoundingClientRect();
+        if (prevAddRect && prevAddRect.width > 0) {
+            prevAddLeft = prevAddRect.left;
+        }
+        const prevMoreEl = ctx.tabbarEl.querySelector<HTMLElement>(".de-tabbar__more");
+        const prevMoreRect = prevMoreEl?.getBoundingClientRect();
+        if (prevMoreRect && prevMoreRect.width > 0) {
+            prevMoreLeft = prevMoreRect.left;
+        }
+    }
+
     ctx.tabbarEl.replaceChildren();
 
     const tabsStrip = ctx.doc.createElement("div");
@@ -448,18 +516,38 @@ export function renderTabBar(ctx: ExplorerContext): void {
     let addBtn: HTMLButtonElement | null = null;
     let moreBtn: HTMLButtonElement | null = null;
     let activeTabEl: HTMLElement | null = null;
+    const nextTabElements = new Map<string, HTMLElement>();
 
     if (showTabs) {
+        const now = Date.now();
+        if (ctx.lastAddedTabId) {
+            activeEnteringTabs.set(ctx.tabbarEl, {tabId: ctx.lastAddedTabId, startedAt: now});
+            ctx.lastAddedTabId = null;
+        }
+        let enteringInfo = activeEnteringTabs.get(ctx.tabbarEl);
+        if (enteringInfo && now - enteringInfo.startedAt >= TAB_FLIP_DURATION_MS) {
+            activeEnteringTabs.delete(ctx.tabbarEl);
+            enteringInfo = undefined;
+        }
+
         const missingDocIds: string[] = [];
         for (const tab of ctx.tabs) {
             const isActive = tab.id === ctx.activeTabId;
-            const isEntering = tab.id === ctx.lastAddedTabId;
+            const isEntering = enteringInfo?.tabId === tab.id;
             const tabEl = ctx.doc.createElement("div");
             tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}${isEntering ? " de-tabbar__tab--enter" : ""}`;
+            if (isEntering && enteringInfo) {
+                const elapsed = Math.max(0, now - enteringInfo.startedAt);
+                if (elapsed > 0) {
+                    tabEl.style.animationDelay = `-${elapsed}ms`;
+                }
+            }
+            tabEl.dataset.tabId = tab.id;
             tabEl.title = ctx.getTabTitle(tab);
             if (isActive) {
                 activeTabEl = tabEl;
             }
+            nextTabElements.set(tab.id, tabEl);
 
             const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
             const titleEl = ctx.doc.createElement("span");
@@ -655,6 +743,59 @@ export function renderTabBar(ctx: ExplorerContext): void {
     }
 
     activeTabEl?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+
+    if (animateTabs && prevTabSnapshots.size > 0) {
+        for (const ghost of preservedGhosts) {
+            ctx.tabbarEl.appendChild(ghost);
+        }
+
+        const tabbarRect = ctx.tabbarEl.getBoundingClientRect();
+        for (const [tabId, snap] of prevTabSnapshots) {
+            if (nextTabElements.has(tabId)) {
+                continue;
+            }
+            const ghost = snap.clone;
+            ghost.classList.remove("de-tabbar__tab--enter", "de-tabbar__tab--active");
+            ghost.classList.add("de-tabbar__tab-ghost");
+            ghost.removeAttribute("data-tab-id");
+            ghost.style.left = `${snap.rect.left - tabbarRect.left}px`;
+            ghost.style.top = `${snap.rect.top - tabbarRect.top}px`;
+            ghost.style.width = `${snap.rect.width}px`;
+            ghost.style.height = `${snap.rect.height}px`;
+            ctx.tabbarEl.appendChild(ghost);
+
+            const removeGhost = (): void => {
+                ghost.remove();
+            };
+            ghost.addEventListener("animationend", removeGhost, {once: true});
+            const win = ctx.doc.defaultView ?? window;
+            win.setTimeout(removeGhost, TAB_EXIT_FALLBACK_MS);
+        }
+
+        for (const [tabId, nextEl] of nextTabElements) {
+            const snap = prevTabSnapshots.get(tabId);
+            if (!snap) {
+                continue;
+            }
+            const nextRect = nextEl.getBoundingClientRect();
+            if (nextRect.width > 0) {
+                animateTranslateX(nextEl, snap.rect.left - nextRect.left);
+            }
+        }
+
+        if (addBtn && prevAddLeft !== null) {
+            const nextAddRect = addBtn.getBoundingClientRect();
+            if (nextAddRect.width > 0) {
+                animateTranslateX(addBtn, prevAddLeft - nextAddRect.left);
+            }
+        }
+        if (moreBtn && prevMoreLeft !== null) {
+            const nextMoreRect = moreBtn.getBoundingClientRect();
+            if (nextMoreRect.width > 0) {
+                animateTranslateX(moreBtn, prevMoreLeft - nextMoreRect.left);
+            }
+        }
+    }
 }
 
 export function openNewExplorerTab(ctx: ExplorerContext, location: ExplorerLocation): void {

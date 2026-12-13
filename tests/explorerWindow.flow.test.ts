@@ -1551,4 +1551,36 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(labels).toContain(en.undoMenuRename);
         expect(labels.some((label) => typeof label === "string" && label.includes(veryLongName))).toBe(false);
     });
+
+    it("打开与关闭页签时应用一致的入场与退出幽灵过渡动画并在结束后清理", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "home"},
+        });
+        activeExplorers.push(explorer);
+
+        explorer.openNewExplorerTab({kind: "workspace"});
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabs).toHaveLength(2);
+        expect(tabs[1].classList.contains("de-tabbar__tab--enter")).toBe(true);
+        expect(tabs[1].dataset.tabId).toBeTruthy();
+
+        // 模拟真实布局几何尺寸，触发关闭页签时的退出幽灵动画
+        const tabbarEl = container.querySelector<HTMLElement>(".de-tabbar")!;
+        vi.spyOn(tabbarEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 36));
+        vi.spyOn(tabs[0], "getBoundingClientRect").mockReturnValue(new DOMRect(8, 5, 240, 30));
+        vi.spyOn(tabs[1], "getBoundingClientRect").mockReturnValue(new DOMRect(252, 5, 240, 31));
+
+        const closeBtn = tabs[1].querySelector<HTMLButtonElement>(".de-tabbar__close")!;
+        closeBtn.click();
+
+        expect(container.querySelectorAll(".de-tabbar__tab[data-tab-id]")).toHaveLength(1);
+        const ghost = tabbarEl.querySelector<HTMLElement>(".de-tabbar__tab-ghost");
+        expect(ghost).not.toBeNull();
+        expect(ghost?.style.width).toBe("240px");
+
+        ghost!.dispatchEvent(new Event("animationend"));
+        expect(tabbarEl.querySelector(".de-tabbar__tab-ghost")).toBeNull();
+    });
 });
