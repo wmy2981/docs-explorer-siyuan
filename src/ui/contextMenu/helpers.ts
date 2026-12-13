@@ -4,9 +4,11 @@ import type {QuickActionDef} from "./types";
 
 const activeMenuCleanups = new WeakMap<HTMLElement, () => void>();
 
+const SUBMENU_HIDE_DELAY_MS = 140;
+
 /**
  * 修正思源原生菜单在鼠标移出条目、悬停到分隔线/只读快捷栏或离开菜单后
- * `.b3-menu__item--current` 高亮状态残留的问题。
+ * `.b3-menu__item--current` 高亮状态与 `.b3-menu__item--show` 子菜单常显残留的问题。
  */
 export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | object): () => void {
     const rawEl = (menu as {element?: HTMLElement} | null | undefined)?.element;
@@ -16,14 +18,54 @@ export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | obje
     }
     activeMenuCleanups.get(menuEl)?.();
 
+    let hideSubmenuTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cancelHideSubmenu = (): void => {
+        if (hideSubmenuTimer !== null) {
+            clearTimeout(hideSubmenuTimer);
+            hideSubmenuTimer = null;
+        }
+    };
+
+    const isTouchSheetMode = (): boolean =>
+        menuEl.classList.contains("b3-menu--sheet") || menuEl.classList.contains("b3-menu--fullscreen");
+
     const clearCurrentHighlight = (): void => {
         menuEl.querySelectorAll(".b3-menu__item--current").forEach((el) => {
             el.classList.remove("b3-menu__item--current");
         });
     };
 
+    const hideSubmenusOutside = (keepAnchor: Element | null): void => {
+        if (isTouchSheetMode()) {
+            return;
+        }
+        menuEl.querySelectorAll(".b3-menu__item--show").forEach((el) => {
+            if (keepAnchor && (el === keepAnchor || (typeof el.contains === "function" && el.contains(keepAnchor)))) {
+                return;
+            }
+            el.classList.remove("b3-menu__item--show");
+        });
+    };
+
+    const scheduleHideSubmenus = (keepAnchor: Element | null): void => {
+        if (isTouchSheetMode()) {
+            return;
+        }
+        cancelHideSubmenu();
+        hideSubmenuTimer = setTimeout(() => {
+            hideSubmenuTimer = null;
+            hideSubmenusOutside(keepAnchor);
+        }, SUBMENU_HIDE_DELAY_MS);
+    };
+
+    const onMouseEnter = (): void => {
+        cancelHideSubmenu();
+    };
+
     const onMouseLeave = (): void => {
         clearCurrentHighlight();
+        scheduleHideSubmenus(null);
     };
 
     const onMouseOver = (ev: Event): void => {
@@ -31,6 +73,9 @@ export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | obje
         const item = target?.closest?.(".b3-menu__item") as HTMLElement | null;
         if (!item) {
             clearCurrentHighlight();
+            const enclosingSubmenu = target?.closest?.(".b3-menu__submenu") as HTMLElement | null;
+            const enclosingParent = enclosingSubmenu?.parentElement ?? null;
+            scheduleHideSubmenus(enclosingParent);
             return;
         }
         if (
@@ -39,21 +84,31 @@ export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | obje
             || item.classList.contains("b3-menu__item--disabled")
             || item.hasAttribute("disabled")
         ) {
+            cancelHideSubmenu();
             clearCurrentHighlight();
+            const enclosingSubmenu = item.closest?.(".b3-menu__submenu") as HTMLElement | null;
+            hideSubmenusOutside(enclosingSubmenu?.parentElement ?? null);
             return;
         }
+        cancelHideSubmenu();
         const subMenuEl = item.querySelector?.(":scope > .b3-menu__submenu");
-        if (subMenuEl && target && subMenuEl.contains(target)) {
+        if (subMenuEl && target && typeof subMenuEl.contains === "function" && subMenuEl.contains(target)) {
             subMenuEl.querySelectorAll(".b3-menu__item--current").forEach((el) => {
                 el.classList.remove("b3-menu__item--current");
             });
+            hideSubmenusOutside(item);
+            return;
         }
+        hideSubmenusOutside(item);
     };
 
+    menuEl.addEventListener("mouseenter", onMouseEnter);
     menuEl.addEventListener("mouseleave", onMouseLeave);
     menuEl.addEventListener("mouseover", onMouseOver);
 
     const cleanup = (): void => {
+        cancelHideSubmenu();
+        menuEl.removeEventListener("mouseenter", onMouseEnter);
         menuEl.removeEventListener("mouseleave", onMouseLeave);
         menuEl.removeEventListener("mouseover", onMouseOver);
         if (activeMenuCleanups.get(menuEl) === cleanup) {

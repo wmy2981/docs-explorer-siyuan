@@ -585,4 +585,91 @@ describe("contextMenu builders", () => {
         menuEl.emit("mouseleave", {});
         expect(activeItem.classList.contains("b3-menu__item--current")).toBe(true);
     });
+
+    it("鼠标不悬浮在子菜单项上时自动收起 .b3-menu__item--show，短时间跨缝移入子菜单时保持展开", () => {
+        vi.useFakeTimers();
+        try {
+            const createNode = (classes: string[] = [], attrs: Record<string, string> = {}) => {
+                const listeners = new Map<string, Array<(ev: unknown) => void>>();
+                const classSet = new Set(classes);
+                const children = new Set<unknown>();
+                const node: Record<string, unknown> = {
+                    classList: {
+                        add: (c: string) => classSet.add(c),
+                        remove: (c: string) => classSet.delete(c),
+                        contains: (c: string) => classSet.has(c),
+                    },
+                    getAttribute: (k: string) => attrs[k] ?? null,
+                    hasAttribute: (k: string) => Object.prototype.hasOwnProperty.call(attrs, k),
+                    contains: (other: unknown) => other === node || children.has(other),
+                    addChild: (child: unknown) => children.add(child),
+                    querySelector: () => null,
+                    closest: (sel: string) => (sel === ".b3-menu__item" && classSet.has("b3-menu__item") ? node : null),
+                    addEventListener: (type: string, cb: (ev: unknown) => void) => {
+                        const list = listeners.get(type) ?? [];
+                        list.push(cb);
+                        listeners.set(type, list);
+                    },
+                    removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+                        const list = (listeners.get(type) ?? []).filter((fn) => fn !== cb);
+                        listeners.set(type, list);
+                    },
+                    emit: (type: string, ev: unknown) => {
+                        for (const cb of listeners.get(type) ?? []) {
+                            cb(ev);
+                        }
+                    },
+                    querySelectorAll: () => [] as unknown[],
+                };
+                return node;
+            };
+
+            const parentSubItem = createNode(["b3-menu__item", "b3-menu__item--show", "b3-menu__item--current"]);
+            const subItem = createNode(["b3-menu__item"]);
+            (parentSubItem.addChild as (c: unknown) => void)(subItem);
+            const quickBar = createNode(["b3-menu__item", "b3-menu__item--readonly"], {"data-type": "nobg"});
+            const separator = createNode(["b3-menu__separator"]);
+            const menuEl = createNode(["b3-menu"]);
+            menuEl.querySelectorAll = (sel: string) => {
+                const cl = parentSubItem.classList as {contains: (c: string) => boolean};
+                if (sel === ".b3-menu__item--show") {
+                    return cl.contains("b3-menu__item--show") ? [parentSubItem] : [];
+                }
+                if (sel === ".b3-menu__item--current") {
+                    return cl.contains("b3-menu__item--current") ? [parentSubItem] : [];
+                }
+                return [];
+            };
+
+            const cleanup = bindMenuHoverCleanup({element: menuEl} as unknown as Menu);
+            const parentClass = parentSubItem.classList as {add: (c: string) => void; contains: (c: string) => boolean};
+
+            // 1) 移出菜单后短时间内跨缝移入子菜单项，不应收起
+            (menuEl.emit as (t: string, e: unknown) => void)("mouseleave", {});
+            vi.advanceTimersByTime(60);
+            (menuEl.emit as (t: string, e: unknown) => void)("mouseover", {target: subItem});
+            vi.advanceTimersByTime(200);
+            expect(parentClass.contains("b3-menu__item--show")).toBe(true);
+
+            // 2) 真正移出菜单超过延迟后自动收起子菜单
+            (menuEl.emit as (t: string, e: unknown) => void)("mouseleave", {});
+            vi.advanceTimersByTime(180);
+            expect(parentClass.contains("b3-menu__item--show")).toBe(false);
+
+            // 3) 悬停到分隔线超过延迟后自动收起
+            parentClass.add("b3-menu__item--show");
+            (menuEl.emit as (t: string, e: unknown) => void)("mouseover", {target: separator});
+            vi.advanceTimersByTime(180);
+            expect(parentClass.contains("b3-menu__item--show")).toBe(false);
+
+            // 4) 悬停到只读快捷栏立即收起子菜单
+            parentClass.add("b3-menu__item--show");
+            (menuEl.emit as (t: string, e: unknown) => void)("mouseover", {target: quickBar});
+            expect(parentClass.contains("b3-menu__item--show")).toBe(false);
+
+            cleanup();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
