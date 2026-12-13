@@ -167,6 +167,7 @@
   "detailsCreated": "创建时间",
   "detailsModified": "修改时间",
   "detailsDocId": "文档 ID",
+  "detailsNotebookId": "笔记本 ID",
   "notebookPropertiesTitle": "笔记本属性",
   "propStatus": "状态",
   "propStatusOpen": "已打开",

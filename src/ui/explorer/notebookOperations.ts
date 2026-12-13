@@ -364,7 +364,7 @@ export async function openNotebookPropertiesDialog(ctx: ExplorerContext, noteboo
         dl.className = "de-details__props";
         const pairs: Array<{label: string; value: string; code?: boolean}> = [
             {label: ctx.t("colName"), value: conf?.name || nb?.name || notebookName},
-            {label: ctx.t("detailsDocId"), value: notebookId, code: true},
+            {label: ctx.t("detailsNotebookId"), value: notebookId, code: true},
             {
                 label: ctx.t("propStatus"),
                 value: ctx.t(conf?.closed ?? nb?.closed ? "propStatusClosed" : "propStatusOpen"),

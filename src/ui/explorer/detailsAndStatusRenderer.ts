@@ -177,7 +177,7 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
         entry.kind === "notebook"
             ? [
                 {label: ctx.t("detailsNotebook"), value: entry.notebookName},
-                {label: ctx.t("detailsDocId"), value: entry.id, code: true},
+                {label: ctx.t("detailsNotebookId"), value: entry.id, code: true},
             ]
             : [
                 {label: ctx.t("detailsNotebook"), value: detail?.notebookName || entry.notebookName},

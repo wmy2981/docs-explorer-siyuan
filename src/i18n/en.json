@@ -167,6 +167,7 @@
   "detailsCreated": "Created",
   "detailsModified": "Modified",
   "detailsDocId": "Document ID",
+  "detailsNotebookId": "Notebook ID",
   "notebookPropertiesTitle": "Notebook Properties",
   "propStatus": "Status",
   "propStatusOpen": "Open",
