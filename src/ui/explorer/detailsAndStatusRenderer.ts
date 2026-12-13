@@ -1,5 +1,5 @@
 import * as api from "../../api/siyuanApi";
-import {createSvgIcon, renderFileTreeIconElement} from "../../utils/format";
+import {createSvgIcon, formatBytes, renderFileTreeIconElement} from "../../utils/format";
 import {logger} from "../../utils/logger";
 import type {ExplorerContext} from "./context";
 
@@ -7,6 +7,7 @@ export async function refreshDetailsForSelection(ctx: ExplorerContext): Promise<
     if (!ctx.showDetailsPane || ctx.destroyed) {
         return;
     }
+    const seq = ++ctx.detailRequestSeq;
     const selected = ctx.getSelectedEntries();
     if (selected.length !== 1) {
         ctx.currentDetail = null;
@@ -18,14 +19,13 @@ export async function refreshDetailsForSelection(ctx: ExplorerContext): Promise<
 
     const single = selected[0];
     ctx.currentDetailEntry = single;
+    ctx.currentDetail = null;
     if (single.kind === "notebook") {
-        ctx.currentDetail = null;
         ctx.detailLoading = false;
         ctx.renderDetailsPane();
         return;
     }
 
-    const seq = ++ctx.detailRequestSeq;
     ctx.detailLoading = true;
     ctx.renderDetailsPane();
     try {
@@ -82,20 +82,22 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
         const sub = ctx.doc.createElement("p");
         sub.className = "de-details__muted";
         sub.textContent = ctx.t("detailsMultiTotalSize", {
-            size: totalBytes > 0 ? `${Math.round(totalBytes / 1024)} KB` : "0 B",
+            size: formatBytes(totalBytes),
         });
         multi.append(title, sub);
         detailsHost.appendChild(multi);
         return;
     }
 
-    const entry = ctx.currentDetailEntry ?? selected[0];
+    const selectedEntry = selected[0];
+    const entry = ctx.currentDetailEntry?.id === selectedEntry.id ? ctx.currentDetailEntry : selectedEntry;
+    const matchedDetail = ctx.currentDetail?.id === entry.id ? ctx.currentDetail : null;
     const header = ctx.doc.createElement("div");
     header.className = "de-details__header";
     header.appendChild(
         renderFileTreeIconElement(
             ctx.doc,
-            ctx.currentDetail?.icon || entry.icon,
+            matchedDetail?.icon || entry.icon,
             ctx.getDefaultIconKind(entry),
             "de-details__hero",
             entry.id,
@@ -104,7 +106,7 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
 
     const titleEl = ctx.doc.createElement("h3");
     titleEl.className = "de-details__title";
-    titleEl.textContent = ctx.currentDetail?.title || entry.name;
+    titleEl.textContent = matchedDetail?.title || entry.name;
     header.appendChild(titleEl);
 
     const subType = ctx.doc.createElement("div");
@@ -170,7 +172,7 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
     const propList = ctx.doc.createElement("dl");
     propList.className = "de-details__props";
 
-    const detail = ctx.currentDetail;
+    const detail = matchedDetail;
     const rows: Array<[string, string]> =
         entry.kind === "notebook"
             ? [
@@ -249,8 +251,9 @@ export function renderStatusBar(ctx: ExplorerContext): void {
     const left = ctx.doc.createElement("div");
     left.className = "de-statusbar__left";
     const parts = [ctx.t("itemsCount", {count: visible.length})];
-    if (tab.selectedIds.length > 0) {
-        parts.push(ctx.t("selectedCount", {count: tab.selectedIds.length}));
+    const selectedVisibleCount = ctx.getSelectedEntries().length;
+    if (selectedVisibleCount > 0) {
+        parts.push(ctx.t("selectedCount", {count: selectedVisibleCount}));
     }
     if (tab.loading) {
         parts.push(ctx.t("loading"));

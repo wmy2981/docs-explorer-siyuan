@@ -7,6 +7,7 @@ import {
     getLocationIcon,
     getLocationLabel,
     getParentLocation,
+    isSameLocation,
     parseAddressInput,
     pushTabHistory,
     type BreadcrumbSegment,
@@ -14,6 +15,7 @@ import {
 import type {ExplorerEntry, ExplorerLocation} from "../../types";
 import {
     createSvgIcon,
+    escapeHtml,
     formatFullHPath,
     renderFileTreeIconElement,
     renderMenuIconHTML,
@@ -48,6 +50,9 @@ export function buildPersistentSearchBox(ctx: ExplorerContext): void {
     });
     ctx.searchInputEl.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") {
+            if (ctx.searchComposing || ev.isComposing) {
+                return;
+            }
             ev.preventDefault();
             ctx.triggerSearchImmediate(ctx.searchInputEl.value);
         } else if (ev.key === "Escape") {
@@ -224,7 +229,14 @@ export function renderNavBar(ctx: ExplorerContext): void {
                 void ctx.navigateTo(directLocation);
                 return;
             }
-            void ctx.navigateByPathString(value);
+            void ctx.navigateByPathString(value).then((ok) => {
+                if (!ok) {
+                    submitted = false;
+                }
+            }).catch((error) => {
+                submitted = false;
+                logger.warn("Address navigation failed:", error);
+            });
         };
 
         const renderSuggestions = (items: AddressSuggestion[], seq: number): void => {
@@ -359,41 +371,54 @@ export function renderNavBar(ctx: ExplorerContext): void {
             const parentSegs = trailingSlash ? segs.slice(1) : segs.slice(1, -1);
             const partial = trailingSlash ? "" : (segs[segs.length - 1] ?? "").toLowerCase();
             let currentPath = "/";
-            for (const seg of parentSegs) {
-                const children = await listDirCached(nb.id, nb.name, currentPath);
-                const matched = children.find(
-                    (e) => e.name.toLowerCase() === seg.toLowerCase() || e.id.toLowerCase() === seg.toLowerCase(),
-                );
-                if (!matched) {
-                    hideSuggestions();
+            try {
+                for (const seg of parentSegs) {
+                    const children = await listDirCached(nb.id, nb.name, currentPath);
+                    if (ctx.destroyed || seq !== suggestSeq || !input.isConnected) {
+                        return;
+                    }
+                    const matched = children.find(
+                        (e) => e.name.toLowerCase() === seg.toLowerCase() || e.id.toLowerCase() === seg.toLowerCase(),
+                    );
+                    if (!matched) {
+                        hideSuggestions();
+                        return;
+                    }
+                    currentPath = matched.path;
+                }
+
+                const entries = await listDirCached(nb.id, nb.name, currentPath);
+                if (ctx.destroyed || seq !== suggestSeq || !input.isConnected) {
                     return;
                 }
-                currentPath = matched.path;
+                const matchedEntries = entries
+                    .filter((entry) => !partial || entry.name.toLowerCase().includes(partial))
+                    .map<AddressSuggestion>((entry) => {
+                        const fullPath = `/${formatFullHPath(nb.name, entry.hPath)}`;
+                        return {
+                            label: entry.name,
+                            hint: fullPath,
+                            fillValue: entry.subFileCount > 0 ? `${fullPath}/` : fullPath,
+                            iconValue: entry.icon,
+                            defaultIconKind: entry.subFileCount > 0 ? "folder" : "file",
+                            location: {
+                                kind: "doc",
+                                notebookId: nb.id,
+                                notebookName: nb.name,
+                                docId: entry.id,
+                                docPath: entry.path,
+                                docName: entry.name,
+                                hPath: entry.hPath,
+                            },
+                        };
+                    });
+                renderSuggestions(matchedEntries, seq);
+            } catch (error) {
+                logger.warn("Address suggestion lookup failed:", error);
+                if (!ctx.destroyed && seq === suggestSeq && input.isConnected) {
+                    hideSuggestions();
+                }
             }
-
-            const entries = await listDirCached(nb.id, nb.name, currentPath);
-            const matchedEntries = entries
-                .filter((entry) => !partial || entry.name.toLowerCase().includes(partial))
-                .map<AddressSuggestion>((entry) => {
-                    const fullPath = `/${formatFullHPath(nb.name, entry.hPath)}`;
-                    return {
-                        label: entry.name,
-                        hint: fullPath,
-                        fillValue: entry.subFileCount > 0 ? `${fullPath}/` : fullPath,
-                        iconValue: entry.icon,
-                        defaultIconKind: entry.subFileCount > 0 ? "folder" : "file",
-                        location: {
-                            kind: "doc",
-                            notebookId: nb.id,
-                            notebookName: nb.name,
-                            docId: entry.id,
-                            docPath: entry.path,
-                            docName: entry.name,
-                            hPath: entry.hPath,
-                        },
-                    };
-                });
-            renderSuggestions(matchedEntries, seq);
         };
 
         input.addEventListener("compositionstart", () => {
@@ -555,6 +580,12 @@ function createNavButton(ctx: ExplorerContext,
     }
     btn.disabled = disabled;
     btn.appendChild(createSvgIcon(ctx.doc, iconId, "de-navbar__icon"));
+    btn.addEventListener("mousedown", (ev) => {
+        // 地址栏编辑态下避免 mousedown 先触发 input blur 重建导航栏并吞掉按钮 click
+        if (ctx.editingAddress) {
+            ev.preventDefault();
+        }
+    });
     btn.addEventListener("click", (ev) => {
         if (isMenuTrigger) {
             ev.stopPropagation();
@@ -585,6 +616,9 @@ export function formatLocationPathString(ctx: ExplorerContext, location: Explore
 
 export async function navigateByPathString(ctx: ExplorerContext, raw: string): Promise<boolean> {
     const failWithKeepEdit = (): false => {
+        if (ctx.destroyed) {
+            return false;
+        }
         showMessage(ctx.t("msgAddressNotFound", {path: raw}), 4000, "error");
         ctx.editingAddress = true;
         ctx.editingAddressDraft = raw;
@@ -592,108 +626,122 @@ export async function navigateByPathString(ctx: ExplorerContext, raw: string): P
         return false;
     };
 
-    const parsed = parseAddressInput(raw, {
-        home: ctx.t("home"),
-        workspace: ctx.t("workspace"),
-        thisWorkspace: ctx.t("thisWorkspace"),
-    });
+    try {
+        const parsed = parseAddressInput(raw, {
+            home: ctx.t("home"),
+            workspace: ctx.t("workspace"),
+            thisWorkspace: ctx.t("thisWorkspace"),
+        });
 
-    if (parsed.kind === "home") {
-        ctx.editingAddress = false;
-        ctx.editingAddressDraft = null;
-        await ctx.navigateTo({kind: "home"});
-        return true;
-    }
-    if (parsed.kind === "workspace") {
-        ctx.editingAddress = false;
-        ctx.editingAddressDraft = null;
-        await ctx.navigateTo({kind: "workspace"});
-        return true;
-    }
-    if (parsed.kind === "doc-id") {
-        const foundById = await api.getDocEntryById(parsed.docId, ctx.notebookNames);
-        if (!foundById) {
+        if (parsed.kind === "home") {
+            ctx.editingAddress = false;
+            ctx.editingAddressDraft = null;
+            await ctx.navigateTo({kind: "home"});
+            return true;
+        }
+        if (parsed.kind === "workspace") {
+            ctx.editingAddress = false;
+            ctx.editingAddressDraft = null;
+            await ctx.navigateTo({kind: "workspace"});
+            return true;
+        }
+        if (parsed.kind === "doc-id") {
+            const foundById = await api.getDocEntryById(parsed.docId, ctx.notebookNames);
+            if (ctx.destroyed) {
+                return false;
+            }
+            if (!foundById) {
+                return failWithKeepEdit();
+            }
+            ctx.editingAddress = false;
+            ctx.editingAddressDraft = null;
+            await ctx.navigateTo({
+                kind: "doc",
+                notebookId: foundById.notebookId,
+                notebookName: foundById.notebookName,
+                docId: foundById.id,
+                docPath: foundById.path,
+                docName: foundById.name,
+                hPath: foundById.hPath,
+            });
+            return true;
+        }
+
+        const parts = parsed.segments;
+        if (parts.length === 0) {
+            ctx.editingAddress = false;
+            ctx.editingAddressDraft = null;
+            await ctx.navigateTo({kind: "home"});
+            return true;
+        }
+
+        const nbSeg = parts[0].toLowerCase();
+        const nb = ctx.notebooks.find(
+            (n) => n.name.toLowerCase() === nbSeg || n.id.toLowerCase() === nbSeg,
+        );
+        if (!nb) {
             return failWithKeepEdit();
         }
+        if (parts.length === 1 || nb.closed) {
+            ctx.editingAddress = false;
+            ctx.editingAddressDraft = null;
+            await ctx.navigateTo({
+                kind: "notebook",
+                notebookId: nb.id,
+                notebookName: nb.name,
+            });
+            return true;
+        }
+
+        let currentPath = "/";
+        let matched: ExplorerEntry | null = null;
+        for (let i = 1; i < parts.length; i++) {
+            const targetSeg = parts[i].toLowerCase();
+            const res = await api.listDocsByPath(nb.id, nb.name, currentPath, ctx.settings.showHiddenDocs);
+            if (ctx.destroyed) {
+                return false;
+            }
+            const found = res.entries.find(
+                (entry) =>
+                    stripSyExt(entry.name).toLowerCase() === targetSeg
+                    || entry.id.toLowerCase() === targetSeg,
+            );
+            if (!found) {
+                matched = null;
+                break;
+            }
+            matched = found;
+            currentPath = found.path;
+        }
+
+        if (!matched) {
+            const fallbackHPath = `/${parts.slice(1).join("/")}`;
+            matched = await api.findDocEntryByHPath(nb.id, fallbackHPath, ctx.notebookNames);
+            if (ctx.destroyed) {
+                return false;
+            }
+        }
+
+        if (!matched) {
+            return failWithKeepEdit();
+        }
+
         ctx.editingAddress = false;
         ctx.editingAddressDraft = null;
         await ctx.navigateTo({
             kind: "doc",
-            notebookId: foundById.notebookId,
-            notebookName: foundById.notebookName,
-            docId: foundById.id,
-            docPath: foundById.path,
-            docName: foundById.name,
-            hPath: foundById.hPath,
-        });
-        return true;
-    }
-
-    const parts = parsed.segments;
-    if (parts.length === 0) {
-        ctx.editingAddress = false;
-        ctx.editingAddressDraft = null;
-        await ctx.navigateTo({kind: "home"});
-        return true;
-    }
-
-    const nbSeg = parts[0].toLowerCase();
-    const nb = ctx.notebooks.find(
-        (n) => n.name.toLowerCase() === nbSeg || n.id.toLowerCase() === nbSeg,
-    );
-    if (!nb) {
-        return failWithKeepEdit();
-    }
-    if (parts.length === 1 || nb.closed) {
-        ctx.editingAddress = false;
-        ctx.editingAddressDraft = null;
-        await ctx.navigateTo({
-            kind: "notebook",
             notebookId: nb.id,
             notebookName: nb.name,
+            docId: matched.id,
+            docPath: matched.path,
+            docName: matched.name,
+            hPath: matched.hPath,
         });
         return true;
-    }
-
-    let currentPath = "/";
-    let matched: ExplorerEntry | null = null;
-    for (let i = 1; i < parts.length; i++) {
-        const targetSeg = parts[i].toLowerCase();
-        const res = await api.listDocsByPath(nb.id, nb.name, currentPath, ctx.settings.showHiddenDocs);
-        const found = res.entries.find(
-            (entry) =>
-                stripSyExt(entry.name).toLowerCase() === targetSeg
-                || entry.id.toLowerCase() === targetSeg,
-        );
-        if (!found) {
-            matched = null;
-            break;
-        }
-        matched = found;
-        currentPath = found.path;
-    }
-
-    if (!matched) {
-        const fallbackHPath = `/${parts.slice(1).join("/")}`;
-        matched = await api.findDocEntryByHPath(nb.id, fallbackHPath, ctx.notebookNames);
-    }
-
-    if (!matched) {
+    } catch (error) {
+        logger.warn("Address bar navigation failed:", error);
         return failWithKeepEdit();
     }
-
-    ctx.editingAddress = false;
-    ctx.editingAddressDraft = null;
-    await ctx.navigateTo({
-        kind: "doc",
-        notebookId: nb.id,
-        notebookName: nb.name,
-        docId: matched.id,
-        docPath: matched.path,
-        docName: matched.name,
-        hPath: matched.hPath,
-    });
-    return true;
 }
 
 export async function openHistoryMenu(ctx: ExplorerContext, anchor: HTMLElement): Promise<void> {
@@ -704,16 +752,24 @@ export async function openHistoryMenu(ctx: ExplorerContext, anchor: HTMLElement)
         searchPrefix: ctx.t("searchPrefix"),
     };
     const docIcons = await loadHistoryDocIcons(ctx, tab.history);
+    if (ctx.destroyed || !anchor.isConnected) {
+        return;
+    }
     const items = tab.history
         .map((loc, idx) => ({loc, idx}))
         .reverse()
         .map(({loc, idx}) => ({
             iconHTML: ctx.buildLocationIconHTML(loc, docIcons),
-            label: getLocationLabel(loc, labels),
+            label: escapeHtml(getLocationLabel(loc, labels)),
             checked: idx === tab.historyIndex,
             click: () => {
+                ctx.cancelSearchDebounce();
+                ctx.editingAddress = false;
+                ctx.editingAddressDraft = null;
+                ctx.renamingId = null;
                 tab.historyIndex = idx;
                 tab.location = loc;
+                tab.searchQuery = loc.kind === "search" ? loc.query : "";
                 tab.selectedIds = [];
                 tab.selectionAnchorId = null;
                 ctx.emitStateChange();
@@ -773,7 +829,7 @@ export async function openBreadcrumbChildrenMenu(ctx: ExplorerContext, anchor: H
                     nb.closed && nb.encrypted ? "lock" : "notebook",
                     nb.id,
                 ),
-                label: nb.closed ? `${nb.name} (${ctx.t("typeNotebookClosed")})` : nb.name,
+                label: escapeHtml(nb.closed ? `${nb.name} (${ctx.t("typeNotebookClosed")})` : nb.name),
                 click: () => {
                     void ctx.navigateTo({
                         kind: "notebook",
@@ -791,6 +847,9 @@ export async function openBreadcrumbChildrenMenu(ctx: ExplorerContext, anchor: H
                     scope.docPath || "/",
                     ctx.settings.showHiddenDocs,
                 );
+                if (ctx.destroyed || !anchor.isConnected) {
+                    return;
+                }
                 items = res.entries.map((entry) => ({
                     iconHTML: renderMenuIconHTML(
                         ctx.doc,
@@ -798,7 +857,7 @@ export async function openBreadcrumbChildrenMenu(ctx: ExplorerContext, anchor: H
                         entry.subFileCount > 0 ? "folder" : "file",
                         entry.id,
                     ),
-                    label: entry.name,
+                    label: escapeHtml(entry.name),
                     click: () => {
                         void ctx.navigateTo({
                             kind: "doc",
@@ -813,8 +872,11 @@ export async function openBreadcrumbChildrenMenu(ctx: ExplorerContext, anchor: H
                 }));
             }
         }
+        if (ctx.destroyed || !anchor.isConnected) {
+            return;
+        }
         if (items.length === 0) {
-            items = [{label: ctx.t("emptyFolder"), click: () => {}}];
+            items = [{label: escapeHtml(ctx.t("emptyFolder")), click: () => {}}];
         }
         openPopupMenuAtElement(anchor, items, "docs-explorer-crumb-menu");
     } catch (error) {
@@ -822,13 +884,24 @@ export async function openBreadcrumbChildrenMenu(ctx: ExplorerContext, anchor: H
     }
 }
 
+function exitSearchLocation(ctx: ExplorerContext, scope: ExplorerLocation): void {
+    const tab = ctx.getActiveTab();
+    if (tab.historyIndex > 0 && isSameLocation(tab.history[tab.historyIndex - 1], scope)) {
+        tab.history.splice(tab.historyIndex, 1);
+        tab.historyIndex -= 1;
+        tab.location = tab.history[tab.historyIndex];
+    } else {
+        tab.location = scope;
+        if (tab.history[tab.historyIndex]) {
+            tab.history[tab.historyIndex] = scope;
+        }
+    }
+}
+
 export function handleSearchInput(ctx: ExplorerContext, value: string): void {
     const tab = ctx.getActiveTab();
     tab.searchQuery = value;
-    if (ctx.searchDebounceTimer !== null) {
-        window.clearTimeout(ctx.searchDebounceTimer);
-        ctx.searchDebounceTimer = null;
-    }
+    ctx.cancelSearchDebounce();
 
     if (!value.trim()) {
         ctx.clearSearch();
@@ -836,20 +909,26 @@ export function handleSearchInput(ctx: ExplorerContext, value: string): void {
     }
 
     if (!tab.searchRecursive) {
-        // 仅当前层实时过滤：直接本地重渲染，不发起内核请求
+        // 仅当前层实时过滤：直接本地重渲染，并同步命令栏、详情窗格与状态栏避免误操作被隐藏项
         ctx.renderMainPane();
+        ctx.renderCommandBar();
         ctx.renderStatusBar();
+        void ctx.refreshDetailsForSelection();
         ctx.emitStateChange();
         return;
     }
 
-    ctx.searchDebounceTimer = window.setTimeout(() => {
+    const view = ctx.doc.defaultView ?? window;
+    ctx.searchDebounceTimer = view.setTimeout(() => {
         ctx.searchDebounceTimer = null;
-        ctx.triggerSearchImmediate(value);
+        if (!ctx.destroyed) {
+            ctx.triggerSearchImmediate(value);
+        }
     }, 280);
 }
 
 export function triggerSearchImmediate(ctx: ExplorerContext, rawQuery: string): void {
+    ctx.cancelSearchDebounce();
     const tab = ctx.getActiveTab();
     const query = rawQuery.trim();
     tab.searchQuery = rawQuery;
@@ -860,13 +939,15 @@ export function triggerSearchImmediate(ctx: ExplorerContext, rawQuery: string): 
     const scope = tab.location.kind === "search" ? tab.location.scope : tab.location;
     if (!tab.searchRecursive) {
         if (tab.location.kind === "search") {
-            tab.location = scope;
+            exitSearchLocation(ctx, scope);
             ctx.emitStateChange();
             void ctx.loadTabContent(tab);
         } else {
             ctx.emitStateChange();
             ctx.renderMainPane();
+            ctx.renderCommandBar();
             ctx.renderStatusBar();
+            void ctx.refreshDetailsForSelection();
         }
         return;
     }
@@ -892,10 +973,7 @@ export function triggerSearchImmediate(ctx: ExplorerContext, rawQuery: string): 
 
 export function clearSearch(ctx: ExplorerContext, keepFocus = false): void {
     const tab = ctx.getActiveTab();
-    if (ctx.searchDebounceTimer !== null) {
-        window.clearTimeout(ctx.searchDebounceTimer);
-        ctx.searchDebounceTimer = null;
-    }
+    ctx.cancelSearchDebounce();
     tab.searchQuery = "";
     if (ctx.searchInputEl) {
         ctx.searchInputEl.value = "";
@@ -908,13 +986,15 @@ export function clearSearch(ctx: ExplorerContext, keepFocus = false): void {
     }
     if (tab.location.kind === "search") {
         const backScope = tab.location.scope;
-        tab.location = backScope;
+        exitSearchLocation(ctx, backScope);
         ctx.emitStateChange();
         void ctx.loadTabContent(tab);
     } else {
         ctx.emitStateChange();
         ctx.renderNavBar();
         ctx.renderMainPane();
+        ctx.renderCommandBar();
         ctx.renderStatusBar();
+        void ctx.refreshDetailsForSelection();
     }
 }

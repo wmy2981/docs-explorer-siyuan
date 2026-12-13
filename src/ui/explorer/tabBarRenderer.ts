@@ -199,12 +199,14 @@ export function openNewExplorerTab(ctx: ExplorerContext, location: ExplorerLocat
         ctx.onOpenInNewWorkspaceTab(location);
         return;
     }
+    ctx.cancelSearchDebounce();
     const nextTab = ctx.createTabState(location);
     ctx.tabs.push(nextTab);
     ctx.activeTabId = nextTab.id;
     ctx.lastAddedTabId = nextTab.id;
     ctx.pendingContentTransition = "tab";
     ctx.editingAddress = false;
+    ctx.editingAddressDraft = null;
     ctx.renamingId = null;
     ctx.renderAll();
     ctx.emitStateChange();
@@ -215,11 +217,19 @@ export function activateExplorerTab(ctx: ExplorerContext, tabId: string): void {
     if (ctx.activeTabId === tabId) {
         return;
     }
+    ctx.cancelSearchDebounce();
     ctx.activeTabId = tabId;
     ctx.pendingContentTransition = "tab";
     ctx.editingAddress = false;
+    ctx.editingAddressDraft = null;
     ctx.renamingId = null;
+    const activeTab = ctx.getActiveTab();
     ctx.syncOuterTabTitle();
+    if (!activeTab.loaded && !activeTab.loading) {
+        ctx.emitStateChange();
+        void ctx.loadTabContent(activeTab);
+        return;
+    }
     ctx.renderAll();
     ctx.emitStateChange();
     void ctx.refreshDetailsForSelection();
@@ -233,6 +243,7 @@ export function closeExplorerTab(ctx: ExplorerContext, tabId: string): void {
     if (idx < 0) {
         return;
     }
+    ctx.cancelSearchDebounce();
     ctx.tabs.splice(idx, 1);
     if (ctx.activeTabId === tabId) {
         const nextIdx = Math.min(idx, ctx.tabs.length - 1);
@@ -240,8 +251,15 @@ export function closeExplorerTab(ctx: ExplorerContext, tabId: string): void {
         ctx.pendingContentTransition = "tab";
     }
     ctx.editingAddress = false;
+    ctx.editingAddressDraft = null;
     ctx.renamingId = null;
+    const activeTab = ctx.getActiveTab();
     ctx.syncOuterTabTitle();
+    if (!activeTab.loaded && !activeTab.loading) {
+        ctx.emitStateChange();
+        void ctx.loadTabContent(activeTab);
+        return;
+    }
     ctx.renderAll();
     ctx.emitStateChange();
     void ctx.refreshDetailsForSelection();

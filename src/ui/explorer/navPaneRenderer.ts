@@ -8,6 +8,7 @@ import type {ExplorerContext} from "./context";
 import type {NavTreeNodeState} from "./types";
 
 export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<void> {
+    const epoch = ctx.navTreeEpoch;
     const nbTasks = [...ctx.expandedNotebookIds].map(async (nbId) => {
         const nb = ctx.notebooks.find((n) => n.id === nbId);
         if (!nb || nb.closed) {
@@ -16,13 +17,18 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
         }
         try {
             const res = await api.listDocsByPath(nb.id, nb.name, "/", ctx.settings.showHiddenDocs);
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             ctx.navTreeState.set(`nb:${nb.id}`, {
                 expanded: true,
                 loading: false,
                 children: res.entries,
             });
         } catch {
-            ctx.expandedNotebookIds.delete(nbId);
+            if (!ctx.destroyed && epoch === ctx.navTreeEpoch) {
+                ctx.expandedNotebookIds.delete(nbId);
+            }
         }
     });
 
@@ -40,6 +46,9 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
                 node.path,
                 ctx.settings.showHiddenDocs,
             );
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             ctx.navTreeState.set(`doc:${node.id}`, {
                 expanded: true,
                 loading: false,
@@ -123,6 +132,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
                 bookmark: "",
                 tags: [],
                 closed: pin.kind === "notebook" ? nb?.closed : false,
+                encrypted: pin.kind === "notebook" ? Boolean(nb?.encrypted) : Boolean(nb?.encrypted),
             };
             qaSection.appendChild(
                 createNavRow(ctx, {
@@ -401,18 +411,27 @@ export async function toggleNotebookNavNode(ctx: ExplorerContext, nb: NotebookSu
     ctx.lastExpandedNavKey = key;
     const existing = ctx.navTreeState.get(key);
     if (!existing || existing.children === null) {
+        const epoch = ctx.navTreeEpoch;
         ctx.navTreeState.set(key, {expanded: true, loading: true, children: null});
         ctx.renderNavPane();
         try {
             const res = await api.listDocsByPath(nb.id, nb.name, "/", ctx.settings.showHiddenDocs);
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             ctx.navTreeState.set(key, {expanded: true, loading: false, children: res.entries});
             ctx.lastExpandedNavKey = key;
         } catch (error) {
             logger.warn("Nav notebook expand failed:", error);
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             ctx.navTreeState.set(key, {expanded: true, loading: false, children: []});
         }
     }
-    ctx.renderNavPane();
+    if (!ctx.destroyed) {
+        ctx.renderNavPane();
+    }
 }
 
 export async function toggleDocNavNode(ctx: ExplorerContext, docEntry: ExplorerEntry): Promise<void> {
@@ -437,6 +456,7 @@ export async function toggleDocNavNode(ctx: ExplorerContext, docEntry: ExplorerE
     ctx.lastExpandedNavKey = key;
     ctx.emitStateChange();
     if (state.children === null) {
+        const epoch = ctx.navTreeEpoch;
         state.loading = true;
         ctx.renderNavPane();
         try {
@@ -446,14 +466,22 @@ export async function toggleDocNavNode(ctx: ExplorerContext, docEntry: ExplorerE
                 docEntry.path,
                 ctx.settings.showHiddenDocs,
             );
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             state.children = res.entries;
             ctx.lastExpandedNavKey = key;
         } catch (error) {
             logger.warn("Nav doc expand failed:", error);
+            if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+                return;
+            }
             state.children = [];
         } finally {
             state.loading = false;
         }
     }
-    ctx.renderNavPane();
+    if (!ctx.destroyed) {
+        ctx.renderNavPane();
+    }
 }

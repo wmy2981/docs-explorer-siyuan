@@ -160,6 +160,7 @@ export interface ExplorerTabState {
     entries: ExplorerEntry[];
     homeData: HomeData | null;
     loading: boolean;
+    loaded?: boolean;
     error: string | null;
 }
 

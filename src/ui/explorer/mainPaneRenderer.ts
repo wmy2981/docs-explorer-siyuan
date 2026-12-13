@@ -425,12 +425,18 @@ function renderDetailsTable(ctx: ExplorerContext,
                 ctx.doc.removeEventListener("pointerup", cleanup);
                 ctx.doc.removeEventListener("pointercancel", cleanup);
                 resizer.removeEventListener("lostpointercapture", cleanup);
+                const idx = ctx.globalListeners.indexOf(disposeResize);
+                if (idx >= 0) {
+                    ctx.globalListeners.splice(idx, 1);
+                }
 
-                if (latestWidth !== fallbackWidth || typeof ctx.detailColumnWidths[colKey] === "number") {
+                if (!ctx.destroyed && (latestWidth !== fallbackWidth || typeof ctx.detailColumnWidths[colKey] === "number")) {
                     persistColumnWidths();
                 }
             };
+            const disposeResize = (): void => cleanup();
 
+            ctx.globalListeners.push(disposeResize);
             ctx.doc.addEventListener("pointermove", onPointerMove, {passive: false});
             ctx.doc.addEventListener("pointerup", cleanup);
             ctx.doc.addEventListener("pointercancel", cleanup);
@@ -645,9 +651,19 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
 
         input.addEventListener("click", (ev) => ev.stopPropagation());
         input.addEventListener("dblclick", (ev) => ev.stopPropagation());
+        let composing = false;
+        input.addEventListener("compositionstart", () => {
+            composing = true;
+        });
+        input.addEventListener("compositionend", () => {
+            composing = false;
+        });
         input.addEventListener("keydown", (ev) => {
             ev.stopPropagation();
             if (ev.key === "Enter") {
+                if (composing || ev.isComposing) {
+                    return;
+                }
                 ev.preventDefault();
                 commit();
             } else if (ev.key === "Escape") {

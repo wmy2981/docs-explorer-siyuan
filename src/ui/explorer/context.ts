@@ -33,7 +33,7 @@ export interface ExplorerContext {
     readonly store: SettingsStore;
     readonly i18n: I18nMap;
     readonly mode: "tab" | "dialog" | "window";
-    readonly nativeTitleBarMode: NativeTitleBarMode;
+    nativeTitleBarMode: NativeTitleBarMode;
     readonly onTitleChange?: (title: string) => void;
     readonly onRequestClose?: () => void;
     readonly onMinimizeWindow?: () => void;
@@ -55,6 +55,7 @@ export interface ExplorerContext {
     notebooks: NotebookSummary[];
     notebookNames: Map<string, string>;
     navTreeState: Map<string, NavTreeNodeState>;
+    navTreeEpoch: number;
     expandedNotebookIds: Set<string>;
     pendingExpandedDocNodes: ExpandedDocNodeRef[];
     workspaceExpanded: boolean;
@@ -119,7 +120,9 @@ export interface ExplorerContext {
     createTabState(location: ExplorerLocation): ExplorerTabState;
     emitStateChange(): void;
     applyPaneWidths(): void;
-    reloadNotebooks(): Promise<void>;
+    reloadNotebooks(): Promise<boolean>;
+    invalidateNavTree(reloadExpanded?: boolean): void;
+    cancelSearchDebounce(): void;
     loadTabContent(tab: ExplorerTabState): Promise<void>;
     getAllVisibleEntries(tab: ExplorerTabState): ExplorerEntry[];
     getSelectedEntries(): ExplorerEntry[];

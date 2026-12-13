@@ -310,9 +310,12 @@ export function renderCommandBar(ctx: ExplorerContext): void {
             ctx.showDetailsPane = !ctx.showDetailsPane;
             ctx.applyPaneWidths();
             ctx.renderCommandBar();
-            ctx.renderDetailsPane();
             ctx.emitStateChange();
-            void ctx.refreshDetailsForSelection();
+            if (ctx.showDetailsPane) {
+                void ctx.refreshDetailsForSelection();
+            } else {
+                ctx.renderDetailsPane();
+            }
         },
     );
     if (ctx.showDetailsPane) {

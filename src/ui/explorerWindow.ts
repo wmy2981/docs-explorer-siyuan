@@ -151,7 +151,7 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public readonly store: SettingsStore;
     /** @internal */ public readonly i18n: I18nMap;
     /** @internal */ public readonly mode: "tab" | "dialog" | "window";
-    /** @internal */ public readonly nativeTitleBarMode: NativeTitleBarMode;
+    /** @internal */ public nativeTitleBarMode: NativeTitleBarMode;
     /** @internal */ public readonly onTitleChange?: (title: string) => void;
     /** @internal */ public readonly onRequestClose?: () => void;
     /** @internal */ public readonly onMinimizeWindow?: () => void;
@@ -183,7 +183,9 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public notebooks: NotebookSummary[] = [];
     /** @internal */ public notebookNames = new Map<string, string>();
     /** @internal */ public navTreeState = new Map<string, NavTreeNodeState>();
+    /** @internal */ public navTreeEpoch = 0;
     /** @internal */ public expandedNotebookIds = new Set<string>();
+    private readonly tabLoadSeq = new Map<string, number>();
     /** @internal */ public pendingExpandedDocNodes: ExpandedDocNodeRef[] = [];
     /** @internal */ public workspaceExpanded = true;
     /** @internal */ public clipboard: ExplorerClipboard | null = null;
@@ -315,6 +317,8 @@ export class ExplorerWindow implements ExplorerContext {
         const prevFoldersFirst = this.settings.foldersFirst;
         const prevLimit = this.settings.recentLimit;
         const prevStatusBar = this.settings.showStatusBar;
+        const prevPinnedKey = JSON.stringify(this.settings.pinnedItems);
+        const nextPinnedKey = JSON.stringify(next.pinnedItems);
         this.settings = next;
         this.detailColumnWidths = {...next.detailColumnWidths};
         this.applyPaneWidths();
@@ -326,10 +330,16 @@ export class ExplorerWindow implements ExplorerContext {
             this.renderStatusBar();
         }
 
+        if (prevHidden !== next.showHiddenDocs) {
+            this.invalidateNavTree(true);
+        }
+
+        const activeOnHome = this.getActiveTab().location.kind === "home";
         if (
             prevHidden !== next.showHiddenDocs
             || prevFoldersFirst !== next.foldersFirst
             || prevLimit !== next.recentLimit
+            || (activeOnHome && prevPinnedKey !== nextPinnedKey)
         ) {
             void this.refreshActiveTab();
         } else {
@@ -343,6 +353,7 @@ export class ExplorerWindow implements ExplorerContext {
         }
         try {
             await this.reloadNotebooks();
+            this.invalidateNavTree(true);
             await this.loadTabContent(this.getActiveTab());
         } catch (error) {
             logger.warn("Background refresh failed:", error);
@@ -357,10 +368,13 @@ export class ExplorerWindow implements ExplorerContext {
         await this.navigateTo(location);
     }
 
-    /** 同步独立窗口标题栏控件状态（如系统最大化/还原或置顶切换后刷新图标）。 */
-    public syncWindowChromeState(): void {
+    /** 同步独立窗口标题栏控件状态（如系统最大化/还原、覆盖层切换或置顶切换后刷新图标）。 */
+    public syncWindowChromeState(nextMode?: NativeTitleBarMode): void {
         if (this.destroyed) {
             return;
+        }
+        if (nextMode) {
+            this.nativeTitleBarMode = nextMode;
         }
         this.renderTabBar();
     }
@@ -370,10 +384,7 @@ export class ExplorerWindow implements ExplorerContext {
             return;
         }
         this.destroyed = true;
-        if (this.searchDebounceTimer !== null) {
-            window.clearTimeout(this.searchDebounceTimer);
-            this.searchDebounceTimer = null;
-        }
+        this.cancelSearchDebounce();
         this.activeTouchSessionCleanup?.();
         this.activeTouchSessionCleanup = null;
         this.activeMenuShieldCleanup?.();
@@ -452,6 +463,7 @@ export class ExplorerWindow implements ExplorerContext {
             entries: [],
             homeData: null,
             loading: false,
+            loaded: false,
             error: null,
         };
     }
@@ -477,6 +489,7 @@ export class ExplorerWindow implements ExplorerContext {
             entries: [],
             homeData: null,
             loading: false,
+            loaded: false,
             error: null,
         };
     }
@@ -599,28 +612,41 @@ export class ExplorerWindow implements ExplorerContext {
     private async bootstrapInitialData(): Promise<void> {
         this.restoringSession = true;
         try {
-            await this.reloadNotebooks();
+            const loadedNotebooks = await this.reloadNotebooks();
             if (this.destroyed) {
                 return;
             }
-            const validNotebookIds = new Set(this.notebooks.map((n) => n.id));
-            for (const id of [...this.expandedNotebookIds]) {
-                if (!validNotebookIds.has(id)) {
-                    this.expandedNotebookIds.delete(id);
+            if (loadedNotebooks) {
+                const validNotebookIds = new Set(this.notebooks.map((n) => n.id));
+                for (const id of [...this.expandedNotebookIds]) {
+                    if (!validNotebookIds.has(id)) {
+                        this.expandedNotebookIds.delete(id);
+                    }
                 }
-            }
-            for (const tab of this.tabs) {
-                tab.history = tab.history.filter((loc) => this.isLocationValidForWorkspace(loc, validNotebookIds));
-                if (tab.history.length === 0 || !this.isLocationValidForWorkspace(tab.location, validNotebookIds)) {
-                    tab.location = {kind: "home"};
-                    tab.history = [{kind: "home"}];
-                    tab.historyIndex = 0;
-                } else {
-                    tab.historyIndex = Math.min(tab.history.length - 1, Math.max(0, tab.historyIndex));
-                    tab.location = tab.history[tab.historyIndex];
+                for (const tab of this.tabs) {
+                    const prevIndex = tab.historyIndex;
+                    const keptHistory: ExplorerLocation[] = [];
+                    let adjustedIndex = -1;
+                    tab.history.forEach((loc, idx) => {
+                        if (this.isLocationValidForWorkspace(loc, validNotebookIds)) {
+                            keptHistory.push(loc);
+                            if (idx <= prevIndex) {
+                                adjustedIndex = keptHistory.length - 1;
+                            }
+                        }
+                    });
+                    tab.history = keptHistory;
+                    if (tab.history.length === 0 || !this.isLocationValidForWorkspace(tab.location, validNotebookIds)) {
+                        tab.location = {kind: "home"};
+                        tab.history = [{kind: "home"}];
+                        tab.historyIndex = 0;
+                    } else {
+                        tab.historyIndex = Math.min(tab.history.length - 1, Math.max(0, adjustedIndex));
+                        tab.location = tab.history[tab.historyIndex];
+                    }
                 }
+                await this.restoreExpandedNavNodes();
             }
-            await this.restoreExpandedNavNodes();
             if (this.destroyed) {
                 return;
             }
@@ -642,18 +668,59 @@ export class ExplorerWindow implements ExplorerContext {
     }
 
     /** @internal */
-    public async reloadNotebooks(): Promise<void> {
+    public async reloadNotebooks(): Promise<boolean> {
         try {
             const list = await api.listNotebooks();
             if (this.destroyed) {
-                return;
+                return false;
             }
             this.notebooks = list.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
             this.notebookNames = new Map(this.notebooks.map((nb) => [nb.id, nb.name]));
             this.renderNavPane();
+            return true;
         } catch (error) {
             logger.error("Failed to load notebooks:", error);
             showMessage(this.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+            return false;
+        }
+    }
+
+    /** @internal */
+    public invalidateNavTree(reloadExpanded = true): void {
+        const expandedDocs: ExpandedDocNodeRef[] = [];
+        const seenDocIds = new Set<string>();
+        for (const [key, state] of this.navTreeState.entries()) {
+            if (key.startsWith("doc:") && state.expanded && state.meta && !seenDocIds.has(state.meta.id)) {
+                seenDocIds.add(state.meta.id);
+                expandedDocs.push({...state.meta});
+            }
+        }
+        for (const pending of this.pendingExpandedDocNodes) {
+            if (!seenDocIds.has(pending.id)) {
+                seenDocIds.add(pending.id);
+                expandedDocs.push({...pending});
+            }
+        }
+        this.navTreeEpoch += 1;
+        this.navTreeState.clear();
+        if (reloadExpanded && (this.expandedNotebookIds.size > 0 || expandedDocs.length > 0)) {
+            this.pendingExpandedDocNodes = expandedDocs;
+            void this.restoreExpandedNavNodes().then(() => {
+                if (!this.destroyed) {
+                    this.renderNavPane();
+                }
+            });
+        } else {
+            this.pendingExpandedDocNodes = [];
+        }
+    }
+
+    /** @internal */
+    public cancelSearchDebounce(): void {
+        if (this.searchDebounceTimer !== null) {
+            const view = this.doc.defaultView ?? window;
+            view.clearTimeout(this.searchDebounceTimer);
+            this.searchDebounceTimer = null;
         }
     }
 
@@ -662,14 +729,25 @@ export class ExplorerWindow implements ExplorerContext {
         if (this.destroyed) {
             return;
         }
+        const seq = (this.tabLoadSeq.get(tab.id) ?? 0) + 1;
+        this.tabLoadSeq.set(tab.id, seq);
+        const isCurrentRequest = (): boolean =>
+            !this.destroyed && this.tabLoadSeq.get(tab.id) === seq && this.tabs.includes(tab);
+
         tab.loading = true;
         tab.error = null;
-        this.renderAll();
+        if (tab.id === this.activeTabId) {
+            this.renderAll();
+        }
 
         try {
             const loc = tab.location;
             if (loc.kind === "home") {
-                tab.homeData = await this.fetchHomeData();
+                const homeData = await this.fetchHomeData();
+                if (!isCurrentRequest()) {
+                    return;
+                }
+                tab.homeData = homeData;
                 tab.entries = [];
             } else if (loc.kind === "workspace") {
                 tab.homeData = null;
@@ -687,6 +765,9 @@ export class ExplorerWindow implements ExplorerContext {
                         "/",
                         this.settings.showHiddenDocs,
                     );
+                    if (!isCurrentRequest()) {
+                        return;
+                    }
                     tab.entries = res.entries;
                 }
             } else if (loc.kind === "doc") {
@@ -697,32 +778,51 @@ export class ExplorerWindow implements ExplorerContext {
                     loc.docPath,
                     this.settings.showHiddenDocs,
                 );
+                if (!isCurrentRequest()) {
+                    return;
+                }
                 tab.entries = res.entries;
             } else if (loc.kind === "search") {
                 tab.homeData = null;
                 if (loc.recursive) {
-                    tab.entries = await api.searchDocsRecursive(loc.query, loc.scope, this.notebookNames);
+                    const entries = await api.searchDocsRecursive(loc.query, loc.scope, this.notebookNames);
+                    if (!isCurrentRequest()) {
+                        return;
+                    }
+                    tab.entries = entries;
                 } else {
                     const baseEntries = await this.fetchEntriesForScope(loc.scope);
+                    if (!isCurrentRequest()) {
+                        return;
+                    }
                     tab.entries = filterEntriesLocal(baseEntries, loc.query);
                 }
             }
+            tab.loaded = true;
         } catch (error) {
+            if (!isCurrentRequest()) {
+                return;
+            }
             const msg = error instanceof Error ? error.message : String(error);
             logger.error("Failed to load tab content:", error);
             tab.error = msg;
             tab.entries = [];
+            tab.loaded = true;
         } finally {
-            if (!this.destroyed) {
+            if (isCurrentRequest()) {
                 tab.loading = false;
                 const validIds = new Set(this.getAllVisibleEntries(tab).map((e) => e.id));
                 tab.selectedIds = tab.selectedIds.filter((id) => validIds.has(id));
                 if (tab.selectionAnchorId && !validIds.has(tab.selectionAnchorId)) {
                     tab.selectionAnchorId = null;
                 }
-                this.syncOuterTabTitle();
-                this.renderAll();
-                void this.refreshDetailsForSelection();
+                if (tab.id === this.activeTabId) {
+                    this.syncOuterTabTitle();
+                    this.renderAll();
+                    void this.refreshDetailsForSelection();
+                } else {
+                    this.renderTabBar();
+                }
             }
         }
     }
@@ -865,7 +965,9 @@ export class ExplorerWindow implements ExplorerContext {
         transition: "forward" | "back" = "forward",
     ): Promise<void> {
         const tab = this.getActiveTab();
+        this.cancelSearchDebounce();
         this.editingAddress = false;
+        this.editingAddressDraft = null;
         this.renamingId = null;
         if (location.kind !== "search") {
             tab.searchQuery = "";
@@ -887,6 +989,10 @@ export class ExplorerWindow implements ExplorerContext {
         if (!canGoBack(tab.historyIndex)) {
             return;
         }
+        this.cancelSearchDebounce();
+        this.editingAddress = false;
+        this.editingAddressDraft = null;
+        this.renamingId = null;
         tab.historyIndex -= 1;
         tab.location = tab.history[tab.historyIndex];
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
@@ -903,6 +1009,10 @@ export class ExplorerWindow implements ExplorerContext {
         if (!canGoForward(tab.history, tab.historyIndex)) {
             return;
         }
+        this.cancelSearchDebounce();
+        this.editingAddress = false;
+        this.editingAddressDraft = null;
+        this.renamingId = null;
         tab.historyIndex += 1;
         tab.location = tab.history[tab.historyIndex];
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
@@ -924,7 +1034,10 @@ export class ExplorerWindow implements ExplorerContext {
 
     /** @internal */
     public async refreshActiveTab(): Promise<void> {
+        this.editingAddress = false;
+        this.editingAddressDraft = null;
         await this.reloadNotebooks();
+        this.invalidateNavTree(true);
         await this.loadTabContent(this.getActiveTab());
     }
 
