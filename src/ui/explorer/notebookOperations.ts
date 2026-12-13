@@ -1,7 +1,7 @@
 import {Dialog, openInputDialog, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry} from "../../types";
-import {copyPlainText} from "../../utils/format";
+import {copyPlainText, createSvgIcon} from "../../utils/format";
 import type {ExplorerContext} from "./context";
 import {HELP_NOTEBOOK_IDS} from "./types";
 
@@ -362,9 +362,9 @@ export async function openNotebookPropertiesDialog(ctx: ExplorerContext, noteboo
     if (body) {
         const dl = ctx.doc.createElement("dl");
         dl.className = "de-details__props";
-        const pairs: Array<{label: string; value: string; code?: boolean}> = [
+        const pairs: Array<{label: string; value: string; code?: boolean; copyable?: boolean}> = [
             {label: ctx.t("colName"), value: conf?.name || nb?.name || notebookName},
-            {label: ctx.t("detailsNotebookId"), value: notebookId, code: true},
+            {label: ctx.t("detailsNotebookId"), value: notebookId, code: true, copyable: true},
             {
                 label: ctx.t("propStatus"),
                 value: ctx.t(conf?.closed ?? nb?.closed ? "propStatusClosed" : "propStatusOpen"),
@@ -383,7 +383,31 @@ export async function openNotebookPropertiesDialog(ctx: ExplorerContext, noteboo
             const dt = ctx.doc.createElement("dt");
             dt.textContent = item.label;
             const dd = ctx.doc.createElement("dd");
-            if (item.code) {
+            if (item.copyable) {
+                const copyRow = ctx.doc.createElement("span");
+                copyRow.className = "de-prop-copy-row";
+                const valueEl = ctx.doc.createElement(item.code ? "code" : "span");
+                if (item.code) {
+                    valueEl.className = "fn__code de-inline-code";
+                }
+                valueEl.textContent = item.value;
+                const copyBtn = ctx.doc.createElement("button");
+                copyBtn.type = "button";
+                copyBtn.className = "de-prop-copy-btn";
+                copyBtn.title = ctx.t("copyId");
+                copyBtn.setAttribute("aria-label", ctx.t("copyId"));
+                copyBtn.appendChild(createSvgIcon(ctx.doc, "iconCopy", "de-prop-copy-btn__icon"));
+                copyBtn.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    void copyPlainText(ctx.doc, item.value).then((ok) => {
+                        if (ok) {
+                            showMessage(ctx.t("msgIdCopied"), 2000);
+                        }
+                    });
+                });
+                copyRow.append(valueEl, copyBtn);
+                dd.appendChild(copyRow);
+            } else if (item.code) {
                 const codeEl = ctx.doc.createElement("code");
                 codeEl.className = "fn__code de-inline-code";
                 codeEl.textContent = item.value;

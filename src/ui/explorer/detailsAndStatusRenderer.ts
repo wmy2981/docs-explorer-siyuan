@@ -1,5 +1,6 @@
+import {showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
-import {createSvgIcon, formatBytes, renderFileTreeIconElement} from "../../utils/format";
+import {copyPlainText, createSvgIcon, formatBytes, renderFileTreeIconElement} from "../../utils/format";
 import {logger} from "../../utils/logger";
 import type {ExplorerContext} from "./context";
 
@@ -173,11 +174,11 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
     propList.className = "de-details__props";
 
     const detail = matchedDetail;
-    const rows: Array<{label: string; value: string; code?: boolean}> =
+    const rows: Array<{label: string; value: string; code?: boolean; copyable?: boolean}> =
         entry.kind === "notebook"
             ? [
                 {label: ctx.t("detailsNotebook"), value: entry.notebookName},
-                {label: ctx.t("detailsNotebookId"), value: entry.id, code: true},
+                {label: ctx.t("detailsNotebookId"), value: entry.id, code: true, copyable: true},
             ]
             : [
                 {label: ctx.t("detailsNotebook"), value: detail?.notebookName || entry.notebookName},
@@ -189,7 +190,7 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
                 {label: ctx.t("detailsAlias"), value: detail?.alias || entry.alias},
                 {label: ctx.t("detailsBookmark"), value: detail?.bookmark || entry.bookmark},
                 {label: ctx.t("detailsMemo"), value: detail?.memo || entry.memo},
-                {label: ctx.t("detailsDocId"), value: entry.id, code: true},
+                {label: ctx.t("detailsDocId"), value: entry.id, code: true, copyable: true},
             ];
 
     for (const row of rows) {
@@ -199,7 +200,31 @@ export function renderDetailsPane(ctx: ExplorerContext): void {
         const dt = ctx.doc.createElement("dt");
         dt.textContent = row.label;
         const dd = ctx.doc.createElement("dd");
-        if (row.code) {
+        if (row.copyable) {
+            const copyRow = ctx.doc.createElement("span");
+            copyRow.className = "de-prop-copy-row";
+            const valueEl = ctx.doc.createElement(row.code ? "code" : "span");
+            if (row.code) {
+                valueEl.className = "fn__code de-inline-code";
+            }
+            valueEl.textContent = row.value;
+            const copyBtn = ctx.doc.createElement("button");
+            copyBtn.type = "button";
+            copyBtn.className = "de-prop-copy-btn";
+            copyBtn.title = ctx.t("copyId");
+            copyBtn.setAttribute("aria-label", ctx.t("copyId"));
+            copyBtn.appendChild(createSvgIcon(ctx.doc, "iconCopy", "de-prop-copy-btn__icon"));
+            copyBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                void copyPlainText(ctx.doc, row.value).then((ok) => {
+                    if (ok) {
+                        showMessage(ctx.t("msgIdCopied"), 2000);
+                    }
+                });
+            });
+            copyRow.append(valueEl, copyBtn);
+            dd.appendChild(copyRow);
+        } else if (row.code) {
             const codeEl = ctx.doc.createElement("code");
             codeEl.className = "fn__code de-inline-code";
             codeEl.textContent = row.value;

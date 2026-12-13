@@ -185,6 +185,48 @@
     user-select: text;
 }
 
+.de-prop-copy-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    vertical-align: middle;
+
+    .de-inline-code {
+        min-width: 0;
+    }
+}
+
+.de-prop-copy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: var(--b3-border-radius-s);
+    background: transparent;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+    transition:
+        background-color var(--de-dur-fast) var(--de-ease-out),
+        color var(--de-dur-fast) var(--de-ease-out);
+
+    &:hover {
+        background-color: var(--b3-list-hover);
+        color: var(--b3-theme-on-background);
+    }
+
+    &__icon {
+        display: block;
+        width: 12px;
+        height: 12px;
+        fill: currentColor;
+    }
+}
+
 .de-tag-chip {
     display: inline-block;
     padding: 1px 6px;

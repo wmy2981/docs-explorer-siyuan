@@ -1274,4 +1274,28 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(selectedRows[0]).toBe(duplicatedRows[0]);
         expect(duplicatedRows[1].classList.contains("is-selected")).toBe(false);
     });
+
+    it("详情面板中文档与笔记本 ID 显示为行内代码并带右侧纯图标复制按钮，笔记本显示笔记本 ID 文案", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            initialLocation: {kind: "workspace"},
+            settingsPatch: {showDetailsPane: true},
+        });
+        activeExplorers.push(explorer);
+
+        const nbRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-1"]')!;
+        nbRow.click();
+        await flushAsync(30);
+
+        const dts = Array.from(container.querySelectorAll<HTMLElement>(".de-details__props dt")).map((el) => el.textContent);
+        expect(dts).toContain(en.detailsNotebookId);
+        expect(dts).not.toContain(en.detailsDocId);
+
+        const codeEl = container.querySelector<HTMLElement>(".de-details__props code.de-inline-code");
+        expect(codeEl?.textContent).toBe("nb-1");
+        const copyBtn = container.querySelector<HTMLButtonElement>(".de-details__props .de-prop-copy-btn");
+        expect(copyBtn).not.toBeNull();
+        expect(copyBtn?.textContent?.trim()).toBe("");
+        expect(copyBtn?.querySelector("svg")).not.toBeNull();
+    });
 });
