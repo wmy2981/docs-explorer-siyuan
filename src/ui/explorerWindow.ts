@@ -32,6 +32,8 @@ import {
 import {
     DETAIL_COLUMN_LIMITS,
     clampDetailColumnWidth,
+    getDocOpenModeMeta,
+    resolveEffectiveDocOpenMode,
     type SettingsStore,
 } from "../state/settings";
 import {
@@ -326,6 +328,7 @@ export class ExplorerWindow {
         this.detailColumnWidths = {...next.detailColumnWidths};
         this.applyPaneWidths();
         this.renderTabBar();
+        this.renderCommandBar();
         this.renderNavPane();
         this.renderDetailsPane();
         if (prevStatusBar !== next.showStatusBar && next.showStatusBar) {
@@ -2417,16 +2420,19 @@ export class ExplorerWindow {
                     }
                 },
             ),
-            this.createCmdIconBtn(
-                "iconFile",
-                this.t("openDoc"),
-                !(single && single.kind === "doc"),
-                () => {
-                    if (single && single.kind === "doc") {
-                        this.openDocInSiYuan(single, "default");
-                    }
-                },
-            ),
+            (() => {
+                const primaryOpen = this.getPrimaryOpenMeta();
+                return this.createCmdIconBtn(
+                    primaryOpen.icon,
+                    this.t("openDocWithMode", {mode: primaryOpen.label}),
+                    !(single && single.kind === "doc"),
+                    () => {
+                        if (single && single.kind === "doc") {
+                            this.openDocInSiYuan(single, primaryOpen.mode);
+                        }
+                    },
+                );
+            })(),
             this.createCmdIconBtn(
                 "iconLink",
                 this.t("copyLink"),
@@ -3045,12 +3051,17 @@ export class ExplorerWindow {
             const btns = this.doc.createElement("div");
             btns.className = "de-parent-bar__actions";
 
+            const primaryOpen = this.getPrimaryOpenMeta();
             const openCurrentBtn = this.doc.createElement("button");
             openCurrentBtn.type = "button";
             openCurrentBtn.className = "b3-button b3-button--outline b3-button--focus-visible de-parent-bar__btn";
-            openCurrentBtn.textContent = this.t("openCurrentParentDoc");
+            openCurrentBtn.title = this.t("openCurrentParentDocWithMode", {mode: primaryOpen.label});
+            openCurrentBtn.appendChild(createSvgIcon(this.doc, primaryOpen.icon, "de-btn-icon"));
+            const openCurrentLabel = this.doc.createElement("span");
+            openCurrentLabel.textContent = this.t("openCurrentParentDoc");
+            openCurrentBtn.appendChild(openCurrentLabel);
             openCurrentBtn.addEventListener("click", () => {
-                this.openDocById(loc.docId, "default");
+                this.openDocById(loc.docId, primaryOpen.mode);
             });
 
             const secondaryOpen = this.getSecondaryOpenMeta();
@@ -3807,7 +3818,7 @@ export class ExplorerWindow {
                 ev.preventDefault();
                 ev.stopPropagation();
                 if (entry.kind === "doc") {
-                    this.openDocInSiYuan(entry, "new-tab");
+                    this.openDocInSiYuan(entry, this.getPrimaryOpenMode());
                 } else {
                     this.openNewExplorerTab({
                         kind: "notebook",
@@ -4689,7 +4700,7 @@ export class ExplorerWindow {
             return;
         }
 
-        this.openDocInSiYuan(entry, "default");
+        this.openDocInSiYuan(entry, this.getPrimaryOpenMode());
     }
 
     private syncSelectionClasses(): void {
@@ -4816,11 +4827,16 @@ export class ExplorerWindow {
             const actions = this.doc.createElement("div");
             actions.className = "de-details__actions";
 
+            const primaryOpen = this.getPrimaryOpenMeta();
             const openBtn = this.doc.createElement("button");
             openBtn.type = "button";
             openBtn.className = "b3-button b3-button--outline b3-button--focus-visible de-details__action-btn";
-            openBtn.textContent = this.t("openDoc");
-            openBtn.addEventListener("click", () => this.openDocInSiYuan(entry, "default"));
+            openBtn.title = this.t("openDocWithMode", {mode: primaryOpen.label});
+            openBtn.appendChild(createSvgIcon(this.doc, primaryOpen.icon, "de-btn-icon"));
+            const openBtnLabel = this.doc.createElement("span");
+            openBtnLabel.textContent = this.t("openDoc");
+            openBtn.appendChild(openBtnLabel);
+            openBtn.addEventListener("click", () => this.openDocInSiYuan(entry, primaryOpen.mode));
             actions.appendChild(openBtn);
 
             const secondaryOpen = this.getSecondaryOpenMeta();
@@ -5112,25 +5128,33 @@ export class ExplorerWindow {
         );
     }
 
-    private getSecondaryOpenMode(): "split-right" | "new-window" {
-        return (this.mode === "dialog" || this.mode === "window") && this.canOpenWindow()
-            ? "new-window"
-            : "split-right";
+    private getPrimaryOpenMode(): DocOpenMode {
+        const configured = this.settings.docOpenModes[this.mode].primary;
+        return resolveEffectiveDocOpenMode(configured, this.canOpenWindow());
     }
 
-    private getSecondaryOpenMeta(): {mode: "split-right" | "new-window"; icon: string; label: string} {
-        const mode = this.getSecondaryOpenMode();
-        if (mode === "new-window") {
-            return {
-                mode,
-                icon: "iconOpenWindow",
-                label: this.t("openInNewWindow"),
-            };
-        }
+    private getPrimaryOpenMeta(): {mode: DocOpenMode; icon: string; label: string} {
+        const mode = this.getPrimaryOpenMode();
+        const meta = getDocOpenModeMeta(mode);
         return {
             mode,
-            icon: "iconSplitLR",
-            label: this.t("openRightSplit"),
+            icon: meta.icon,
+            label: this.t(meta.labelKey),
+        };
+    }
+
+    private getSecondaryOpenMode(): DocOpenMode {
+        const configured = this.settings.docOpenModes[this.mode].secondary;
+        return resolveEffectiveDocOpenMode(configured, this.canOpenWindow());
+    }
+
+    private getSecondaryOpenMeta(): {mode: DocOpenMode; icon: string; label: string} {
+        const mode = this.getSecondaryOpenMode();
+        const meta = getDocOpenModeMeta(mode);
+        return {
+            mode,
+            icon: meta.icon,
+            label: this.t(meta.labelKey),
         };
     }
 
@@ -5143,10 +5167,11 @@ export class ExplorerWindow {
         if (docs.length === 0) {
             return;
         }
+        const effectiveMode = resolveEffectiveDocOpenMode(mode, this.canOpenWindow());
         for (const doc of docs) {
-            this.openDocByIdImpl(doc.id, mode, false);
+            this.openDocByIdImpl(doc.id, effectiveMode, false);
         }
-        if (mode !== "new-window" && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+        if (effectiveMode !== "new-window" && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
             this.onRequestClose?.();
         }
     }
@@ -5156,25 +5181,32 @@ export class ExplorerWindow {
     }
 
     private openDocByIdImpl(docId: string, mode: DocOpenMode, allowAutoClose: boolean): void {
+        const effectiveMode = resolveEffectiveDocOpenMode(mode, this.canOpenWindow());
         if (this.onOpenDoc) {
-            this.onOpenDoc(docId, mode);
+            this.onOpenDoc(docId, effectiveMode);
             return;
         }
-        if (mode === "new-window") {
+        if (effectiveMode === "new-window") {
             if (typeof openWindow === "function") {
                 openWindow({doc: {id: docId}});
             }
-        } else if (mode === "preview") {
+        } else if (effectiveMode === "current-tab") {
+            void openTab({app: this.plugin.app, doc: {id: docId}, removeCurrentTab: true});
+        } else if (effectiveMode === "preview") {
             void openTab({app: this.plugin.app, doc: {id: docId, mode: "preview"}, removeCurrentTab: false});
-        } else if (mode === "split-right") {
+        } else if (effectiveMode === "split-right") {
             void openTab({app: this.plugin.app, doc: {id: docId}, position: "right"});
-        } else if (mode === "split-bottom") {
+        } else if (effectiveMode === "split-bottom") {
             void openTab({app: this.plugin.app, doc: {id: docId}, position: "bottom"});
         } else {
-            // "default" 与 "new-tab" 永远在主窗口新页签打开文档，不替换当前工作区页签
             void openTab({app: this.plugin.app, doc: {id: docId}, removeCurrentTab: false});
         }
-        if (allowAutoClose && mode !== "new-window" && this.mode === "dialog" && this.settings.closeDialogOnOpen) {
+        if (
+            allowAutoClose
+            && effectiveMode !== "new-window"
+            && this.mode === "dialog"
+            && this.settings.closeDialogOnOpen
+        ) {
             this.onRequestClose?.();
         }
     }
@@ -5361,7 +5393,7 @@ export class ExplorerWindow {
     private async createDailyNoteForNotebook(entry: ExplorerEntry): Promise<void> {
         try {
             const {id} = await api.createDailyNote(entry.notebookId);
-            this.openDocById(id, "default");
+            this.openDocById(id, this.getPrimaryOpenMode());
             this.navTreeState.clear();
             await this.loadTabContent(this.getActiveTab());
         } catch (error) {
@@ -6641,6 +6673,7 @@ export class ExplorerWindow {
             canUndo: () => this.undoManager.canUndo() && !this.undoing,
             canOpenWindow: () => this.canOpenWindow(),
             canChangeIcon: () => typeof openEmoji === "function",
+            getPrimaryOpenMode: () => this.getPrimaryOpenMode(),
             getSecondaryOpenMode: () => this.getSecondaryOpenMode(),
             isHelpNotebook: (notebookId) => HELP_NOTEBOOK_IDS.has(notebookId),
             getNotebookSortMode: (notebookId) =>

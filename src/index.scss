@@ -2447,6 +2447,76 @@ body.body--fullscreen .de-tabbar--native-mac {
     width: 120px;
 }
 
+/* ==================== 文档打开方式子设置弹窗 ==================== */
+.de-open-modes-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.de-open-modes-dialog__hint {
+    padding: 8px 12px;
+    border-radius: var(--b3-border-radius);
+    background-color: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.de-open-modes-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    background-color: var(--b3-theme-surface);
+}
+
+.de-open-modes-group__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+
+.de-open-modes-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.de-open-modes-row__label {
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+    flex-shrink: 0;
+}
+
+.b3-select.de-open-modes-select {
+    width: 240px;
+    max-width: 100%;
+    padding-right: 28px;
+}
+
+.de-open-modes-dialog__action {
+    align-items: center;
+}
+
+.de-parent-bar__btn,
+.de-details__action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
+.de-btn-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    fill: currentColor;
+}
+
 /* ==================== 触控设备 / 平板响应式适配 ==================== */
 @media (any-pointer: coarse) {
     .de-dialog-container {

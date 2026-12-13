@@ -1,5 +1,7 @@
 import {Menu, type IMenu} from "siyuan";
+import {getDocOpenModeMeta, resolveEffectiveDocOpenMode} from "../state/settings";
 import type {
+    DocOpenMode,
     ExplorerEntry,
     ExplorerLocation,
     GroupBy,
@@ -8,15 +10,9 @@ import type {
     ViewMode,
 } from "../types";
 import {createSvgIcon, resolveAvailableIconId} from "../utils/format";
-import type {I18nMap} from "./settingsDialog";
+import {formatI18n, type I18nMap} from "./settingsDialog";
 
-export type DocOpenMode =
-    | "default"
-    | "new-tab"
-    | "split-right"
-    | "split-bottom"
-    | "new-window"
-    | "preview";
+export type {DocOpenMode} from "../types";
 
 export type CopyTextFormat =
     | "ref"
@@ -50,7 +46,8 @@ export interface ContextMenuActions {
     canUndo(): boolean;
     canOpenWindow(): boolean;
     canChangeIcon(): boolean;
-    getSecondaryOpenMode(): "split-right" | "new-window";
+    getPrimaryOpenMode?(): DocOpenMode;
+    getSecondaryOpenMode(): DocOpenMode;
     isHelpNotebook(notebookId: string): boolean;
     getNotebookSortMode(notebookId: string): number;
     getUndoLabel(): string;
@@ -265,67 +262,67 @@ function buildQuickActionBar(doc: Document, menu: Menu, items: QuickActionDef[])
     return bar;
 }
 
-function buildSecondaryOpenOption(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu {
-    const mode = actions.getSecondaryOpenMode();
-    if (mode === "new-window" && actions.canOpenWindow()) {
-        return {
-            icon: "iconOpenWindow",
-            label: actions.t("openInNewWindow"),
-            click: () => actions.onOpenDoc(entries, "new-window"),
-        };
-    }
+function getResolvedPrimaryOpenMode(actions: ContextMenuActions): DocOpenMode {
+    const raw = actions.getPrimaryOpenMode ? actions.getPrimaryOpenMode() : "new-tab";
+    return resolveEffectiveDocOpenMode(raw, actions.canOpenWindow());
+}
+
+function getResolvedSecondaryOpenMode(actions: ContextMenuActions): DocOpenMode {
+    return resolveEffectiveDocOpenMode(actions.getSecondaryOpenMode(), actions.canOpenWindow());
+}
+
+function buildOpenModeOption(
+    entries: ExplorerEntry[],
+    mode: DocOpenMode,
+    actions: ContextMenuActions,
+): IMenu {
+    const meta = getDocOpenModeMeta(mode);
     return {
-        icon: "iconSplitLR",
-        label: actions.t("openRightSplit"),
-        click: () => actions.onOpenDoc(entries, "split-right"),
+        icon: meta.icon,
+        label: actions.t(meta.labelKey),
+        click: () => actions.onOpenDoc(entries, mode),
     };
 }
 
 function buildOpenModeSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
     const single = entries.length === 1;
-    const secondary = actions.getSecondaryOpenMode();
-    const excludeSecondarySplit = single && secondary === "split-right";
-    const excludeSecondaryNewWindow = single && secondary === "new-window" && actions.canOpenWindow();
+    const primary = getResolvedPrimaryOpenMode(actions);
+    const secondary = getResolvedSecondaryOpenMode(actions);
+    const canOpenWin = actions.canOpenWindow();
+    const mainModes: DocOpenMode[] = canOpenWin
+        ? ["new-tab", "current-tab", "split-right", "split-bottom", "new-window"]
+        : ["new-tab", "current-tab", "split-right", "split-bottom"];
+
     const items: IMenu[] = [];
-
-    if (!single) {
-        items.push(buildSecondaryOpenOption(entries, actions));
-    }
-
     if (single) {
-        items.push({
-            icon: "iconTabItem",
-            label: actions.t("openInNewTab"),
-            click: () => actions.onOpenDoc(entries, "new-tab"),
-        });
+        const excluded = new Set<DocOpenMode>([primary, secondary]);
+        for (const mode of mainModes) {
+            if (!excluded.has(mode)) {
+                items.push(buildOpenModeOption(entries, mode, actions));
+            }
+        }
+        if (!excluded.has("preview")) {
+            if (items.length > 0) {
+                items.push({type: "separator"});
+            }
+            items.push(buildOpenModeOption(entries, "preview", actions));
+        }
+        return items;
     }
-    if (!excludeSecondarySplit && (single || secondary !== "split-right")) {
-        items.push({
-            icon: "iconSplitLR",
-            label: actions.t("openRightSplit"),
-            click: () => actions.onOpenDoc(entries, "split-right"),
-        });
+
+    // 多选时将第二打开方式置于「打开方式」子菜单首项，其余去重后按顺序排列
+    items.push(buildOpenModeOption(entries, secondary, actions));
+    for (const mode of mainModes) {
+        if (mode !== secondary) {
+            items.push(buildOpenModeOption(entries, mode, actions));
+        }
     }
-    items.push({
-        icon: "iconLayoutBottom",
-        label: actions.t("openBottomSplit"),
-        click: () => actions.onOpenDoc(entries, "split-bottom"),
-    });
-    if (!excludeSecondaryNewWindow && actions.canOpenWindow() && (single || secondary !== "new-window")) {
-        items.push({
-            icon: "iconOpenWindow",
-            label: actions.t("openInNewWindow"),
-            click: () => actions.onOpenDoc(entries, "new-window"),
-        });
+    if (secondary !== "preview") {
+        if (items.length > 0) {
+            items.push({type: "separator"});
+        }
+        items.push(buildOpenModeOption(entries, "preview", actions));
     }
-    items.push(
-        {type: "separator"},
-        {
-            icon: "iconPreview",
-            label: actions.t("openAsPreview"),
-            click: () => actions.onOpenDoc(entries, "preview"),
-        },
-    );
     return items;
 }
 
@@ -677,18 +674,28 @@ function populateSingleDocMenu(
             click: () => actions.onEnterFolder(single),
         });
     }
+    const primaryMode = getResolvedPrimaryOpenMode(actions);
+    const primaryMeta = getDocOpenModeMeta(primaryMode);
+    const primaryTooltip = formatI18n(actions.t("openDocWithMode"), {mode: actions.t(primaryMeta.labelKey)});
     builder.addItem({
-        icon: "iconFile",
+        icon: primaryMeta.icon,
         label: actions.t("openDoc"),
         accelerator: "Enter",
-        click: () => actions.onOpenDoc([single], "default"),
+        bind: (el) => {
+            el.title = primaryTooltip;
+        },
+        click: () => actions.onOpenDoc([single], primaryMode),
     });
-    builder.addItem(buildSecondaryOpenOption([single], actions));
-    builder.addItem({
-        icon: "iconOpen",
-        label: actions.t("openByMenu"),
-        submenu: buildOpenModeSubmenu([single], actions),
-    });
+    const secondaryMode = getResolvedSecondaryOpenMode(actions);
+    builder.addItem(buildOpenModeOption([single], secondaryMode, actions));
+    const openSubmenu = buildOpenModeSubmenu([single], actions);
+    if (openSubmenu.length > 0) {
+        builder.addItem({
+            icon: "iconOpen",
+            label: actions.t("openByMenu"),
+            submenu: openSubmenu,
+        });
+    }
     builder.addSeparator();
     builder.addItem({
         icon: "iconAddDoc",

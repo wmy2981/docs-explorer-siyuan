@@ -1,9 +1,12 @@
 import {describe, expect, it, vi} from "vitest";
 import {
+    DEFAULT_DOC_OPEN_MODES,
     DEFAULT_SETTINGS,
     SETTINGS_STORAGE_KEY,
     SettingsStore,
+    normalizeDocOpenModes,
     normalizeSettings,
+    resolveEffectiveDocOpenMode,
     type SettingsHost,
 } from "../src/state/settings";
 
@@ -224,5 +227,54 @@ describe("SettingsStore", () => {
             type: 110,
             size: 73,
         });
+    });
+
+    it("normalizes docOpenModes with defaults, whitelist fallback, and allows equal primary/secondary", async () => {
+        // 旧配置缺少 docOpenModes 时回退完整默认值
+        expect(normalizeSettings({}).docOpenModes).toEqual(DEFAULT_DOC_OPEN_MODES);
+
+        // 非法结构与未知枚举值逐项回退
+        expect(
+            normalizeDocOpenModes({
+                tab: {primary: "current-tab", secondary: "current-tab"},
+                dialog: {primary: "invalid-mode", secondary: "split-bottom"},
+                window: {primary: "preview", secondary: 123},
+                extraMode: {primary: "new-tab", secondary: "new-tab"},
+            }),
+        ).toEqual({
+            tab: {primary: "current-tab", secondary: "current-tab"},
+            dialog: {primary: "new-tab", secondary: "split-bottom"},
+            window: {primary: "preview", secondary: "new-tab"},
+        });
+
+        // 浏览器端降级辅助函数
+        expect(resolveEffectiveDocOpenMode("new-window", false)).toBe("new-tab");
+        expect(resolveEffectiveDocOpenMode("new-window", true)).toBe("new-window");
+        expect(resolveEffectiveDocOpenMode("current-tab", false)).toBe("current-tab");
+        expect(resolveEffectiveDocOpenMode("split-right", false)).toBe("split-right");
+
+        // Store 持久化与 get() 深拷贝隔离
+        const disk = new Map<string, unknown>();
+        const host: SettingsHost = {
+            data: {},
+            async loadData(key) {
+                return disk.get(key) ?? null;
+            },
+            async saveData(key, content) {
+                disk.set(key, content);
+                return {code: 0};
+            },
+        };
+        const store = new SettingsStore(host);
+        const updated = await store.update({
+            docOpenModes: {
+                tab: {primary: "current-tab", secondary: "preview"},
+                dialog: {primary: "split-bottom", secondary: "split-bottom"},
+                window: {primary: "new-window", secondary: "split-right"},
+            },
+        });
+        expect(updated.docOpenModes.tab).toEqual({primary: "current-tab", secondary: "preview"});
+        updated.docOpenModes.tab.primary = "new-tab";
+        expect(store.get().docOpenModes.tab.primary).toBe("current-tab");
     });
 });

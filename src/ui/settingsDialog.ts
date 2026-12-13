@@ -1,6 +1,13 @@
-import {Setting, type Plugin} from "siyuan";
-import type {SettingsStore} from "../state/settings";
+import {Dialog, Setting, getFrontend, openWindow, type Plugin} from "siyuan";
+import {
+    DEFAULT_DOC_OPEN_MODES,
+    DOC_OPEN_MODES,
+    getDocOpenModeMeta,
+    type SettingsStore,
+} from "../state/settings";
 import type {
+    DocOpenMode,
+    DocOpenModesByContainer,
     DoubleClickMode,
     GroupBy,
     OpenContainerMode,
@@ -25,6 +32,183 @@ export function formatI18n(template: string, vars?: Record<string, string | numb
     });
 }
 
+function detectOpenWindowSupported(): boolean {
+    return (
+        typeof openWindow === "function"
+        && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
+    );
+}
+
+const CONTAINER_GROUPS: ReadonlyArray<{mode: OpenContainerMode; titleKey: string}> = [
+    {mode: "tab", titleKey: "settingContainerTab"},
+    {mode: "dialog", titleKey: "settingContainerDialog"},
+    {mode: "window", titleKey: "settingContainerWindow"},
+];
+
+/** 打开按插件窗口形态配置第一/第二文档打开方式的独立子设置窗口。 */
+export function openDocOpenModesDialog(options: {
+    store: SettingsStore;
+    i18n: I18nMap;
+    onChanged: (next: PluginSettings) => void;
+    openWindowSupported?: boolean;
+}): Dialog {
+    const {store, i18n, onChanged} = options;
+    const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
+    const t = (key: string): string => i18n[key] || key;
+
+    const dialog = new Dialog({
+        title: t("settingDocOpenModesDialogTitle"),
+        width: "560px",
+        content: `<div class="b3-dialog__content de-open-modes-dialog"></div>
+<div class="b3-dialog__action de-open-modes-dialog__action">
+    <button type="button" class="b3-button b3-button--outline" data-action="reset"></button>
+    <div class="fn__flex-1"></div>
+    <button type="button" class="b3-button b3-button--cancel" data-action="cancel"></button>
+    <div class="fn__space"></div>
+    <button type="button" class="b3-button b3-button--text" data-action="save"></button>
+</div>`,
+    });
+
+    const dlgDoc = dialog.element.ownerDocument;
+    const contentEl = dialog.element.querySelector<HTMLElement>(".de-open-modes-dialog");
+    const resetBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="reset"]');
+    const cancelBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="cancel"]');
+    const saveBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="save"]');
+
+    if (resetBtn) {
+        resetBtn.textContent = t("settingDocOpenModesReset");
+    }
+    if (cancelBtn) {
+        cancelBtn.textContent = t("cancel");
+    }
+    if (saveBtn) {
+        saveBtn.textContent = t("save");
+    }
+
+    const currentModes = store.get().docOpenModes;
+    const selects: Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}> =
+        {} as Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}>;
+
+    if (contentEl) {
+        if (!openWindowSupported) {
+            const hint = dlgDoc.createElement("div");
+            hint.className = "de-open-modes-dialog__hint";
+            hint.textContent = t("settingOpenWindowUnsupportedHint");
+            contentEl.appendChild(hint);
+        }
+
+        const createModeSelect = (
+            containerMode: OpenContainerMode,
+            slot: "primary" | "secondary",
+            selectedValue: DocOpenMode,
+        ): HTMLSelectElement => {
+            const select = dlgDoc.createElement("select");
+            select.className = "b3-select de-open-modes-select";
+            select.dataset.container = containerMode;
+            select.dataset.slot = slot;
+            for (const openMode of DOC_OPEN_MODES) {
+                const meta = getDocOpenModeMeta(openMode);
+                const opt = dlgDoc.createElement("option");
+                opt.value = openMode;
+                const baseLabel = t(meta.labelKey);
+                opt.textContent = !openWindowSupported && openMode === "new-window"
+                    ? formatI18n(t("settingOpenWindowFallbackOption"), {label: baseLabel})
+                    : baseLabel;
+                select.appendChild(opt);
+            }
+            select.value = selectedValue;
+            return select;
+        };
+
+        for (const group of CONTAINER_GROUPS) {
+            const section = dlgDoc.createElement("section");
+            section.className = "de-open-modes-group";
+            section.dataset.containerMode = group.mode;
+
+            const title = dlgDoc.createElement("div");
+            title.className = "de-open-modes-group__title";
+            title.textContent = t(group.titleKey);
+            section.appendChild(title);
+
+            const primarySelect = createModeSelect(group.mode, "primary", currentModes[group.mode].primary);
+            const secondarySelect = createModeSelect(group.mode, "secondary", currentModes[group.mode].secondary);
+            selects[group.mode] = {primary: primarySelect, secondary: secondarySelect};
+
+            const buildRow = (labelText: string, selectEl: HTMLSelectElement): HTMLElement => {
+                const row = dlgDoc.createElement("label");
+                row.className = "de-open-modes-row";
+                const label = dlgDoc.createElement("span");
+                label.className = "de-open-modes-row__label";
+                label.textContent = labelText;
+                row.append(label, selectEl);
+                return row;
+            };
+
+            section.append(
+                buildRow(t("settingPrimaryOpenMode"), primarySelect),
+                buildRow(t("settingSecondaryOpenMode"), secondarySelect),
+            );
+            contentEl.appendChild(section);
+        }
+    }
+
+    resetBtn?.addEventListener("click", () => {
+        for (const group of CONTAINER_GROUPS) {
+            const pair = selects[group.mode];
+            if (!pair) {
+                continue;
+            }
+            pair.primary.value = DEFAULT_DOC_OPEN_MODES[group.mode].primary;
+            pair.secondary.value = DEFAULT_DOC_OPEN_MODES[group.mode].secondary;
+        }
+    });
+
+    cancelBtn?.addEventListener("click", () => {
+        dialog.destroy();
+    });
+
+    saveBtn?.addEventListener("click", () => {
+        if (saveBtn.disabled) {
+            return;
+        }
+        const nextModes: DocOpenModesByContainer = {
+            tab: {
+                primary: (selects.tab?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.primary,
+                secondary: (selects.tab?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.secondary,
+            },
+            dialog: {
+                primary: (selects.dialog?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.primary,
+                secondary: (selects.dialog?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.secondary,
+            },
+            window: {
+                primary: (selects.window?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.primary,
+                secondary: (selects.window?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.secondary,
+            },
+        };
+        saveBtn.disabled = true;
+        if (resetBtn) {
+            resetBtn.disabled = true;
+        }
+        void store
+            .update({docOpenModes: nextModes})
+            .then((next) => {
+                onChanged(next);
+                dialog.destroy();
+            })
+            .catch(() => {
+                onChanged(store.get());
+                if (saveBtn.isConnected) {
+                    saveBtn.disabled = false;
+                }
+                if (resetBtn?.isConnected) {
+                    resetBtn.disabled = false;
+                }
+            });
+    });
+
+    return dialog;
+}
+
 /** 创建并打开思源原生 Setting 配置对话框。 */
 export function openExplorerSettingsDialog(options: {
     plugin: Plugin;
@@ -33,9 +217,11 @@ export function openExplorerSettingsDialog(options: {
     onChanged: (next: PluginSettings) => void;
     onResetSession?: () => Promise<void> | void;
     nativeWindowSupported?: boolean;
+    openWindowSupported?: boolean;
 }): void {
     const {plugin, store, i18n, onChanged, onResetSession} = options;
     const nativeWindowSupported = options.nativeWindowSupported ?? isNativeElectronWindowSupported();
+    const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
     const t = (key: string): string => i18n[key] || key;
     const doc = document;
     const setting = new Setting({
@@ -210,6 +396,26 @@ export function openExplorerSettingsDialog(options: {
                 current.doubleClickMode,
                 (val) => void savePatch({doubleClickMode: val}),
             ),
+    });
+
+    setting.addItem({
+        title: t("settingDocOpenModesTitle"),
+        description: t("settingDocOpenModesDesc"),
+        createActionElement: () => {
+            const btn = doc.createElement("button");
+            btn.type = "button";
+            btn.className = "b3-button b3-button--outline b3-button--focus-visible de-setting-btn";
+            btn.textContent = t("settingDocOpenModesBtn");
+            btn.addEventListener("click", () => {
+                openDocOpenModesDialog({
+                    store,
+                    i18n,
+                    onChanged,
+                    openWindowSupported,
+                });
+            });
+            return btn;
+        },
     });
 
     setting.addItem({

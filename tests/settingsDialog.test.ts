@@ -2,9 +2,9 @@
 import {beforeEach, describe, expect, it, vi} from "vitest";
 import {Plugin} from "siyuan";
 import en from "../src/i18n/en.json";
-import {SettingsStore, type SettingsHost} from "../src/state/settings";
-import {formatI18n, openExplorerSettingsDialog} from "../src/ui/settingsDialog";
-import {mockSettings, resetAllSiyuanMocks} from "./mocks/siyuan";
+import {DEFAULT_DOC_OPEN_MODES, SettingsStore, type SettingsHost} from "../src/state/settings";
+import {formatI18n, openDocOpenModesDialog, openExplorerSettingsDialog} from "../src/ui/settingsDialog";
+import {mockDialogs, mockSettings, resetAllSiyuanMocks} from "./mocks/siyuan";
 
 async function flushMicrotasks(): Promise<void> {
     await Promise.resolve();
@@ -71,7 +71,7 @@ describe("settingsDialog", () => {
         expect(mockSettings).toHaveLength(1);
         const setting = mockSettings[0];
         expect(setting.open).toHaveBeenCalledWith(plugin.displayName);
-        expect(setting.items).toHaveLength(21);
+        expect(setting.items).toHaveLength(22);
 
         const containerSelect = setting.items.find((i) => i.title === en.settingDefaultContainerTitle)
             ?.actionElement as HTMLSelectElement;
@@ -133,7 +133,7 @@ describe("settingsDialog", () => {
         });
 
         const setting = mockSettings[0];
-        expect(setting.items).toHaveLength(20);
+        expect(setting.items).toHaveLength(21);
 
         const containerSelect = setting.items.find((i) => i.title === en.settingDefaultContainerTitle)
             ?.actionElement as HTMLSelectElement;
@@ -186,5 +186,112 @@ describe("settingsDialog", () => {
         fullSelect.dispatchEvent(new Event("change"));
         await flushMicrotasks();
         expect(store.get().defaultContainer).toBe("window");
+    });
+
+    it("opens doc open modes sub-dialog, supports reset/cancel/save, and preserves desktop new-window in browser", async () => {
+        const store = createMemorySettingsStore();
+        await store.load();
+        const onChanged = vi.fn();
+        const plugin = new (class extends Plugin {})({} as never);
+
+        openExplorerSettingsDialog({
+            plugin,
+            store,
+            i18n: en,
+            onChanged,
+            openWindowSupported: true,
+        });
+
+        const configBtn = mockSettings[0].items.find((i) => i.title === en.settingDocOpenModesTitle)
+            ?.actionElement as HTMLButtonElement;
+        expect(configBtn).toBeInstanceOf(HTMLButtonElement);
+        expect(configBtn.textContent).toBe(en.settingDocOpenModesBtn);
+
+        // 点击主设置页配置按钮打开子设置窗口
+        configBtn.click();
+        expect(mockDialogs).toHaveLength(1);
+        const dialog = mockDialogs[0];
+        expect(dialog.options.title).toBe(en.settingDocOpenModesDialogTitle);
+
+        const tabPrimary = dialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="tab"][data-slot="primary"]',
+        )!;
+        const tabSecondary = dialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="tab"][data-slot="secondary"]',
+        )!;
+        const dialogPrimary = dialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="dialog"][data-slot="primary"]',
+        )!;
+        expect(tabPrimary.value).toBe("new-tab");
+        expect(tabSecondary.value).toBe("split-right");
+        expect(Array.from(tabPrimary.options).map((o) => o.value)).toEqual([
+            "new-tab",
+            "current-tab",
+            "split-right",
+            "split-bottom",
+            "new-window",
+            "preview",
+        ]);
+
+        // 修改为相同项后点恢复默认，不应立即保存
+        tabPrimary.value = "current-tab";
+        tabSecondary.value = "current-tab";
+        dialogPrimary.value = "preview";
+        const resetBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="reset"]')!;
+        resetBtn.click();
+        expect(tabPrimary.value).toBe(DEFAULT_DOC_OPEN_MODES.tab.primary);
+        expect(tabSecondary.value).toBe(DEFAULT_DOC_OPEN_MODES.tab.secondary);
+        expect(dialogPrimary.value).toBe(DEFAULT_DOC_OPEN_MODES.dialog.primary);
+        expect(onChanged).not.toHaveBeenCalled();
+
+        // 修改后点取消不落盘
+        tabPrimary.value = "current-tab";
+        dialog.element.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
+        expect(dialog.destroy).toHaveBeenCalledTimes(1);
+        expect(store.get().docOpenModes.tab.primary).toBe("new-tab");
+
+        // 重新打开并保存
+        configBtn.click();
+        const secondDialog = mockDialogs[1];
+        const tabPrimary2 = secondDialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="tab"][data-slot="primary"]',
+        )!;
+        const tabSecondary2 = secondDialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="tab"][data-slot="secondary"]',
+        )!;
+        tabPrimary2.value = "current-tab";
+        tabSecondary2.value = "current-tab";
+        secondDialog.element.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+        await flushMicrotasks();
+
+        expect(store.get().docOpenModes.tab).toEqual({primary: "current-tab", secondary: "current-tab"});
+        expect(onChanged).toHaveBeenCalledWith(
+            expect.objectContaining({
+                docOpenModes: expect.objectContaining({
+                    tab: {primary: "current-tab", secondary: "current-tab"},
+                }),
+            }),
+        );
+        expect(secondDialog.destroy).toHaveBeenCalledTimes(1);
+
+        // 浏览器端打开子设置窗口：显示提示且保留桌面端已保存的 new-window 值
+        const browserDialog = openDocOpenModesDialog({
+            store,
+            i18n: en,
+            onChanged,
+            openWindowSupported: false,
+        });
+        expect(browserDialog.element.querySelector(".de-open-modes-dialog__hint")?.textContent).toBe(
+            en.settingOpenWindowUnsupportedHint,
+        );
+        const winPrimary = browserDialog.element.querySelector<HTMLSelectElement>(
+            'select[data-container="window"][data-slot="primary"]',
+        )!;
+        expect(winPrimary.value).toBe("new-window");
+        const newWinOpt = Array.from(winPrimary.options).find((o) => o.value === "new-window")!;
+        expect(newWinOpt.textContent).toContain(en.openInNewWindow);
+        browserDialog.element.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+        await flushMicrotasks();
+        expect(store.get().docOpenModes.window.primary).toBe("new-window");
     });
 });

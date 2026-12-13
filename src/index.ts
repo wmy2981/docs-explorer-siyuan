@@ -3,6 +3,7 @@ import {
     Dialog,
     Plugin,
     expandDocTree,
+    getFrontend,
     openTab,
     openWindow,
     showMessage,
@@ -10,9 +11,10 @@ import {
     type IWebSocketData,
 } from "siyuan";
 import {SessionStore} from "./state/sessionState";
-import {SettingsStore} from "./state/settings";
+import {SettingsStore, resolveEffectiveDocOpenMode} from "./state/settings";
 import {computeDialogMoveResizeRect, type DialogResizeDirection} from "./state/touchLogic";
 import type {
+    DocOpenMode,
     ExplorerLocation,
     ExplorerSessionState,
     NativeWindowBounds,
@@ -21,7 +23,7 @@ import type {
     TopBarPosition,
 } from "./types";
 import {ExplorerWindow} from "./ui/explorerWindow";
-import {bindMenuHoverCleanup, type DocOpenMode} from "./ui/contextMenu";
+import {bindMenuHoverCleanup} from "./ui/contextMenu";
 import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
 import {resolveAvailableIconId} from "./utils/format";
 import {logger} from "./utils/logger";
@@ -307,11 +309,16 @@ export default class DocsExplorerPlugin extends Plugin {
 
     public openSetting(): void {
         const i18n = this.i18n as I18nMap;
+        const openWindowSupported = this.isStandaloneHost || (
+            typeof openWindow === "function"
+            && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
+        );
         openExplorerSettingsDialog({
             plugin: this,
             store: this.store,
             i18n,
             nativeWindowSupported: this.isStandaloneHost || Boolean(this.nativeWindowManager?.isSupported()),
+            openWindowSupported,
             onChanged: (next) => {
                 this.applyGlobalSettings(next);
                 this.windowBridge?.post({type: "settings-updated"});
@@ -626,6 +633,26 @@ export default class DocsExplorerPlugin extends Plugin {
         window.addEventListener("beforeunload", this.standaloneBeforeUnloadHandler);
     }
 
+    private openDocInHost(docId: string, mode: DocOpenMode): DocOpenMode {
+        const canOpenWin = typeof openWindow === "function"
+            && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop");
+        const effectiveMode = resolveEffectiveDocOpenMode(mode, canOpenWin);
+        if (effectiveMode === "new-window") {
+            openWindow({doc: {id: docId}});
+        } else if (effectiveMode === "current-tab") {
+            void openTab({app: this.app, doc: {id: docId}, removeCurrentTab: true});
+        } else if (effectiveMode === "preview") {
+            void openTab({app: this.app, doc: {id: docId, mode: "preview"}, removeCurrentTab: false});
+        } else if (effectiveMode === "split-right") {
+            void openTab({app: this.app, doc: {id: docId}, position: "right"});
+        } else if (effectiveMode === "split-bottom") {
+            void openTab({app: this.app, doc: {id: docId}, position: "bottom"});
+        } else {
+            void openTab({app: this.app, doc: {id: docId}, removeCurrentTab: false});
+        }
+        return effectiveMode;
+    }
+
     private forwardOpenDocFromStandalone(docId: string, mode: DocOpenMode): void {
         const sent = this.windowBridge?.post({
             type: "open-doc",
@@ -634,11 +661,7 @@ export default class DocsExplorerPlugin extends Plugin {
             focusMain: mode !== "new-window",
         });
         if (!sent) {
-            if (mode === "new-window" && typeof openWindow === "function") {
-                openWindow({doc: {id: docId}});
-            } else {
-                void openTab({app: this.app, doc: {id: docId}, removeCurrentTab: false});
-            }
+            this.openDocInHost(docId, mode);
         }
     }
 
@@ -666,22 +689,11 @@ export default class DocsExplorerPlugin extends Plugin {
 
         switch (msg.type) {
             case "open-doc": {
-                if (msg.mode === "new-window") {
-                    if (typeof openWindow === "function") {
-                        openWindow({doc: {id: msg.docId}});
-                    }
+                const effectiveMode = this.openDocInHost(msg.docId, msg.mode);
+                if (effectiveMode === "new-window") {
                     return;
                 }
-                if (msg.mode === "preview") {
-                    void openTab({app: this.app, doc: {id: msg.docId, mode: "preview"}, removeCurrentTab: false});
-                } else if (msg.mode === "split-right") {
-                    void openTab({app: this.app, doc: {id: msg.docId}, position: "right"});
-                } else if (msg.mode === "split-bottom") {
-                    void openTab({app: this.app, doc: {id: msg.docId}, position: "bottom"});
-                } else {
-                    void openTab({app: this.app, doc: {id: msg.docId}, removeCurrentTab: false});
-                }
-                if (msg.focusMain !== false) {
+                if (msg.focusMain !== false || msg.mode === "new-window") {
                     this.nativeWindowManager?.focusCurrentHostWindow();
                 }
                 break;

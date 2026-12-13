@@ -12,7 +12,7 @@ import {
     showMessage,
 } from "siyuan";
 import en from "../src/i18n/en.json";
-import {SettingsStore, type SettingsHost} from "../src/state/settings";
+import {DEFAULT_SETTINGS, SettingsStore, type SettingsHost} from "../src/state/settings";
 import {ExplorerWindow} from "../src/ui/explorerWindow";
 import type {ExplorerLocation} from "../src/types";
 import {mockDialogs, mockMenus, resetAllSiyuanMocks} from "./mocks/siyuan";
@@ -516,13 +516,113 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(openTab).toHaveBeenCalledWith(expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: false}));
         expect(onRequestClose).toHaveBeenCalledTimes(1);
 
-        // 3) Dialog mode on browser-desktop -> cannot open native window, falls back to split-right
+        // 3) Dialog mode on browser-desktop -> cannot open native window, falls back to new-tab
         vi.mocked(getFrontend).mockReturnValue("browser-desktop");
-        const browserDialogMount = await mountExplorer({mode: "dialog"});
+        const browserClose = vi.fn();
+        const browserDialogMount = await mountExplorer({
+            mode: "dialog",
+            settingsPatch: {closeDialogOnOpen: true},
+            onRequestClose: browserClose,
+        });
         activeExplorers.push(browserDialogMount.explorer);
         const browserRow = browserDialogMount.container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
         const browserSecondaryBtn = browserRow.querySelectorAll<HTMLButtonElement>(".de-row-actions__btn")[0];
-        expect(browserSecondaryBtn.title).toBe(en.openRightSplit);
+        expect(browserSecondaryBtn.title).toBe(en.openInNewTab);
+        browserSecondaryBtn.click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: false}),
+        );
+        expect(browserClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("applies custom primary/secondary doc open modes across double-click, middle-click, command bar, parent bar, details pane, and row actions", async () => {
+        createFakeBackend();
+        const onRequestClose = vi.fn();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            settingsPatch: {
+                showDetailsPane: true,
+                docOpenModes: {
+                    tab: {primary: "current-tab", secondary: "preview"},
+                    dialog: {primary: "current-tab", secondary: "split-bottom"},
+                    window: {primary: "new-window", secondary: "split-right"},
+                },
+            },
+            onRequestClose,
+        });
+        activeExplorers.push(explorer);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+
+        // 1) 双击触发第一打开方式（current-tab -> removeCurrentTab: true）
+        leafRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: true}),
+        );
+
+        // 2) 中键点击同样触发第一打开方式
+        vi.mocked(openTab).mockClear();
+        leafRow.dispatchEvent(new MouseEvent("auxclick", {bubbles: true, button: 1}));
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: true}),
+        );
+
+        // 3) 行内快捷操作按钮触发第二打开方式（preview）
+        const rowSecondaryBtn = leafRow.querySelectorAll<HTMLButtonElement>(".de-row-actions__btn")[0];
+        expect(rowSecondaryBtn.title).toBe(en.openAsPreview);
+        rowSecondaryBtn.click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf", mode: "preview"}, removeCurrentTab: false}),
+        );
+
+        // 4) 单选后顶部命令栏主打开按钮与详情窗格主/次按钮反映自定义配置
+        leafRow.click();
+        await flushAsync(40);
+        const expectedPrimaryTitle = en.openDocWithMode.replace("${mode}", en.openInCurrentTab);
+        const cmdOpenBtn = container.querySelector<HTMLButtonElement>(`.de-cmdbar__btn[title="${expectedPrimaryTitle}"]`);
+        expect(cmdOpenBtn).not.toBeNull();
+        cmdOpenBtn!.click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf"}, removeCurrentTab: true}),
+        );
+
+        const detailBtns = container.querySelectorAll<HTMLButtonElement>(".de-details__action-btn");
+        expect(detailBtns[0].textContent).toBe(en.openDoc);
+        expect(detailBtns[0].title).toBe(expectedPrimaryTitle);
+        expect(detailBtns[1].textContent).toBe(en.openAsPreview);
+        detailBtns[1].click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-leaf", mode: "preview"}, removeCurrentTab: false}),
+        );
+
+        // 5) 进入父文档目录，父文档上下文条主/次按钮按配置展示与触发
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+        await flushAsync(40);
+        const parentBtns = container.querySelectorAll<HTMLButtonElement>(".de-parent-bar__btn");
+        expect(parentBtns[0].textContent).toBe(en.openCurrentParentDoc);
+        expect(parentBtns[0].title).toBe(en.openCurrentParentDocWithMode.replace("${mode}", en.openInCurrentTab));
+        expect(parentBtns[1].textContent).toBe(en.openAsPreview);
+        parentBtns[0].click();
+        expect(openTab).toHaveBeenLastCalledWith(
+            expect.objectContaining({doc: {id: "d-folder"}, removeCurrentTab: true}),
+        );
+
+        // 6) 动态应用新配置后，界面立即同步刷新
+        const updatedSettings = {
+            ...DEFAULT_SETTINGS,
+            showDetailsPane: true,
+            docOpenModes: {
+                ...DEFAULT_SETTINGS.docOpenModes,
+                tab: {primary: "split-bottom" as const, secondary: "split-right" as const},
+            },
+        };
+        explorer.applySettings(updatedSettings);
+        const updatedParentBtns = container.querySelectorAll<HTMLButtonElement>(".de-parent-bar__btn");
+        expect(updatedParentBtns[0].title).toBe(
+            en.openCurrentParentDocWithMode.replace("${mode}", en.openBottomSplit),
+        );
+        expect(updatedParentBtns[1].textContent).toBe(en.openRightSplit);
     });
 
     it("renders each history entry's own icon and follows the SiYuan default icon setting", async () => {

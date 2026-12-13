@@ -5,7 +5,9 @@ type RecordedEntry = {
     type: "separator" | "item";
     label?: string;
     icon?: string;
+    title?: string;
     isQuickBar?: boolean;
+    click?: () => void;
     submenu?: Array<{type?: string; label?: string}>;
 };
 
@@ -22,17 +24,27 @@ vi.mock("siyuan", () => {
             label?: string;
             icon?: string;
             element?: unknown;
+            click?: () => void;
+            bind?: (el: HTMLElement) => void;
             submenu?: Array<{type?: string; label?: string}>;
         }): void {
             if (option.type === "separator") {
                 this.entries.push({type: "separator"});
                 return;
             }
+            const fakeBtn = {
+                title: "",
+                setAttribute: () => {},
+                classList: {add: () => {}, remove: () => {}},
+            } as unknown as HTMLElement;
+            option.bind?.(fakeBtn);
             this.entries.push({
                 type: "item",
                 label: option.label,
                 icon: option.icon,
+                title: fakeBtn.title || undefined,
                 isQuickBar: Boolean(option.element),
+                click: option.click,
                 submenu: option.submenu,
             });
         }
@@ -416,6 +428,82 @@ describe("contextMenu builders", () => {
         const multiDialogItems = menuInstances[2].entries.filter((e) => e.type === "item");
         const multiOpenSub = multiDialogItems.find((i) => i.label === "openByMenu")?.submenu?.map((s) => s.label) ?? [];
         expect(multiOpenSub[0]).toBe("openInNewWindow");
+        expect(multiOpenSub).toContain("openInCurrentTab");
+    });
+
+    it("reflects custom primary/secondary open modes, deduplicates submenu, and falls back new-window in browser", () => {
+        const fakeDoc = createFakeDocument();
+        const onOpenDoc = vi.fn();
+
+        // 单选：第一=current-tab，第二=preview -> 子菜单过滤这两项且无多余尾部分隔线
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc()],
+            makeActions({
+                getPrimaryOpenMode: () => "current-tab",
+                getSecondaryOpenMode: () => "preview",
+                canOpenWindow: () => true,
+                onOpenDoc,
+            }),
+        );
+        const customItems = menuInstances[0].entries.filter((e) => e.type === "item");
+        const openDocItem = customItems.find((i) => i.label === "openDoc")!;
+        expect(openDocItem.icon).toBe("iconFile");
+        openDocItem.click?.();
+        expect(onOpenDoc).toHaveBeenLastCalledWith([expect.objectContaining({id: "doc-1"})], "current-tab");
+
+        const secondaryItem = customItems[customItems.indexOf(openDocItem) + 1];
+        expect(secondaryItem.label).toBe("openAsPreview");
+        expect(secondaryItem.icon).toBe("iconPreview");
+
+        const customSub = customItems.find((i) => i.label === "openByMenu")?.submenu ?? [];
+        const customSubLabels = customSub.filter((s) => s.type !== "separator").map((s) => s.label);
+        expect(customSubLabels).toEqual(["openInNewTab", "openRightSplit", "openBottomSplit", "openInNewWindow"]);
+        expect(customSub.some((s) => s.type === "separator")).toBe(false);
+
+        // 单选：第一与第二相同（都为 split-bottom）时统一去重，不重复出现在子菜单中
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc()],
+            makeActions({
+                getPrimaryOpenMode: () => "split-bottom",
+                getSecondaryOpenMode: () => "split-bottom",
+                canOpenWindow: () => true,
+            }),
+        );
+        const sameSubLabels = menuInstances[1].entries
+            .filter((e) => e.type === "item")
+            .find((i) => i.label === "openByMenu")
+            ?.submenu?.filter((s) => s.type !== "separator")
+            .map((s) => s.label) ?? [];
+        expect(sameSubLabels).toEqual([
+            "openInNewTab",
+            "openInCurrentTab",
+            "openRightSplit",
+            "openInNewWindow",
+            "openAsPreview",
+        ]);
+
+        // 浏览器端（canOpenWindow=false）：new-window 配置自动回退为 new-tab
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 0, y: 0},
+            [makeDoc()],
+            makeActions({
+                getPrimaryOpenMode: () => "new-window",
+                getSecondaryOpenMode: () => "new-window",
+                canOpenWindow: () => false,
+                onOpenDoc,
+            }),
+        );
+        const browserItems = menuInstances[2].entries.filter((e) => e.type === "item");
+        const browserOpenItem = browserItems.find((i) => i.label === "openDoc")!;
+        expect(browserOpenItem.icon).toBe("iconTabItem");
+        browserOpenItem.click?.();
+        expect(onOpenDoc).toHaveBeenLastCalledWith([expect.objectContaining({id: "doc-1"})], "new-tab");
+        expect(browserItems[browserItems.indexOf(browserOpenItem) + 1].label).toBe("openInNewTab");
     });
 
     it("clears stuck b3-menu__item--current on mouseleave or hovering non-actionable targets", () => {

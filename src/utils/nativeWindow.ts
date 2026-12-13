@@ -1,5 +1,4 @@
-import type {ExplorerLocation, NativeWindowBounds} from "../types";
-import type {DocOpenMode} from "../ui/contextMenu";
+import type {DocOpenMode, ExplorerLocation, NativeWindowBounds} from "../types";
 import {logger} from "./logger";
 
 export const STANDALONE_QUERY_KEY = "deStandalone";

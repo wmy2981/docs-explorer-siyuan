@@ -1,6 +1,9 @@
 import type {
+    ContainerDocOpenModes,
     DetailColumnKey,
     DetailColumnWidths,
+    DocOpenMode,
+    DocOpenModesByContainer,
     DoubleClickMode,
     GroupBy,
     OpenContainerMode,
@@ -33,6 +36,93 @@ const VALID_VIEW_MODES = new Set<ViewMode>([
 const VALID_SORT_FIELDS = new Set<SortField>(["sort", "name", "mtime", "ctime", "size", "subFileCount"]);
 const VALID_SORT_ORDERS = new Set<SortOrder>(["asc", "desc"]);
 const VALID_GROUP_BY = new Set<GroupBy>(["none", "kind", "mtime"]);
+
+/** 支持的 6 种文档打开方式固定顺序。 */
+export const DOC_OPEN_MODES: readonly DocOpenMode[] = [
+    "new-tab",
+    "current-tab",
+    "split-right",
+    "split-bottom",
+    "new-window",
+    "preview",
+];
+
+const VALID_DOC_OPEN_MODES = new Set<DocOpenMode>(DOC_OPEN_MODES);
+
+/** 三种插件窗口形态下默认的第一/第二文档打开方式。 */
+export const DEFAULT_DOC_OPEN_MODES: DocOpenModesByContainer = {
+    tab: {primary: "new-tab", secondary: "split-right"},
+    dialog: {primary: "new-tab", secondary: "new-window"},
+    window: {primary: "new-window", secondary: "new-tab"},
+};
+
+export interface DocOpenModeMeta {
+    mode: DocOpenMode;
+    icon: string;
+    labelKey: string;
+}
+
+const DOC_OPEN_MODE_META_MAP: Record<DocOpenMode, {icon: string; labelKey: string}> = {
+    "new-tab": {icon: "iconTabItem", labelKey: "openInNewTab"},
+    "current-tab": {icon: "iconFile", labelKey: "openInCurrentTab"},
+    "split-right": {icon: "iconSplitLR", labelKey: "openRightSplit"},
+    "split-bottom": {icon: "iconLayoutBottom", labelKey: "openBottomSplit"},
+    "new-window": {icon: "iconOpenWindow", labelKey: "openInNewWindow"},
+    preview: {icon: "iconPreview", labelKey: "openAsPreview"},
+};
+
+/** 深拷贝按窗口形态分组的文档打开方式配置。 */
+export function cloneDocOpenModes(source: DocOpenModesByContainer): DocOpenModesByContainer {
+    return {
+        tab: {...source.tab},
+        dialog: {...source.dialog},
+        window: {...source.window},
+    };
+}
+
+/** 归一化按窗口形态分组的文档打开方式，非法项回退对应默认值。 */
+export function normalizeDocOpenModes(raw: unknown): DocOpenModesByContainer {
+    const source = raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {};
+    const normalizePair = (
+        rawPair: unknown,
+        fallback: ContainerDocOpenModes,
+    ): ContainerDocOpenModes => {
+        const pair = rawPair && typeof rawPair === "object" && !Array.isArray(rawPair)
+            ? (rawPair as Record<string, unknown>)
+            : {};
+        const primary = VALID_DOC_OPEN_MODES.has(pair.primary as DocOpenMode)
+            ? (pair.primary as DocOpenMode)
+            : fallback.primary;
+        const secondary = VALID_DOC_OPEN_MODES.has(pair.secondary as DocOpenMode)
+            ? (pair.secondary as DocOpenMode)
+            : fallback.secondary;
+        return {primary, secondary};
+    };
+    return {
+        tab: normalizePair(source.tab, DEFAULT_DOC_OPEN_MODES.tab),
+        dialog: normalizePair(source.dialog, DEFAULT_DOC_OPEN_MODES.dialog),
+        window: normalizePair(source.window, DEFAULT_DOC_OPEN_MODES.window),
+    };
+}
+
+/** 运行时解析实际生效的文档打开方式：当环境不支持新窗口时，`new-window` 统一回退为 `new-tab`。 */
+export function resolveEffectiveDocOpenMode(
+    mode: DocOpenMode,
+    canOpenWindow: boolean,
+): DocOpenMode {
+    if (mode === "new-window" && !canOpenWindow) {
+        return "new-tab";
+    }
+    return mode;
+}
+
+/** 获取指定文档打开方式的图标与 i18n 文案键。 */
+export function getDocOpenModeMeta(mode: DocOpenMode): DocOpenModeMeta {
+    const info = DOC_OPEN_MODE_META_MAP[mode] ?? DOC_OPEN_MODE_META_MAP["new-tab"];
+    return {mode, ...info};
+}
 
 export const DETAIL_COLUMN_LIMITS: Record<
     DetailColumnKey,
@@ -79,6 +169,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     showRowQuickActions: true,
     doubleClickMode: "enter-folder",
     closeDialogOnOpen: true,
+    docOpenModes: cloneDocOpenModes(DEFAULT_DOC_OPEN_MODES),
     defaultViewMode: "details",
     compactMode: false,
     defaultSortField: "sort",
@@ -188,6 +279,7 @@ export function normalizeSettings(raw: unknown): PluginSettings {
         doubleClickMode,
         closeDialogOnOpen:
             typeof source.closeDialogOnOpen === "boolean" ? source.closeDialogOnOpen : DEFAULT_SETTINGS.closeDialogOnOpen,
+        docOpenModes: normalizeDocOpenModes(source.docOpenModes),
         defaultViewMode,
         compactMode: typeof source.compactMode === "boolean" ? source.compactMode : DEFAULT_SETTINGS.compactMode,
         defaultSortField,
@@ -213,7 +305,12 @@ export interface SettingsHost {
 
 /** 串行化持久化插件配置，并在写盘后执行读回校验。 */
 export class SettingsStore {
-    private current: PluginSettings = {...DEFAULT_SETTINGS, pinnedItems: []};
+    private current: PluginSettings = {
+        ...DEFAULT_SETTINGS,
+        docOpenModes: cloneDocOpenModes(DEFAULT_DOC_OPEN_MODES),
+        detailColumnWidths: {},
+        pinnedItems: [],
+    };
     private writeQueue: Promise<PluginSettings> = Promise.resolve(this.current);
     private readonly host: SettingsHost;
 
@@ -224,6 +321,7 @@ export class SettingsStore {
     public get(): PluginSettings {
         return {
             ...this.current,
+            docOpenModes: cloneDocOpenModes(this.current.docOpenModes),
             detailColumnWidths: {...this.current.detailColumnWidths},
             pinnedItems: this.current.pinnedItems.map((item) => ({...item})),
         };

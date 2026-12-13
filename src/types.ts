@@ -26,6 +26,24 @@ export type DoubleClickMode = "enter-folder" | "open-doc";
 /** 点击顶栏图标或命令时的默认打开方式。 */
 export type OpenContainerMode = "tab" | "dialog" | "window";
 
+/** 文档打开方式（共 6 种）。 */
+export type DocOpenMode =
+    | "new-tab"
+    | "current-tab"
+    | "split-right"
+    | "split-bottom"
+    | "new-window"
+    | "preview";
+
+/** 单个插件窗口形态下的第一/第二文档打开方式配置。 */
+export interface ContainerDocOpenModes {
+    primary: DocOpenMode;
+    secondary: DocOpenMode;
+}
+
+/** 按插件窗口形态分组的文档打开方式配置。 */
+export type DocOpenModesByContainer = Record<OpenContainerMode, ContainerDocOpenModes>;
+
 /** 顶栏快捷图标固定位置。 */
 export type TopBarPosition = "left" | "right";
 
@@ -165,6 +183,7 @@ export interface PluginSettings {
     showRowQuickActions: boolean;
     doubleClickMode: DoubleClickMode;
     closeDialogOnOpen: boolean;
+    docOpenModes: DocOpenModesByContainer;
     defaultViewMode: ViewMode;
     compactMode: boolean;
     defaultSortField: SortField;

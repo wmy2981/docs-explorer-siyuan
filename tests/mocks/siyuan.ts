@@ -198,6 +198,7 @@ export class Menu {
         }
         itemsContainer.appendChild(btn);
         option.element = btn;
+        (option as {bind?: (el: HTMLElement) => void}).bind?.(btn);
         return btn;
     });
 
