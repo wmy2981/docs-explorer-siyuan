@@ -1,3 +1,4 @@
+import type {IMenu} from "siyuan";
 import type {
     DocOpenMode,
     ExplorerEntry,
@@ -15,6 +16,7 @@ export type CopyTextFormat =
     | "blockEmbed"
     | "protocol"
     | "protocolMd"
+    | "webUrl"
     | "hPath"
     | "id"
     | "markdown";
@@ -73,6 +75,14 @@ export interface ContextMenuActions {
     onCloseNotebook(entries: ExplorerEntry[]): void;
     onOpenNotebookConfig(entry: ExplorerEntry): void;
     onSetNotebookSortMode(entry: ExplorerEntry, sortMode: number): void;
+    onSetNotebooksSortMode?(entries: ExplorerEntry[], sortMode: number): void;
+    onSetDocSortMode?(entry: ExplorerEntry, sortMode: number | null): void;
+    onAddToDatabase?(entries: ExplorerEntry[]): void;
+    onOpenDocHistory?(entry: ExplorerEntry): void;
+    onAddFlashcard?(entries: ExplorerEntry[]): void;
+    onRemoveFlashcard?(entries: ExplorerEntry[]): void;
+    onPinEntries?(entries: ExplorerEntry[], pin: boolean): void;
+    collectPluginMenus?(entries: ExplorerEntry[]): IMenu[];
     onImportZip(target: ExplorerEntry, format: ImportZipFormat): void;
     onExportEntries(entries: ExplorerEntry[], kind: ExportActionKind): void;
     onRefresh(): void;

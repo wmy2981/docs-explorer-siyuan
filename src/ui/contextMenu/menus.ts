@@ -17,8 +17,11 @@ import {
 } from "./helpers";
 import {
     buildCopyAsSubmenu,
+    buildDocSortSubmenu,
     buildExportSubmenu,
+    buildFlashcardSubmenu,
     buildImportSubmenu,
+    buildMultiNotebookSortSubmenu,
     buildNotebookSortSubmenu,
     buildOpenModeOption,
     buildOpenModeSubmenu,
@@ -28,6 +31,23 @@ import {
     getResolvedSecondaryOpenMode,
 } from "./submenus";
 import type {ContextMenuActions, QuickActionDef} from "./types";
+
+function appendPluginSubmenu(
+    builder: SafeMenuBuilder,
+    entries: ExplorerEntry[],
+    actions: ContextMenuActions,
+): void {
+    const pluginMenus = actions.collectPluginMenus?.(entries) ?? [];
+    if (pluginMenus.length === 0) {
+        return;
+    }
+    builder.addSeparator();
+    builder.addRawItem({
+        icon: "iconPlugin",
+        label: actions.t("pluginMenu"),
+        submenu: pluginMenus,
+    });
+}
 
 function populateSingleNotebookMenu(
     builder: SafeMenuBuilder,
@@ -158,11 +178,17 @@ function populateSingleNotebookMenu(
     }
     builder.addSeparator();
     builder.addItem({
+        icon: "iconCopy",
+        label: actions.t("copyId"),
+        click: () => actions.onCopyAs([single], "id"),
+    });
+    builder.addItem({
         icon: "iconAttr",
         label: actions.t("properties"),
         accelerator: "Alt+Enter",
         click: () => actions.onShowProperties(single),
     });
+    appendPluginSubmenu(builder, [single], actions);
 }
 
 function populateMultiNotebooksMenu(
@@ -182,6 +208,11 @@ function populateMultiNotebooksMenu(
         });
     }
     if (open.length > 0) {
+        builder.addItem({
+            icon: "iconSort",
+            label: actions.t("notebookSortMode"),
+            submenu: buildMultiNotebookSortSubmenu(open, actions),
+        });
         builder.addItem({
             icon: "iconSearch",
             label: actions.t("searchInScope"),
@@ -214,6 +245,7 @@ function populateMultiNotebooksMenu(
             submenu: buildExportSubmenu(open, "notebooks", actions),
         });
     }
+    appendPluginSubmenu(builder, notebooks, actions);
 }
 
 function populateSingleDocMenu(
@@ -281,6 +313,13 @@ function populateSingleDocMenu(
         label: actions.t("moveTo"),
         click: () => actions.onMoveTo([single]),
     });
+    if (actions.onAddToDatabase) {
+        builder.addItem({
+            icon: "iconDatabase",
+            label: actions.t("addToDatabase"),
+            click: () => actions.onAddToDatabase?.([single]),
+        });
+    }
     if (actions.canChangeIcon()) {
         builder.addItem({
             icon: "iconEmoji",
@@ -288,14 +327,30 @@ function populateSingleDocMenu(
             click: () => actions.onChangeIcon(single, position),
         });
     }
+    if (actions.onSetDocSortMode) {
+        builder.addItem({
+            icon: "iconSort",
+            label: actions.t("docSortMode"),
+            submenu: buildDocSortSubmenu(single, actions),
+        });
+    }
     const isSingleEncrypted = Boolean(single.encrypted || actions.isEncrypted?.(single));
     builder.addSeparator();
     if (!isSingleEncrypted) {
-        builder.addItem({
-            icon: "iconRiffCard",
-            label: actions.t("flashcardReview"),
-            click: () => actions.onStartFlashcard(single),
-        });
+        const flashcardSub = buildFlashcardSubmenu([single], actions, true);
+        if (flashcardSub.length > 1) {
+            builder.addItem({
+                icon: "iconRiffCard",
+                label: actions.t("flashcardMenu"),
+                submenu: flashcardSub,
+            });
+        } else {
+            builder.addItem({
+                icon: "iconRiffCard",
+                label: actions.t("flashcardReview"),
+                click: () => actions.onStartFlashcard(single),
+            });
+        }
     }
     builder.addItem({
         icon: "iconSearch",
@@ -317,6 +372,13 @@ function populateSingleDocMenu(
         label: actions.t(actions.isPinned(single) ? "unpinFromQuickAccess" : "pinToQuickAccess"),
         click: () => actions.onTogglePin(single),
     });
+    if (actions.onOpenDocHistory) {
+        builder.addItem({
+            icon: "iconHistory",
+            label: actions.t("docHistory"),
+            click: () => actions.onOpenDocHistory?.(single),
+        });
+    }
     builder.addSeparator();
     builder.addItem({
         icon: "iconUpload",
@@ -337,6 +399,7 @@ function populateSingleDocMenu(
         accelerator: "Alt+Enter",
         click: () => actions.onShowProperties(single),
     });
+    appendPluginSubmenu(builder, [single], actions);
 }
 
 function populateMultiDocsMenu(
@@ -344,6 +407,7 @@ function populateMultiDocsMenu(
     docs: ExplorerEntry[],
     actions: ContextMenuActions,
 ): void {
+    const anyEncrypted = docs.some((doc) => doc.encrypted || actions.isEncrypted?.(doc));
     builder.addSeparator();
     builder.addItem({
         icon: "iconOpen",
@@ -360,7 +424,44 @@ function populateMultiDocsMenu(
         label: actions.t("moveTo"),
         click: () => actions.onMoveTo(docs),
     });
-    if (!docs.some((doc) => doc.encrypted || actions.isEncrypted?.(doc))) {
+    if (actions.onAddToDatabase) {
+        builder.addItem({
+            icon: "iconDatabase",
+            label: actions.t("addToDatabase"),
+            click: () => actions.onAddToDatabase?.(docs),
+        });
+    }
+    if (actions.onPinEntries) {
+        const allPinned = docs.every((doc) => actions.isPinned(doc));
+        builder.addItem({
+            icon: allPinned ? "iconUnpin" : "iconPin",
+            label: actions.t(allPinned ? "unpinFromQuickAccess" : "pinToQuickAccess"),
+            click: () => actions.onPinEntries?.(docs, !allPinned),
+        });
+    }
+    if (!anyEncrypted) {
+        const flashcardSub = buildFlashcardSubmenu(docs, actions, false);
+        if (flashcardSub.length > 0) {
+            builder.addSeparator();
+            builder.addItem({
+                icon: "iconRiffCard",
+                label: actions.t("flashcardMenu"),
+                submenu: flashcardSub,
+            });
+        }
+    }
+    builder.addSeparator();
+    builder.addItem({
+        icon: "iconSearch",
+        label: actions.t("searchInScope"),
+        click: () => actions.onSearchInScope(docs, false),
+    });
+    builder.addItem({
+        icon: "iconReplace",
+        label: actions.t("replaceInScope"),
+        click: () => actions.onSearchInScope(docs, true),
+    });
+    if (!anyEncrypted) {
         builder.addSeparator();
         builder.addItem({
             icon: "iconDownload",
@@ -368,6 +469,7 @@ function populateMultiDocsMenu(
             submenu: buildExportSubmenu(docs, "docs", actions),
         });
     }
+    appendPluginSubmenu(builder, docs, actions);
 }
 
 /** 打开条目的 Win11 风格右键菜单（顶部快捷图标栏 + 思源原生菜单项）。 */
@@ -458,7 +560,7 @@ export function showEntryContextMenu(
         return;
     }
 
-    // 混合选中（文档 + 笔记本）：仅提供安全的批量删除选中文档
+    // 混合选中（文档 + 笔记本）：提供安全的批量删除选中文档与插件子菜单
     const selectedDocs = selectedEntries.filter((e) => e.kind === "doc");
     if (selectedDocs.length > 0) {
         builder.addItem({
@@ -468,6 +570,7 @@ export function showEntryContextMenu(
             click: () => actions.onDelete(selectedDocs),
         });
     }
+    appendPluginSubmenu(builder, selectedEntries, actions);
     menu.open(position);
 }
 

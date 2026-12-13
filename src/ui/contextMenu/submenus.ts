@@ -99,6 +99,10 @@ export function buildCopyAsSubmenu(entries: ExplorerEntry[], actions: ContextMen
     }
     items.push(
         {
+            label: actions.t("copyWebUrl"),
+            click: () => actions.onCopyAs(entries, "webUrl"),
+        },
+        {
             label: actions.t("copyHPath"),
             click: () => actions.onCopyAs(entries, "hPath"),
         },
@@ -197,12 +201,15 @@ export function buildExportSubmenu(
     return items;
 }
 
-export function buildNotebookSortSubmenu(entry: ExplorerEntry, actions: ContextMenuActions): IMenu[] {
-    const current = actions.getNotebookSortMode(entry.notebookId);
+function buildBaseDocTreeSortModes(
+    current: number | null | undefined,
+    onSelect: (mode: number) => void,
+    actions: ContextMenuActions,
+): IMenu[] {
     const makeMode = (mode: number, labelKey: string): IMenu => ({
         label: actions.t(labelKey),
         checked: current === mode,
-        click: () => actions.onSetNotebookSortMode(entry, mode),
+        click: () => onSelect(mode),
     });
 
     return [
@@ -226,8 +233,83 @@ export function buildNotebookSortSubmenu(entry: ExplorerEntry, actions: ContextM
         makeMode(14, "nbSortSubDocCountDESC"),
         {type: "separator"},
         makeMode(6, "nbSortCustom"),
-        makeMode(15, "nbSortFollowFileTree"),
     ];
+}
+
+export function buildNotebookSortSubmenu(entry: ExplorerEntry, actions: ContextMenuActions): IMenu[] {
+    const current = actions.getNotebookSortMode(entry.notebookId);
+    const items = buildBaseDocTreeSortModes(
+        current,
+        (mode) => actions.onSetNotebookSortMode(entry, mode),
+        actions,
+    );
+    items.push({
+        label: actions.t("nbSortFollowFileTree"),
+        checked: current === 15,
+        click: () => actions.onSetNotebookSortMode(entry, 15),
+    });
+    return items;
+}
+
+export function buildMultiNotebookSortSubmenu(entries: ExplorerEntry[], actions: ContextMenuActions): IMenu[] {
+    const modes = entries.map((e) => actions.getNotebookSortMode(e.notebookId));
+    const common = modes.every((m) => m === modes[0]) ? modes[0] : -1;
+    const onSelect = (mode: number): void => {
+        if (actions.onSetNotebooksSortMode) {
+            actions.onSetNotebooksSortMode(entries, mode);
+        } else {
+            for (const entry of entries) {
+                actions.onSetNotebookSortMode(entry, mode);
+            }
+        }
+    };
+    const items = buildBaseDocTreeSortModes(common, onSelect, actions);
+    items.push({
+        label: actions.t("nbSortFollowFileTree"),
+        checked: common === 15,
+        click: () => onSelect(15),
+    });
+    return items;
+}
+
+export function buildDocSortSubmenu(entry: ExplorerEntry, actions: ContextMenuActions): IMenu[] {
+    const items = buildBaseDocTreeSortModes(
+        undefined,
+        (mode) => actions.onSetDocSortMode?.(entry, mode),
+        actions,
+    );
+    items.push({
+        label: actions.t("docSortFollowParent"),
+        click: () => actions.onSetDocSortMode?.(entry, null),
+    });
+    return items;
+}
+
+export function buildFlashcardSubmenu(
+    entries: ExplorerEntry[],
+    actions: ContextMenuActions,
+    includeReview: boolean,
+): IMenu[] {
+    const items: IMenu[] = [];
+    if (includeReview && entries.length === 1) {
+        items.push({
+            label: actions.t("flashcardReview"),
+            click: () => actions.onStartFlashcard(entries[0]),
+        });
+    }
+    if (actions.onAddFlashcard) {
+        items.push({
+            label: actions.t("flashcardAdd"),
+            click: () => actions.onAddFlashcard?.(entries),
+        });
+    }
+    if (actions.onRemoveFlashcard) {
+        items.push({
+            label: actions.t("flashcardRemove"),
+            click: () => actions.onRemoveFlashcard?.(entries),
+        });
+    }
+    return items;
 }
 
 /** 构建排序子菜单项列表（供命令栏与空白右键菜单复用）。 */

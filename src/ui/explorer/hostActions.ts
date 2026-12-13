@@ -28,6 +28,16 @@ import type {
     ImportZipFormat,
 } from "../contextMenu";
 import type {ExplorerContext} from "./context";
+import {
+    addDocsToFlashcardAction,
+    collectDocTreePluginMenus,
+    openAddToDatabaseDialog,
+    openDocHistoryDialog,
+    pinEntriesBatch,
+    removeDocsFromFlashcardAction,
+    setDocSortModeAction,
+    setNotebooksSortModeAction,
+} from "./nativeDocTreeActions";
 import {openConfirmDialog, openNotebookPropertiesDialog, openSafeInputDialog} from "./notebookOperations";
 import {HELP_NOTEBOOK_IDS, type SiyuanLayoutWindow} from "./types";
 
@@ -200,6 +210,14 @@ export async function openProperties(ctx: ExplorerContext, target: ExplorerEntry
 }
 
 export async function copyEntriesAs(ctx: ExplorerContext, entries: ExplorerEntry[], format: CopyTextFormat): Promise<void> {
+    if (format === "id" && entries.length > 0 && entries.every((e) => e.kind === "notebook")) {
+        const text = entries.map((e) => e.id).join("\n");
+        const ok = await copyPlainText(ctx.doc, text);
+        if (ok) {
+            showMessage(ctx.t("msgIdCopied"), 2000);
+        }
+        return;
+    }
     const docs = entries.filter((e) => e.kind === "doc");
     if (docs.length === 0) {
         return;
@@ -209,6 +227,8 @@ export async function copyEntriesAs(ctx: ExplorerContext, entries: ExplorerEntry
         if (format === "markdown") {
             text = await api.exportDocMdContent(docs[0].id);
         } else {
+            const win = ctx.doc.defaultView ?? (typeof window !== "undefined" ? window : null);
+            const origin = win?.location?.origin && win.location.origin !== "null" ? win.location.origin : "http://127.0.0.1:6806";
             const lines: string[] = [];
             for (const doc of docs) {
                 let piece = "";
@@ -223,6 +243,8 @@ export async function copyEntriesAs(ctx: ExplorerContext, entries: ExplorerEntry
                     const refTitle = (await api.getRefText(doc.id).catch(() => "")) || doc.name;
                     const escaped = refTitle.replace(/\[/g, "\\[").replace(/\]/g, "\\]");
                     piece = `[${escaped}](siyuan://blocks/${doc.id})`;
+                } else if (format === "webUrl") {
+                    piece = `${origin}/?id=${encodeURIComponent(doc.id)}`;
                 } else if (format === "hPath") {
                     const hp = (await api.getHPathByID(doc.id).catch(() => "")) || doc.hPath;
                     piece = hp;
@@ -236,11 +258,13 @@ export async function copyEntriesAs(ctx: ExplorerContext, entries: ExplorerEntry
         const ok = await copyPlainText(ctx.doc, text);
         if (ok) {
             const msgKey =
-                format === "protocolMd" || format === "protocol"
+                format === "protocolMd" || format === "protocol" || format === "webUrl"
                     ? "msgLinkCopied"
                     : format === "ref"
                         ? "msgRefCopied"
-                        : "msgCopiedGeneric";
+                        : format === "id"
+                            ? "msgIdCopied"
+                            : "msgCopiedGeneric";
             showMessage(ctx.t(msgKey), 2000);
         }
     } catch (error) {
@@ -512,6 +536,14 @@ export function buildContextMenuActions(ctx: ExplorerContext): ContextMenuAction
         onCloseNotebook: (entries) => ctx.closeNotebooksWithConfirm(entries),
         onOpenNotebookConfig: (entry) => void ctx.openNotebookConfigDialog(entry),
         onSetNotebookSortMode: (entry, sortMode) => void ctx.setNotebookSortMode(entry, sortMode),
+        onSetNotebooksSortMode: (entries, sortMode) => void setNotebooksSortModeAction(ctx, entries, sortMode),
+        onSetDocSortMode: (entry, sortMode) => void setDocSortModeAction(ctx, entry, sortMode),
+        onAddToDatabase: (entries) => openAddToDatabaseDialog(ctx, entries),
+        onOpenDocHistory: (entry) => void openDocHistoryDialog(ctx, entry),
+        onAddFlashcard: (entries) => void addDocsToFlashcardAction(ctx, entries),
+        onRemoveFlashcard: (entries) => void removeDocsFromFlashcardAction(ctx, entries),
+        onPinEntries: (entries, pin) => void pinEntriesBatch(ctx, entries, pin),
+        collectPluginMenus: (entries) => collectDocTreePluginMenus(ctx, entries),
         onImportZip: (target, format) => ctx.triggerImportZip(target, format),
         onExportEntries: (entries, kind) => void ctx.exportEntries(entries, kind),
         onRefresh: () => void ctx.refreshActiveTab(),

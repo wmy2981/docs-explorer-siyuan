@@ -672,4 +672,49 @@ describe("contextMenu builders", () => {
             vi.useRealTimers();
         }
     });
+
+    it("文档与笔记本右键菜单覆盖思源原生选项并在存在扩展时追加插件子菜单", () => {
+        const fakeDoc = createFakeDocument();
+        const pluginClick = vi.fn();
+        const onAddToDatabase = vi.fn();
+        const onOpenDocHistory = vi.fn();
+        const onSetDocSortMode = vi.fn();
+        const onAddFlashcard = vi.fn();
+        const onRemoveFlashcard = vi.fn();
+
+        showEntryContextMenu(
+            fakeDoc,
+            {x: 10, y: 20},
+            [makeDoc()],
+            makeActions({
+                onAddToDatabase,
+                onOpenDocHistory,
+                onSetDocSortMode,
+                onAddFlashcard,
+                onRemoveFlashcard,
+                collectPluginMenus: () => [
+                    {icon: "iconStar", label: "ThirdPartyPluginAction", click: pluginClick},
+                ],
+            }),
+        );
+
+        const entries = menuInstances[0].entries;
+        assertCleanSeparators(entries);
+        const items = entries.filter((e) => e.type === "item");
+        const labels = items.map((i) => i.label);
+        expect(labels).toContain("addToDatabase");
+        expect(labels).toContain("docSortMode");
+        expect(labels).toContain("flashcardMenu");
+        expect(labels).toContain("docHistory");
+        expect(labels).toContain("pluginMenu");
+
+        const docSortSub = items.find((i) => i.label === "docSortMode")?.submenu ?? [];
+        expect(docSortSub.some((s) => s.label === "docSortFollowParent")).toBe(true);
+
+        const flashcardSub = items.find((i) => i.label === "flashcardMenu")?.submenu ?? [];
+        expect(flashcardSub.map((s) => s.label)).toEqual(["flashcardReview", "flashcardAdd", "flashcardRemove"]);
+
+        const pluginSub = items.find((i) => i.label === "pluginMenu")?.submenu ?? [];
+        expect(pluginSub.map((s) => s.label)).toEqual(["ThirdPartyPluginAction"]);
+    });
 });

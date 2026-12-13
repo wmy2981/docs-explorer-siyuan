@@ -460,3 +460,139 @@ export async function pasteCopiedDocs(
     }
     return {createdIds, childrenSkipped};
 }
+
+/** 设置文档的子文档排序方式（传 null 表示继承上级排序）。 */
+export async function setDocSortMode(id: string, sortMode: number | null): Promise<void> {
+    await postApi("/api/filetree/setDocSortMode", {id, sortMode});
+}
+
+export interface AttributeViewCandidate {
+    avID: string;
+    avName: string;
+    blockID: string;
+    hPath: string;
+}
+
+/** 搜索工作空间中的数据库（Attribute View），用于将文档添加到数据库。 */
+export async function searchAttributeViews(keyword = ""): Promise<AttributeViewCandidate[]> {
+    const data = await postApi<{results?: Array<Record<string, unknown> | null> | null}>(
+        "/api/av/searchAttributeView",
+        {keyword},
+    );
+    const list = data?.results ?? [];
+    const results: AttributeViewCandidate[] = [];
+    for (const item of list) {
+        if (!item) {
+            continue;
+        }
+        const avID = String(item.avID ?? "");
+        if (!avID) {
+            continue;
+        }
+        results.push({
+            avID,
+            avName: String(item.avName ?? "") || avID,
+            blockID: String(item.blockID ?? ""),
+            hPath: String(item.hPath ?? ""),
+        });
+    }
+    return results;
+}
+
+/** 将文档块列表添加到指定数据库。 */
+export async function addDocsToAttributeView(avID: string, docIds: readonly string[]): Promise<void> {
+    const unique = [...new Set(docIds.filter(Boolean))];
+    if (!avID || unique.length === 0) {
+        return;
+    }
+    await postApi("/api/av/addAttributeViewBlocks", {
+        avID,
+        srcs: unique.map((id) => ({id, isDetached: false})),
+    });
+}
+
+const DEFAULT_RIFF_DECK_ID = "20230218211946-2kw8jgx";
+
+/** 将文档加入思源默认闪卡卡包。 */
+export async function addDocsToFlashcard(docIds: readonly string[]): Promise<void> {
+    const unique = [...new Set(docIds.filter(Boolean))];
+    if (unique.length === 0) {
+        return;
+    }
+    await postApi("/api/riff/addRiffCards", {
+        deckID: DEFAULT_RIFF_DECK_ID,
+        blockIDs: unique,
+    });
+}
+
+/** 从所有闪卡卡包中移除指定文档的闪卡。 */
+export async function removeDocsFromFlashcard(docIds: readonly string[]): Promise<void> {
+    const unique = [...new Set(docIds.filter(Boolean))];
+    if (unique.length === 0) {
+        return;
+    }
+    await postApi("/api/riff/removeRiffCards", {
+        deckID: "",
+        blockIDs: unique,
+    });
+}
+
+export interface DocHistorySnapshot {
+    created: string;
+    path: string;
+    title: string;
+}
+
+/** 查询单篇文档的历史快照列表（按时间倒序）。 */
+export async function listDocHistorySnapshots(
+    docId: string,
+    notebookId: string,
+    limit = 20,
+): Promise<DocHistorySnapshot[]> {
+    const searchData = await postApi<SearchHistoryResult>("/api/history/searchHistory", {
+        query: docId,
+        notebook: notebookId,
+        op: "all",
+        type: 3,
+        page: 1,
+    });
+    const groups = (searchData?.histories ?? [])
+        .filter((g): g is string => Boolean(g))
+        .sort((a, b) => Number(b) - Number(a))
+        .slice(0, limit);
+    const snapshots: DocHistorySnapshot[] = [];
+    for (const created of groups) {
+        const itemsRes = await postApi<HistoryItemsResult>("/api/history/getHistoryItems", {
+            created,
+            query: docId,
+            notebook: notebookId,
+            op: "all",
+            type: 3,
+            page: 1,
+        });
+        const items = (itemsRes?.items ?? []).filter((it): it is HistoryItemPayload => Boolean(it?.path));
+        const match = items.find((it) => it.path?.endsWith(`/${docId}.sy`)) ?? items[0];
+        if (match?.path) {
+            snapshots.push({
+                created,
+                path: match.path,
+                title: match.title || docId,
+            });
+        }
+    }
+    return snapshots;
+}
+
+/** 读取指定文档历史快照的纯文本/正文预览。 */
+export async function getDocHistoryContent(historyPath: string): Promise<string> {
+    const data = await postApi<{content?: string; isLargeDoc?: boolean} | null>(
+        "/api/history/getDocHistoryContent",
+        {historyPath},
+    );
+    return typeof data?.content === "string" ? data.content : "";
+}
+
+/** 回滚指定路径的文档历史快照。 */
+export async function rollbackDocHistoryPath(historyPath: string): Promise<void> {
+    await postApi("/api/history/rollbackDocHistory", {historyPath});
+}
