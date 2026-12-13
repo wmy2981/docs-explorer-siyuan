@@ -143,6 +143,7 @@ describe("settingsDialog", () => {
         await flushMicrotasks();
 
         expect(store.get().defaultContainer).toBe(previousContainer);
+        expect(containerSelect.value).toBe(previousContainer);
         expect(onSaveFailed).toHaveBeenCalledTimes(1);
         expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({defaultContainer: previousContainer}));
 
@@ -154,6 +155,7 @@ describe("settingsDialog", () => {
         await flushMicrotasks();
 
         expect(store.get().showHiddenDocs).toBe(previousHidden);
+        expect(showHiddenToggle.checked).toBe(previousHidden);
     });
 
     it("shows the independent window option only when supported or already selected", async () => {

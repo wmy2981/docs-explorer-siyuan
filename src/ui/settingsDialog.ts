@@ -1,4 +1,5 @@
-import {Dialog, Setting, getFrontend, openWindow, type Plugin} from "siyuan";
+import {Dialog, Setting, type Plugin} from "siyuan";
+import {isOpenWindowSupported} from "../plugin/hostHelpers";
 import {
     DEFAULT_DOC_OPEN_MODES,
     DOC_OPEN_MODES,
@@ -33,10 +34,7 @@ export function formatI18n(template: string, vars?: Record<string, string | numb
 }
 
 function detectOpenWindowSupported(): boolean {
-    return (
-        typeof openWindow === "function"
-        && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
-    );
+    return isOpenWindowSupported();
 }
 
 const CONTAINER_GROUPS: ReadonlyArray<{mode: OpenContainerMode; titleKey: string}> = [
@@ -51,14 +49,18 @@ export function openDocOpenModesDialog(options: {
     i18n: I18nMap;
     onChanged: (next: PluginSettings) => void;
     openWindowSupported?: boolean;
+    onClosed?: () => void;
 }): Dialog {
-    const {store, i18n, onChanged} = options;
+    const {store, i18n, onChanged, onClosed} = options;
     const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
     const t = (key: string): string => i18n[key] || key;
 
     const dialog = new Dialog({
         title: t("settingDocOpenModesDialogTitle"),
         width: "560px",
+        destroyCallback: () => {
+            onClosed?.();
+        },
         content: `<div class="b3-dialog__content de-open-modes-dialog"></div>
 <div class="b3-dialog__action de-open-modes-dialog__action">
     <button type="button" class="b3-button b3-button--outline" data-action="reset"></button>
@@ -209,6 +211,11 @@ export function openDocOpenModesDialog(options: {
     return dialog;
 }
 
+export interface SettingsDialogHandle {
+    setting: Setting;
+    close: () => void;
+}
+
 /** 创建并打开思源原生 Setting 配置对话框。 */
 export function openExplorerSettingsDialog(options: {
     plugin: Plugin;
@@ -218,7 +225,7 @@ export function openExplorerSettingsDialog(options: {
     onResetSession?: () => Promise<void> | void;
     nativeWindowSupported?: boolean;
     openWindowSupported?: boolean;
-}): void {
+}): SettingsDialogHandle {
     const {plugin, store, i18n, onChanged, onResetSession} = options;
     const nativeWindowSupported = options.nativeWindowSupported ?? isNativeElectronWindowSupported();
     const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
@@ -228,23 +235,34 @@ export function openExplorerSettingsDialog(options: {
         width: "640px",
     });
 
+    let activeOpenModesDialog: Dialog | null = null;
+    const syncControlCallbacks: Array<(settings: PluginSettings) => void> = [];
+    const syncAllControls = (settings: PluginSettings): void => {
+        for (const sync of syncControlCallbacks) {
+            sync(settings);
+        }
+    };
+
     const savePatch = async (patch: Partial<PluginSettings>): Promise<void> => {
         try {
             const next = await store.update(patch);
             onChanged(next);
         } catch {
-            // 错误提示已在 SettingsHost 回调内处理，这里重新触发 UI 同步回滚
-            onChanged(store.get());
+            // 错误提示已在 SettingsHost 回调内处理，这里同步回滚对话框控件与宿主视图
+            const reverted = store.get();
+            syncAllControls(reverted);
+            onChanged(reverted);
         }
     };
 
     const createSelect = <T extends string>(
         choices: Array<{value: T; label: string}>,
-        currentValue: T,
+        readValue: (settings: PluginSettings) => T,
         onChange: (value: T) => void,
     ): HTMLSelectElement => {
         const select = doc.createElement("select");
         select.className = "b3-select de-setting-select";
+        const currentValue = readValue(store.get());
         for (const choice of choices) {
             const opt = doc.createElement("option");
             opt.value = choice.value;
@@ -257,16 +275,25 @@ export function openExplorerSettingsDialog(options: {
         select.addEventListener("change", () => {
             onChange(select.value as T);
         });
+        syncControlCallbacks.push((settings) => {
+            select.value = readValue(settings);
+        });
         return select;
     };
 
-    const createSwitch = (checked: boolean, onChange: (value: boolean) => void): HTMLInputElement => {
+    const createSwitch = (
+        readValue: (settings: PluginSettings) => boolean,
+        onChange: (value: boolean) => void,
+    ): HTMLInputElement => {
         const input = doc.createElement("input");
         input.type = "checkbox";
         input.className = "b3-switch fn__flex-center";
-        input.checked = checked;
+        input.checked = readValue(store.get());
         input.addEventListener("change", () => {
             onChange(input.checked);
+        });
+        syncControlCallbacks.push((settings) => {
+            input.checked = readValue(settings);
         });
         return input;
     };
@@ -286,7 +313,7 @@ export function openExplorerSettingsDialog(options: {
             }
             return createSelect<OpenContainerMode>(
                 choices,
-                current.defaultContainer,
+                (s) => s.defaultContainer,
                 (val) => void savePatch({defaultContainer: val}),
             );
         },
@@ -301,7 +328,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "left", label: t("settingTopBarLeft")},
                     {value: "right", label: t("settingTopBarRight")},
                 ],
-                current.topBarPosition,
+                (s) => s.topBarPosition,
                 (val) => void savePatch({topBarPosition: val}),
             ),
     });
@@ -315,7 +342,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "home", label: t("home")},
                     {value: "workspace", label: t("thisWorkspace")},
                 ],
-                current.defaultStartLocation,
+                (s) => s.defaultStartLocation,
                 (val) => void savePatch({defaultStartLocation: val}),
             ),
     });
@@ -324,7 +351,7 @@ export function openExplorerSettingsDialog(options: {
         title: t("settingRememberSessionTitle"),
         description: t("settingRememberSessionDesc"),
         createActionElement: () =>
-            createSwitch(current.rememberSession, (val) => void savePatch({rememberSession: val})),
+            createSwitch((s) => s.rememberSession, (val) => void savePatch({rememberSession: val})),
     });
 
     if (onResetSession) {
@@ -353,35 +380,35 @@ export function openExplorerSettingsDialog(options: {
         title: t("settingShowTabBarTitle"),
         description: t("settingShowTabBarDesc"),
         createActionElement: () =>
-            createSwitch(current.showTabBar, (val) => void savePatch({showTabBar: val})),
+            createSwitch((s) => s.showTabBar, (val) => void savePatch({showTabBar: val})),
     });
 
     setting.addItem({
         title: t("settingShowNavPaneTitle"),
         description: t("settingShowNavPaneDesc"),
         createActionElement: () =>
-            createSwitch(current.showNavPane, (val) => void savePatch({showNavPane: val})),
+            createSwitch((s) => s.showNavPane, (val) => void savePatch({showNavPane: val})),
     });
 
     setting.addItem({
         title: t("settingShowDetailsPaneTitle"),
         description: t("settingShowDetailsPaneDesc"),
         createActionElement: () =>
-            createSwitch(current.showDetailsPane, (val) => void savePatch({showDetailsPane: val})),
+            createSwitch((s) => s.showDetailsPane, (val) => void savePatch({showDetailsPane: val})),
     });
 
     setting.addItem({
         title: t("settingShowStatusBarTitle"),
         description: t("settingShowStatusBarDesc"),
         createActionElement: () =>
-            createSwitch(current.showStatusBar, (val) => void savePatch({showStatusBar: val})),
+            createSwitch((s) => s.showStatusBar, (val) => void savePatch({showStatusBar: val})),
     });
 
     setting.addItem({
         title: t("settingShowRowActionsTitle"),
         description: t("settingShowRowActionsDesc"),
         createActionElement: () =>
-            createSwitch(current.showRowQuickActions, (val) => void savePatch({showRowQuickActions: val})),
+            createSwitch((s) => s.showRowQuickActions, (val) => void savePatch({showRowQuickActions: val})),
     });
 
     setting.addItem({
@@ -393,7 +420,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "enter-folder", label: t("settingDoubleClickEnter")},
                     {value: "open-doc", label: t("settingDoubleClickOpen")},
                 ],
-                current.doubleClickMode,
+                (s) => s.doubleClickMode,
                 (val) => void savePatch({doubleClickMode: val}),
             ),
     });
@@ -407,12 +434,22 @@ export function openExplorerSettingsDialog(options: {
             btn.className = "b3-button b3-button--outline b3-button--focus-visible de-setting-btn";
             btn.textContent = t("settingDocOpenModesBtn");
             btn.addEventListener("click", () => {
-                openDocOpenModesDialog({
+                if (activeOpenModesDialog) {
+                    activeOpenModesDialog.destroy();
+                    activeOpenModesDialog = null;
+                }
+                const dlg = openDocOpenModesDialog({
                     store,
                     i18n,
                     onChanged,
                     openWindowSupported,
+                    onClosed: () => {
+                        if (activeOpenModesDialog === dlg) {
+                            activeOpenModesDialog = null;
+                        }
+                    },
                 });
+                activeOpenModesDialog = dlg;
             });
             return btn;
         },
@@ -422,7 +459,7 @@ export function openExplorerSettingsDialog(options: {
         title: t("settingCloseDialogOnOpenTitle"),
         description: t("settingCloseDialogOnOpenDesc"),
         createActionElement: () =>
-            createSwitch(current.closeDialogOnOpen, (val) => void savePatch({closeDialogOnOpen: val})),
+            createSwitch((s) => s.closeDialogOnOpen, (val) => void savePatch({closeDialogOnOpen: val})),
     });
 
     setting.addItem({
@@ -434,7 +471,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "recursive", label: t("settingSearchModeRecursiveOption")},
                     {value: "local", label: t("settingSearchModeLocalOption")},
                 ],
-                current.defaultSearchRecursive ? "recursive" : "local",
+                (s) => (s.defaultSearchRecursive ? "recursive" : "local"),
                 (val) => void savePatch({defaultSearchRecursive: val === "recursive"}),
             ),
     });
@@ -454,7 +491,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "tiles", label: t("viewTiles")},
                     {value: "content", label: t("viewContent")},
                 ],
-                current.defaultViewMode,
+                (s) => s.defaultViewMode,
                 (val) => void savePatch({defaultViewMode: val}),
             ),
     });
@@ -463,7 +500,7 @@ export function openExplorerSettingsDialog(options: {
         title: t("settingCompactModeTitle"),
         description: t("settingCompactModeDesc"),
         createActionElement: () =>
-            createSwitch(current.compactMode, (val) => void savePatch({compactMode: val})),
+            createSwitch((s) => s.compactMode, (val) => void savePatch({compactMode: val})),
     });
 
     setting.addItem({
@@ -479,7 +516,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "size", label: t("sortFieldSize")},
                     {value: "subFileCount", label: t("sortFieldSubFileCount")},
                 ],
-                current.defaultSortField,
+                (s) => s.defaultSortField,
                 (val) => void savePatch({defaultSortField: val}),
             ),
     });
@@ -493,7 +530,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "asc", label: t("sortAsc")},
                     {value: "desc", label: t("sortDesc")},
                 ],
-                current.defaultSortOrder,
+                (s) => s.defaultSortOrder,
                 (val) => void savePatch({defaultSortOrder: val}),
             ),
     });
@@ -508,7 +545,7 @@ export function openExplorerSettingsDialog(options: {
                     {value: "kind", label: t("groupKind")},
                     {value: "mtime", label: t("groupMtime")},
                 ],
-                current.defaultGroupBy,
+                (s) => s.defaultGroupBy,
                 (val) => void savePatch({defaultGroupBy: val}),
             ),
     });
@@ -517,14 +554,14 @@ export function openExplorerSettingsDialog(options: {
         title: t("settingFoldersFirstTitle"),
         description: t("settingFoldersFirstDesc"),
         createActionElement: () =>
-            createSwitch(current.foldersFirst, (val) => void savePatch({foldersFirst: val})),
+            createSwitch((s) => s.foldersFirst, (val) => void savePatch({foldersFirst: val})),
     });
 
     setting.addItem({
         title: t("settingShowHiddenTitle"),
         description: t("settingShowHiddenDesc"),
         createActionElement: () =>
-            createSwitch(current.showHiddenDocs, (val) => void savePatch({showHiddenDocs: val})),
+            createSwitch((s) => s.showHiddenDocs, (val) => void savePatch({showHiddenDocs: val})),
     });
 
     setting.addItem({
@@ -544,9 +581,27 @@ export function openExplorerSettingsDialog(options: {
                 input.value = String(clamped);
                 void savePatch({recentLimit: clamped});
             });
+            syncControlCallbacks.push((settings) => {
+                input.value = String(settings.recentLimit);
+            });
             return input;
         },
     });
 
     setting.open(plugin.displayName || t("pluginTitle"));
+    return {
+        setting,
+        close: () => {
+            if (activeOpenModesDialog) {
+                activeOpenModesDialog.destroy();
+                activeOpenModesDialog = null;
+            }
+            const settingWithDialog = setting as Setting & {dialog?: Dialog; close?: () => void};
+            if (typeof settingWithDialog.close === "function") {
+                settingWithDialog.close();
+            } else {
+                settingWithDialog.dialog?.destroy?.();
+            }
+        },
+    };
 }

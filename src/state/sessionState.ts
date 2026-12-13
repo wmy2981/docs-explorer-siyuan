@@ -16,6 +16,22 @@ export const SESSION_STORAGE_KEY = "session.json";
 const MAX_SAVED_TABS = 20;
 const MAX_SAVED_HISTORY = 30;
 const SAVE_DEBOUNCE_MS = 350;
+const SESSION_IO_TIMEOUT_MS = 10_000;
+
+function withSessionTimeout<T>(promise: Promise<T>, label: string, timeoutMs = SESSION_IO_TIMEOUT_MS): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    });
+}
 
 const VALID_VIEW_MODES = new Set<ViewMode>([
     "details",
@@ -273,8 +289,9 @@ export class SessionStore {
     }
 
     public async load(): Promise<ExplorerSessionState | null> {
+        await this.writeQueue;
         delete this.host.data[SESSION_STORAGE_KEY];
-        const raw = await this.host.loadData(SESSION_STORAGE_KEY);
+        const raw = await withSessionTimeout(this.host.loadData(SESSION_STORAGE_KEY), "session loadData");
         const normalized = normalizeSessionState(raw);
         this.current = normalized;
         return this.get();
@@ -310,7 +327,7 @@ export class SessionStore {
         this.writeQueue = this.writeQueue
             .then(async () => {
                 try {
-                    await this.host.saveData(SESSION_STORAGE_KEY, snapshot);
+                    await withSessionTimeout(this.host.saveData(SESSION_STORAGE_KEY, snapshot), "session saveData");
                 } catch (error) {
                     logger.warn("Failed to persist explorer session state:", error);
                 }
@@ -329,7 +346,7 @@ export class SessionStore {
         this.writeQueue = this.writeQueue
             .then(async () => {
                 try {
-                    await this.host.saveData(SESSION_STORAGE_KEY, {});
+                    await withSessionTimeout(this.host.saveData(SESSION_STORAGE_KEY, {}), "session clear saveData");
                 } catch (error) {
                     logger.warn("Failed to clear explorer session state:", error);
                 }

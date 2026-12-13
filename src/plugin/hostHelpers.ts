@@ -80,9 +80,26 @@ export function ensureHostFileTreeDockOpen(doc: Document): void {
     }
 }
 
+/** 判断当前宿主是否支持思源 `openWindow`（兼容排查平板桌面模式非 Electron 壳与移动端）。 */
+export function isOpenWindowSupported(win: Window | null = typeof window !== "undefined" ? window : null): boolean {
+    if (typeof openWindow !== "function") {
+        return false;
+    }
+    if (typeof getFrontend === "function") {
+        const frontend = getFrontend();
+        if (frontend !== "desktop" && frontend !== "desktop-window") {
+            return false;
+        }
+    }
+    const ua = win?.navigator?.userAgent || "";
+    if (/SiYuan\//i.test(ua) && !/Electron/i.test(ua)) {
+        return false;
+    }
+    return true;
+}
+
 export function openDocInHost(app: App, docId: string, mode: DocOpenMode): DocOpenMode {
-    const canOpenWin = typeof openWindow === "function"
-        && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop");
+    const canOpenWin = isOpenWindowSupported();
     const effectiveMode = resolveEffectiveDocOpenMode(mode, canOpenWin);
     if (effectiveMode === "new-window") {
         openWindow({doc: {id: docId}});
