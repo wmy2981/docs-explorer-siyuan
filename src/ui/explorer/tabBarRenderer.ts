@@ -384,6 +384,8 @@ export function renderTabBar(ctx: ExplorerContext): void {
 
     const tabsStrip = ctx.doc.createElement("div");
     tabsStrip.className = "de-tabbar__strip";
+    let addBtn: HTMLButtonElement | null = null;
+    let activeTabEl: HTMLElement | null = null;
 
     if (showTabs) {
         const missingDocIds: string[] = [];
@@ -393,6 +395,9 @@ export function renderTabBar(ctx: ExplorerContext): void {
             const tabEl = ctx.doc.createElement("div");
             tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}${isEntering ? " de-tabbar__tab--enter" : ""}`;
             tabEl.title = ctx.getTabTitle(tab);
+            if (isActive) {
+                activeTabEl = tabEl;
+            }
 
             const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
             const titleEl = ctx.doc.createElement("span");
@@ -434,7 +439,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
         }
         ctx.lastAddedTabId = null;
 
-        const addBtn = ctx.doc.createElement("button");
+        addBtn = ctx.doc.createElement("button");
         addBtn.type = "button";
         addBtn.className = "de-tabbar__add";
         addBtn.title = ctx.t("newTab");
@@ -443,7 +448,20 @@ export function renderTabBar(ctx: ExplorerContext): void {
         addBtn.addEventListener("click", () => {
             ctx.openNewExplorerTab(ctx.getDefaultLocation());
         });
-        tabsStrip.appendChild(addBtn);
+        tabsStrip.addEventListener(
+            "wheel",
+            (ev) => {
+                if (tabsStrip.scrollWidth <= tabsStrip.clientWidth) {
+                    return;
+                }
+                const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+                if (delta !== 0) {
+                    ev.preventDefault();
+                    tabsStrip.scrollLeft += delta;
+                }
+            },
+            {passive: false},
+        );
         hydrateMissingTabDocIcons(ctx, missingDocIds);
     } else {
         const titleLabel = ctx.doc.createElement("div");
@@ -456,6 +474,9 @@ export function renderTabBar(ctx: ExplorerContext): void {
     }
 
     ctx.tabbarEl.appendChild(tabsStrip);
+    if (addBtn) {
+        ctx.tabbarEl.appendChild(addBtn);
+    }
 
     // 弹性空白拖动手柄：浮窗模式使用思源 resize__move，独立原生窗口使用 -webkit-app-region: drag
     const dragSpacer = ctx.doc.createElement("div");
@@ -556,6 +577,8 @@ export function renderTabBar(ctx: ExplorerContext): void {
         overlaySpacer.className = "de-tabbar__overlay-spacer";
         ctx.tabbarEl.appendChild(overlaySpacer);
     }
+
+    activeTabEl?.scrollIntoView?.({block: "nearest", inline: "nearest"});
 }
 
 export function openNewExplorerTab(ctx: ExplorerContext, location: ExplorerLocation): void {
