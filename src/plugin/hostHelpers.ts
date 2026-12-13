@@ -30,6 +30,7 @@ export const FILETREE_WS_CMDS = new Set([
 
 export interface SiyuanDockLike {
     data?: Record<string, unknown>;
+    elements?: Array<HTMLElement | null | undefined>;
     toggleModel?: (type: string, show?: boolean, close?: boolean) => void;
     togglePanel?: (visible?: boolean) => void;
     showDock?: (reset?: boolean) => void;
@@ -65,16 +66,24 @@ export function ensureHostFileTreeDockOpen(doc: Document): void {
     try {
         const win = doc.defaultView as (Window & SiyuanGlobalWindow) | null;
         const layout = win?.siyuan?.layout;
-        const dock = [layout?.leftDock, layout?.rightDock, layout?.bottomDock].find((item) => item?.data?.file);
+        const docks = [layout?.leftDock, layout?.rightDock, layout?.bottomDock];
+        const dockItem = doc.querySelector<HTMLElement>('.dock__item[data-type="file"]');
+        const dock =
+            docks.find((item) => item?.data?.file)
+            ?? docks.find((item) => Boolean(dockItem && item?.elements?.some((el) => el?.contains(dockItem))))
+            ?? layout?.leftDock;
         if (!dock) {
             return;
         }
-        const dockItem = doc.querySelector<HTMLElement>('.dock__item[data-type="file"]');
-        if (dockItem && !dockItem.classList.contains("dock__item--active")) {
-            dock.toggleModel?.("file", false, false);
+        const isActive = Boolean(dockItem?.classList.contains("dock__item--active"));
+        if (!isActive && typeof dock.toggleModel === "function") {
+            // 与思源原生定位保持一致：使用 toggleModel("file", true) 激活并展开文档树，
+            // 严禁调用 showDock(true)，否则新版思源固定侧栏会被强行写入 translateX 与 zIndex 导致 DOM 错位。
+            dock.toggleModel("file", true);
+            return;
         }
         dock.togglePanel?.(true);
-        dock.showDock?.(true);
+        dock.showDock?.(false);
     } catch (error) {
         logger.warn("Failed to open main file tree dock:", error);
     }

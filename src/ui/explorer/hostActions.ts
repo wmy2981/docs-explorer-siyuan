@@ -8,7 +8,7 @@ import {
     showMessage,
 } from "siyuan";
 import * as api from "../../api/siyuanApi";
-import {isOpenWindowSupported} from "../../plugin/hostHelpers";
+import {ensureHostFileTreeDockOpen, isOpenWindowSupported} from "../../plugin/hostHelpers";
 import {getDocOpenModeMeta, resolveEffectiveDocOpenMode} from "../../state/settings";
 import type {
     DocOpenMode,
@@ -20,7 +20,6 @@ import type {
     ViewMode,
 } from "../../types";
 import {copyPlainText, formatFullHPath, normalizeDocPath} from "../../utils/format";
-import {logger} from "../../utils/logger";
 import type {
     ContextMenuActions,
     CopyTextFormat,
@@ -39,7 +38,7 @@ import {
     setNotebooksSortModeAction,
 } from "./nativeDocTreeActions";
 import {openConfirmDialog, openNotebookPropertiesDialog, openSafeInputDialog} from "./notebookOperations";
-import {HELP_NOTEBOOK_IDS, type SiyuanLayoutWindow} from "./types";
+import {HELP_NOTEBOOK_IDS} from "./types";
 
 function isEntryEncrypted(ctx: ExplorerContext, entry: ExplorerEntry): boolean {
     if (entry.encrypted) {
@@ -53,40 +52,13 @@ export async function revealInDocTree(ctx: ExplorerContext, id: string): Promise
         await ctx.onRevealInDocTree(id);
         return;
     }
-    ensureFileTreeDockOpen(ctx);
-    try {
-        if (typeof expandDocTree === "function") {
-            await expandDocTree({id, isSetCurrent: true});
-        }
-    } finally {
-        if (ctx.mode === "dialog") {
-            ctx.onRequestClose?.();
-        }
+    // 弹窗模式先关闭浮窗，避免 .b3-dialog 遮挡文档树或在浮动侧栏模式下阻断 showDock
+    if (ctx.mode === "dialog") {
+        ctx.onRequestClose?.();
     }
-}
-
-/** 文档树停靠栏被收起或不是当前停靠页时，按思源原生逻辑展开（不会收起已展开的文档树）。 */
-
-function ensureFileTreeDockOpen(ctx: ExplorerContext): void {
-    try {
-        const win = ctx.doc.defaultView as (Window & SiyuanLayoutWindow) | null;
-        const layout = win?.siyuan?.layout;
-        const dock = [layout?.leftDock, layout?.rightDock, layout?.bottomDock].find(
-            (item) => item?.data?.file,
-        );
-        if (!dock) {
-            return;
-        }
-        const dockItem = ctx.doc.querySelector<HTMLElement>('.dock__item[data-type="file"]');
-        if (dockItem && !dockItem.classList.contains("dock__item--active")) {
-            // 文档树不是当前停靠页：按原生逻辑激活并展开，避免对已激活项调用 toggle 反而收起
-            dock.toggleModel?.("file", false, false);
-        }
-        // 面板被手动收起或浮窗未浮出时恢复显示
-        dock.togglePanel?.(true);
-        dock.showDock?.(true);
-    } catch (error) {
-        logger.warn("File tree dock reveal failed:", error);
+    ensureHostFileTreeDockOpen(ctx.doc);
+    if (typeof expandDocTree === "function") {
+        await expandDocTree({id, isSetCurrent: true});
     }
 }
 

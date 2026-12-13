@@ -700,22 +700,24 @@ describe("ExplorerWindow user interaction flows", () => {
                 container.querySelectorAll<HTMLButtonElement>('.de-selectable[data-entry-id="d-leaf"] .de-row-actions__btn'),
             ).find((btn) => btn.title === en.locateInFileTree)!;
 
-            // 文档树停靠页未激活：激活并展开，然后正常定位、关闭对话框
+            // 文档树停靠页未激活：通过 toggleModel("file", true) 激活并展开，绝不调用 showDock(true) 破坏固定侧栏布局
             revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
             await flushAsync(20);
-            expect(toggleModel).toHaveBeenCalledWith("file", false, false);
-            expect(togglePanel).toHaveBeenCalledWith(true);
-            expect(showDock).toHaveBeenCalledWith(true);
+            expect(toggleModel).toHaveBeenCalledWith("file", true);
+            expect(showDock).not.toHaveBeenCalledWith(true);
             expect(expandDocTree).toHaveBeenCalledWith({id: "d-leaf", isSetCurrent: true});
             expect(onRequestClose).toHaveBeenCalledTimes(1);
 
-            // 文档树已激活时再次定位，不能把它收起
+            // 文档树已激活时再次定位：不能收起，也不能传 showDock(true) 强制偏移固定侧栏
             dockItem.classList.add("dock__item--active");
             toggleModel.mockClear();
+            showDock.mockClear();
             revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
             await flushAsync(20);
             expect(toggleModel).not.toHaveBeenCalled();
             expect(togglePanel).toHaveBeenCalledWith(true);
+            expect(showDock).toHaveBeenCalledWith(false);
+            expect(showDock).not.toHaveBeenCalledWith(true);
         } finally {
             dockBar.remove();
             win.siyuan = previousSiyuan;
