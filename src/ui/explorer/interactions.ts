@@ -1,5 +1,5 @@
 import {showMessage} from "siyuan";
-import {computeRangeSelection, isInvalidMoveTarget} from "../../state/explorerLogic";
+import {computeRangeSelection, getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
 import {clampPaneWidth} from "../../state/touchLogic";
 import type {ExplorerEntry, ExplorerTabState} from "../../types";
 import {showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
@@ -274,7 +274,7 @@ export function moveSelectionByDelta(ctx: ExplorerContext, delta: number, extend
     if (ordered.length === 0) {
         return;
     }
-    const ids = ordered.map((item) => item.id);
+    const ids = ordered.map(getEntrySelectionKey);
     const currentId = tab.selectedIds[tab.selectedIds.length - 1];
     const currentIdx = currentId ? ids.indexOf(currentId) : -1;
     const nextIdx =
@@ -303,7 +303,7 @@ export function moveSelectionToEdge(ctx: ExplorerContext, edge: "first" | "last"
     if (ordered.length === 0) {
         return;
     }
-    const ids = ordered.map((item) => item.id);
+    const ids = ordered.map(getEntrySelectionKey);
     const targetId = edge === "first" ? ids[0] : ids[ids.length - 1];
     if (extend && tab.selectionAnchorId) {
         tab.selectedIds = computeRangeSelection(ids, tab.selectionAnchorId, targetId);
@@ -321,7 +321,7 @@ export function moveSelectionToEdge(ctx: ExplorerContext, edge: "first" | "last"
 export function scrollEntryIntoView(ctx: ExplorerContext, entryId: string): void {
     const rows = ctx.mainEl.querySelectorAll<HTMLElement>(".de-selectable");
     for (const el of rows) {
-        if (el.dataset.entryId === entryId) {
+        if (el.dataset.selectionKey === entryId || el.dataset.entryId === entryId) {
             el.scrollIntoView({block: "nearest"});
             break;
         }
@@ -329,13 +329,14 @@ export function scrollEntryIntoView(ctx: ExplorerContext, entryId: string): void
 }
 
 export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, entry: ExplorerEntry): void {
+    const selectionKey = getEntrySelectionKey(entry);
     el.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (Date.now() < ctx.suppressNextClickUntil) {
             ev.preventDefault();
             return;
         }
-        if (ctx.renamingId && ctx.renamingId !== entry.id) {
+        if (ctx.renamingId && ctx.renamingId !== selectionKey) {
             return;
         }
         ctx.handleEntryClick(entry, ev);
@@ -371,9 +372,9 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
         ev.preventDefault();
         ev.stopPropagation();
         const tab = ctx.getActiveTab();
-        if (!tab.selectedIds.includes(entry.id)) {
-            tab.selectedIds = [entry.id];
-            tab.selectionAnchorId = entry.id;
+        if (!tab.selectedIds.includes(selectionKey)) {
+            tab.selectedIds = [selectionKey];
+            tab.selectionAnchorId = selectionKey;
             ctx.syncSelectionClasses();
             ctx.renderCommandBar();
             ctx.renderStatusBar();
@@ -390,17 +391,17 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
 
     // HTML5 拖拽移动（仅对文档开放，原地重命名期间禁用以免干扰划词）
     if (entry.kind === "doc") {
-        el.draggable = ctx.renamingId !== entry.id;
+        el.draggable = ctx.renamingId !== selectionKey;
         el.addEventListener("dragstart", (ev) => {
             const target = ev.target as HTMLElement | null;
-            if (ctx.renamingId === entry.id || target?.closest(".de-rename-input, input, textarea")) {
+            if (ctx.renamingId === selectionKey || target?.closest(".de-rename-input, input, textarea")) {
                 ev.preventDefault();
                 return;
             }
             const tab = ctx.getActiveTab();
-            if (!tab.selectedIds.includes(entry.id)) {
-                tab.selectedIds = [entry.id];
-                tab.selectionAnchorId = entry.id;
+            if (!tab.selectedIds.includes(selectionKey)) {
+                tab.selectedIds = [selectionKey];
+                tab.selectionAnchorId = selectionKey;
             }
             const selectedDocs = ctx.getSelectedEntries().filter((item) => item.kind === "doc");
             ctx.dragSelectionIds = selectedDocs.map((item) => item.id);
@@ -490,8 +491,23 @@ export function clearDropHighlights(ctx: ExplorerContext): void {
 export function resolveEntriesByIds(ctx: ExplorerContext, ids: string[]): ExplorerEntry[] {
     const tab = ctx.getActiveTab();
     const visible = ctx.getAllVisibleEntries(tab);
-    const map = new Map(visible.map((item) => [item.id, item]));
-    return ids.map((id) => map.get(id)).filter((item): item is ExplorerEntry => Boolean(item));
+    const byKey = new Map(visible.map((item) => [getEntrySelectionKey(item), item]));
+    const byId = new Map<string, ExplorerEntry>();
+    for (const item of visible) {
+        if (!byId.has(item.id)) {
+            byId.set(item.id, item);
+        }
+    }
+    const seen = new Set<string>();
+    const result: ExplorerEntry[] = [];
+    for (const id of ids) {
+        const entry = byKey.get(id) ?? byId.get(id);
+        if (entry && !seen.has(entry.id)) {
+            seen.add(entry.id);
+            result.push(entry);
+        }
+    }
+    return result;
 }
 
 export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTMLElement, tab: ExplorerTabState): void {
@@ -576,9 +592,9 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
                     || rect.bottom < top
                     || rect.top > top + height
                 );
-                const entryId = itemEl.dataset.entryId;
-                if (intersects && entryId) {
-                    nextSet.add(entryId);
+                const entryKey = itemEl.dataset.selectionKey || itemEl.dataset.entryId;
+                if (intersects && entryKey) {
+                    nextSet.add(entryKey);
                 }
             });
             tab.selectedIds = [...nextSet];
@@ -624,24 +640,25 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
 
 export function handleEntryClick(ctx: ExplorerContext, entry: ExplorerEntry, event: MouseEvent): void {
     const tab = ctx.getActiveTab();
-    const orderedIds = ctx.getAllVisibleEntries(tab).map((e) => e.id);
+    const selectionKey = getEntrySelectionKey(entry);
+    const orderedIds = ctx.getAllVisibleEntries(tab).map(getEntrySelectionKey);
     const isCtrl = event.ctrlKey || event.metaKey || ctx.touchMultiSelectMode;
 
     if (event.shiftKey) {
-        tab.selectedIds = computeRangeSelection(orderedIds, tab.selectionAnchorId, entry.id);
+        tab.selectedIds = computeRangeSelection(orderedIds, tab.selectionAnchorId, selectionKey);
         if (!tab.selectionAnchorId) {
-            tab.selectionAnchorId = entry.id;
+            tab.selectionAnchorId = selectionKey;
         }
     } else if (isCtrl) {
-        if (tab.selectedIds.includes(entry.id)) {
-            tab.selectedIds = tab.selectedIds.filter((id) => id !== entry.id);
+        if (tab.selectedIds.includes(selectionKey)) {
+            tab.selectedIds = tab.selectedIds.filter((id) => id !== selectionKey);
         } else {
-            tab.selectedIds = [...tab.selectedIds, entry.id];
+            tab.selectedIds = [...tab.selectedIds, selectionKey];
         }
-        tab.selectionAnchorId = entry.id;
+        tab.selectionAnchorId = selectionKey;
     } else {
-        tab.selectedIds = [entry.id];
-        tab.selectionAnchorId = entry.id;
+        tab.selectedIds = [selectionKey];
+        tab.selectionAnchorId = selectionKey;
     }
 
     ctx.syncSelectionClasses();
@@ -683,8 +700,8 @@ export function handleEntryDoubleClick(ctx: ExplorerContext, entry: ExplorerEntr
 export function selectAll(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
     const ordered = ctx.getAllVisibleEntries(tab);
-    tab.selectedIds = ordered.map((e) => e.id);
-    tab.selectionAnchorId = ordered[0]?.id ?? null;
+    tab.selectedIds = ordered.map(getEntrySelectionKey);
+    tab.selectionAnchorId = tab.selectedIds[0] ?? null;
     ctx.syncSelectionClasses();
     ctx.renderCommandBar();
     ctx.renderStatusBar();
@@ -695,7 +712,9 @@ export function invertSelection(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
     const current = new Set(tab.selectedIds);
     const ordered = ctx.getAllVisibleEntries(tab);
-    tab.selectedIds = ordered.filter((e) => !current.has(e.id)).map((e) => e.id);
+    tab.selectedIds = ordered
+        .map(getEntrySelectionKey)
+        .filter((key) => !current.has(key));
     tab.selectionAnchorId = tab.selectedIds[0] ?? null;
     ctx.syncSelectionClasses();
     ctx.renderCommandBar();

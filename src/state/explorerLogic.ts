@@ -44,6 +44,11 @@ export interface LocationLabels {
 
 const COLLATOR = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
 
+/** 获取条目在当前视图内的唯一选区键（主页不同分区中的同一文档相互隔离）。 */
+export function getEntrySelectionKey(entry: Pick<ExplorerEntry, "id" | "selectionKey">): string {
+    return entry.selectionKey || entry.id;
+}
+
 /** 判断两个定位对象是否指向同一视图。 */
 export function isSameLocation(a: ExplorerLocation, b: ExplorerLocation): boolean {
     if (a.kind !== b.kind) {

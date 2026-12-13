@@ -1239,4 +1239,39 @@ describe("ExplorerWindow user interaction flows", () => {
         await flushAsync(40);
         expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).not.toBeNull();
     });
+
+    it("主页跨分区出现同一文档时，选中一个不会同时高亮另一个", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            initialLocation: {kind: "home"},
+            settingsPatch: {
+                pinnedItems: [
+                    {
+                        kind: "doc",
+                        id: "d-leaf",
+                        notebookId: "nb-1",
+                        notebookName: "Notes",
+                        name: "LeafNote",
+                        path: "/d-leaf.sy",
+                        hPath: "/LeafNote",
+                        icon: "1f4c4",
+                    },
+                ],
+            },
+        });
+        activeExplorers.push(explorer);
+
+        const duplicatedRows = Array.from(
+            container.querySelectorAll<HTMLElement>('.de-home-row[data-entry-id="d-leaf"]'),
+        );
+        expect(duplicatedRows).toHaveLength(2);
+
+        duplicatedRows[0].click();
+        await flushAsync(20);
+
+        const selectedRows = container.querySelectorAll<HTMLElement>(".de-home-row.is-selected");
+        expect(selectedRows).toHaveLength(1);
+        expect(selectedRows[0]).toBe(duplicatedRows[0]);
+        expect(duplicatedRows[1].classList.contains("is-selected")).toBe(false);
+    });
 });

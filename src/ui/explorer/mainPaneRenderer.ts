@@ -1,6 +1,7 @@
 import {showMessage} from "siyuan";
 import {
     filterEntriesLocal,
+    getEntrySelectionKey,
     groupEntries,
     sortEntries,
 } from "../../state/explorerLogic";
@@ -232,11 +233,13 @@ function renderHomeContent(ctx: ExplorerContext, container: HTMLElement, tab: Ex
 }
 
 function createHomeDocRow(ctx: ExplorerContext, entry: ExplorerEntry, tab: ExplorerTabState): HTMLElement {
-    const isSelected = tab.selectedIds.includes(entry.id);
+    const selectionKey = getEntrySelectionKey(entry);
+    const isSelected = tab.selectedIds.includes(selectionKey);
     const isCut = ctx.isEntryCut(entry);
     const row = ctx.doc.createElement("div");
     row.className = `de-home-row de-selectable${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
     row.dataset.entryId = entry.id;
+    row.dataset.selectionKey = selectionKey;
 
     row.appendChild(
         renderFileTreeIconElement(
@@ -475,11 +478,13 @@ function renderDetailsTable(ctx: ExplorerContext,
             table.appendChild(createGroupHeader(ctx, group.label, group.entries.length));
         }
         for (const entry of group.entries) {
-            const isSelected = tab.selectedIds.includes(entry.id);
+            const selectionKey = getEntrySelectionKey(entry);
+            const isSelected = tab.selectedIds.includes(selectionKey);
             const isCut = ctx.isEntryCut(entry);
             const row = ctx.doc.createElement("div");
             row.className = `de-details-table__row de-selectable${isSearch ? " has-path-col" : ""}${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
             row.dataset.entryId = entry.id;
+            row.dataset.selectionKey = selectionKey;
 
             // 名称列（支持原地重命名 + 悬停快捷操作）
             const nameCell = ctx.doc.createElement("div");
@@ -551,11 +556,13 @@ function renderGridOrListView(ctx: ExplorerContext,
 }
 
 function createItemCard(ctx: ExplorerContext, entry: ExplorerEntry, viewMode: ViewMode, tab: ExplorerTabState): HTMLElement {
-    const isSelected = tab.selectedIds.includes(entry.id);
+    const selectionKey = getEntrySelectionKey(entry);
+    const isSelected = tab.selectedIds.includes(selectionKey);
     const isCut = ctx.isEntryCut(entry);
     const card = ctx.doc.createElement("div");
     card.className = `de-card de-card--${viewMode} de-selectable${isSelected ? " is-selected" : ""}${isCut ? " is-cut" : ""}`;
     card.dataset.entryId = entry.id;
+    card.dataset.selectionKey = selectionKey;
 
     const iconWrap = renderFileTreeIconElement(
         ctx.doc,
@@ -624,7 +631,7 @@ function createGroupHeader(ctx: ExplorerContext, label: string, count: number): 
 }
 
 function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, className = "de-item-name"): HTMLElement {
-    if (ctx.renamingId === entry.id && !ctx.renamingRendered) {
+    if (ctx.renamingId === getEntrySelectionKey(entry) && !ctx.renamingRendered) {
         ctx.renamingRendered = true;
         const input = ctx.doc.createElement("input");
         input.type = "text";
@@ -744,7 +751,7 @@ export function syncSelectionClasses(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
     const selected = new Set(tab.selectedIds);
     ctx.mainEl.querySelectorAll<HTMLElement>(".de-selectable").forEach((el) => {
-        const id = el.dataset.entryId || "";
-        el.classList.toggle("is-selected", selected.has(id));
+        const key = el.dataset.selectionKey || el.dataset.entryId || "";
+        el.classList.toggle("is-selected", selected.has(key));
     });
 }

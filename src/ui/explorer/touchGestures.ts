@@ -1,5 +1,5 @@
 import {showMessage} from "siyuan";
-import {isInvalidMoveTarget} from "../../state/explorerLogic";
+import {getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
 import {
     computeAutoScrollDelta,
     isDoubleTapMatch,
@@ -36,9 +36,10 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
             ctx.doc.addEventListener("pointerup", restore, true);
             ctx.doc.addEventListener("pointercancel", restore, true);
         } else if (!isTouch && draggableRow && draggableRow.dataset.entryKind !== "notebook") {
-            const entry = ctx.resolveEntriesByIds([draggableRow.dataset.entryId || ""])[0];
+            const key = draggableRow.dataset.selectionKey || draggableRow.dataset.entryId || "";
+            const entry = ctx.resolveEntriesByIds([key])[0];
             if (entry?.kind === "doc") {
-                draggableRow.draggable = ctx.renamingId !== entry.id;
+                draggableRow.draggable = ctx.renamingId !== getEntrySelectionKey(entry);
             }
         }
     };
@@ -274,9 +275,10 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
             return;
         }
         const tab = ctx.getActiveTab();
-        if (!tab.selectedIds.includes(s.entry.id)) {
-            tab.selectedIds = [s.entry.id];
-            tab.selectionAnchorId = s.entry.id;
+        const selectionKey = getEntrySelectionKey(s.entry);
+        if (!tab.selectedIds.includes(selectionKey)) {
+            tab.selectedIds = [selectionKey];
+            tab.selectionAnchorId = selectionKey;
             ctx.syncSelectionClasses();
             ctx.renderCommandBar();
             ctx.renderStatusBar();
@@ -300,9 +302,10 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
     const openContextMenuAt = (kind: "entry" | "nav" | "blank", entry: ExplorerEntry | undefined, x: number, y: number): void => {
         if (kind === "entry" && entry) {
             const tab = ctx.getActiveTab();
-            if (!tab.selectedIds.includes(entry.id)) {
-                tab.selectedIds = [entry.id];
-                tab.selectionAnchorId = entry.id;
+            const selectionKey = getEntrySelectionKey(entry);
+            if (!tab.selectedIds.includes(selectionKey)) {
+                tab.selectedIds = [selectionKey];
+                tab.selectionAnchorId = selectionKey;
                 ctx.syncSelectionClasses();
                 ctx.renderCommandBar();
                 ctx.renderStatusBar();
@@ -366,8 +369,9 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         let entry: ExplorerEntry | undefined;
         let sourceEl: HTMLElement | undefined;
 
-        if (entryEl?.dataset.entryId) {
-            entry = ctx.resolveEntriesByIds([entryEl.dataset.entryId])[0];
+        if (entryEl?.dataset.selectionKey || entryEl?.dataset.entryId) {
+            const key = entryEl.dataset.selectionKey || entryEl.dataset.entryId || "";
+            entry = ctx.resolveEntriesByIds([key])[0];
             if (entry) {
                 kind = "entry";
                 sourceEl = entryEl;
@@ -570,7 +574,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         // 常规轻点主区条目：识别触屏双击打开/进入文件夹
         if (!s.yieldedToScroll && !s.longPressCompleted && s.kind === "entry" && s.entry && !ctx.touchMultiSelectMode) {
             const nextTap: TapRecord = {
-                id: s.entry.id,
+                id: getEntrySelectionKey(s.entry),
                 time: Date.now(),
                 x: touch.clientX,
                 y: touch.clientY,

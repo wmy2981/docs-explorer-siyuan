@@ -1,6 +1,6 @@
 import {Dialog, openEmoji, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
-import {isInvalidMoveTarget} from "../../state/explorerLogic";
+import {getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
@@ -120,7 +120,10 @@ export function startRename(ctx: ExplorerContext, entry: ExplorerEntry): void {
         showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3000, "error");
         return;
     }
-    const isVisibleInMain = ctx.getAllVisibleEntries(ctx.getActiveTab()).some((item) => item.id === entry.id);
+    const selectionKey = getEntrySelectionKey(entry);
+    const isVisibleInMain = ctx
+        .getAllVisibleEntries(ctx.getActiveTab())
+        .some((item) => getEntrySelectionKey(item) === selectionKey);
     if (!isVisibleInMain) {
         // 条目仅在左侧导航树可见、未在主区渲染时，改用输入弹窗重命名，避免 renamingId 悬空阻塞主区点击
         openSafeInputDialog(ctx, {
@@ -140,7 +143,7 @@ export function startRename(ctx: ExplorerContext, entry: ExplorerEntry): void {
         });
         return;
     }
-    ctx.renamingId = entry.id;
+    ctx.renamingId = selectionKey;
     ctx.renderMainPane();
 }
 

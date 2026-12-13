@@ -4,6 +4,7 @@ import {
     canGoBack,
     canGoForward,
     filterEntriesLocal,
+    getEntrySelectionKey,
     getLocationLabel,
     getParentLocation,
     pushTabHistory,
@@ -811,7 +812,7 @@ export class ExplorerWindow implements ExplorerContext {
         } finally {
             if (isCurrentRequest()) {
                 tab.loading = false;
-                const validIds = new Set(this.getAllVisibleEntries(tab).map((e) => e.id));
+                const validIds = new Set(this.getAllVisibleEntries(tab).map(getEntrySelectionKey));
                 tab.selectedIds = tab.selectedIds.filter((id) => validIds.has(id));
                 if (tab.selectionAnchorId && !validIds.has(tab.selectionAnchorId)) {
                     tab.selectionAnchorId = null;
@@ -882,6 +883,7 @@ export class ExplorerWindow implements ExplorerContext {
                 tags: [],
                 closed: pin.kind === "notebook" ? nb?.closed : false,
                 encrypted: pin.kind === "notebook" ? nb?.encrypted : false,
+                selectionKey: `quickAccess:${pin.id}`,
             };
         });
 
@@ -890,10 +892,17 @@ export class ExplorerWindow implements ExplorerContext {
             api.getRecentDocs(this.settings.recentLimit, this.notebookNames),
         ]);
 
+        const favorites = favoritesRes.status === "fulfilled"
+            ? favoritesRes.value.map((item) => ({...item, selectionKey: `favorites:${item.id}`}))
+            : [];
+        const recent = recentRes.status === "fulfilled"
+            ? recentRes.value.map((item) => ({...item, selectionKey: `recent:${item.id}`}))
+            : [];
+
         return {
             quickAccess,
-            favorites: favoritesRes.status === "fulfilled" ? favoritesRes.value : [],
-            recent: recentRes.status === "fulfilled" ? recentRes.value : [],
+            favorites,
+            recent,
         };
     }
 
@@ -925,10 +934,17 @@ export class ExplorerWindow implements ExplorerContext {
     public getSelectedEntries(): ExplorerEntry[] {
         const tab = this.getActiveTab();
         const visible = this.getAllVisibleEntries(tab);
-        const byId = new Map(visible.map((e) => [e.id, e]));
-        return tab.selectedIds
-            .map((id) => byId.get(id))
-            .filter((item): item is ExplorerEntry => Boolean(item));
+        const byKey = new Map(visible.map((e) => [getEntrySelectionKey(e), e]));
+        const seenIds = new Set<string>();
+        const result: ExplorerEntry[] = [];
+        for (const key of tab.selectedIds) {
+            const item = byKey.get(key);
+            if (item && !seenIds.has(item.id)) {
+                seenIds.add(item.id);
+                result.push(item);
+            }
+        }
+        return result;
     }
 
     /** @internal */
