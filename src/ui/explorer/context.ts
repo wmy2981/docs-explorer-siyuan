@@ -81,6 +81,7 @@ export interface ExplorerContext {
     detailColumnWidths: DetailColumnWidths;
     renamingId: string | null;
     renamingRendered: boolean;
+    tabScrollPositions: Map<string, {locationKey: string; top: number; left: number}>;
     dragSelectionIds: string[];
     searchDebounceTimer: number | null;
     detailRequestSeq: number;
@@ -126,7 +127,7 @@ export interface ExplorerContext {
     reloadNotebooks(): Promise<boolean>;
     invalidateNavTree(reloadExpanded?: boolean): void;
     cancelSearchDebounce(): void;
-    loadTabContent(tab: ExplorerTabState): Promise<void>;
+    loadTabContent(tab: ExplorerTabState, options?: {silent?: boolean}): Promise<void>;
     getAllVisibleEntries(tab: ExplorerTabState): ExplorerEntry[];
     getSelectedEntries(): ExplorerEntry[];
     syncOuterTabTitle(): void;

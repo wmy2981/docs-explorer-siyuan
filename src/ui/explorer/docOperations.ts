@@ -4,6 +4,7 @@ import {getEntrySelectionKey, isInvalidMoveTarget, pruneDescendantEntries} from 
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
+import {closeAllTrackedMenus} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog, openSafeInputDialog} from "./notebookOperations";
 
@@ -143,6 +144,7 @@ export function startRename(ctx: ExplorerContext, entry: ExplorerEntry): void {
         });
         return;
     }
+    closeAllTrackedMenus();
     ctx.renamingId = selectionKey;
     ctx.renderMainPane();
 }
@@ -193,7 +195,9 @@ export async function performRename(ctx: ExplorerContext, entry: ExplorerEntry, 
             }
         }
         showMessage(ctx.t("msgRenamed", {name: nextTitle}), 2500);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        // 乐观更新标题并以静默模式刷新，避免加载占位清空列表导致跳回顶部
+        entry.name = nextTitle;
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");

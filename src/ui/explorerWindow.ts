@@ -212,6 +212,7 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public detailColumnWidths: DetailColumnWidths = {};
     /** @internal */ public renamingId: string | null = null;
     /** @internal */ public renamingRendered = false;
+    /** @internal */ public tabScrollPositions = new Map<string, {locationKey: string; top: number; left: number}>();
     /** @internal */ public dragSelectionIds: string[] = [];
     /** @internal */ public searchDebounceTimer: number | null = null;
     /** @internal */ public detailRequestSeq = 0;
@@ -731,7 +732,7 @@ export class ExplorerWindow implements ExplorerContext {
     }
 
     /** @internal */
-    public async loadTabContent(tab: ExplorerTabState): Promise<void> {
+    public async loadTabContent(tab: ExplorerTabState, options?: {silent?: boolean}): Promise<void> {
         if (this.destroyed) {
             return;
         }
@@ -740,10 +741,27 @@ export class ExplorerWindow implements ExplorerContext {
         const isCurrentRequest = (): boolean =>
             !this.destroyed && this.tabLoadSeq.get(tab.id) === seq && this.tabs.includes(tab);
 
-        tab.loading = true;
-        tab.error = null;
-        if (tab.id === this.activeTabId) {
-            this.renderAll();
+        // 刷新前先保存当前滚动位置，避免加载中占位清空导致刷新后跳回顶部
+        if (tab.id === this.activeTabId && !tab.loading) {
+            const contentEl = this.mainEl?.querySelector<HTMLElement>(".de-content");
+            if (contentEl) {
+                this.tabScrollPositions.set(tab.id, {
+                    locationKey: JSON.stringify(tab.location),
+                    top: contentEl.scrollTop,
+                    left: contentEl.scrollLeft,
+                });
+            }
+        }
+
+        const silent = Boolean(options?.silent && tab.loaded);
+        if (!silent) {
+            tab.loading = true;
+            tab.error = null;
+            if (tab.id === this.activeTabId) {
+                this.renderAll();
+            }
+        } else {
+            tab.error = null;
         }
 
         try {

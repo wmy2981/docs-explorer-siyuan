@@ -25,6 +25,21 @@ import {DEFAULT_DETAIL_COL_ORDER} from "./types";
 
 export function renderMainPane(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
+    const locationKey = JSON.stringify(tab.location);
+
+    // 在重建 DOM 前记录当前真实内容区的滚动位置，防止重命名或同位置刷新跳回顶部
+    const prevContent = ctx.mainEl.querySelector<HTMLElement>(".de-content");
+    if (prevContent && !prevContent.querySelector(".de-empty--loading")) {
+        const prevLocKey = prevContent.dataset.locationKey || "";
+        if (prevLocKey === locationKey) {
+            ctx.tabScrollPositions.set(tab.id, {
+                locationKey,
+                top: prevContent.scrollTop,
+                left: prevContent.scrollLeft,
+            });
+        }
+    }
+
     ctx.renamingRendered = false;
     ctx.mainEl.replaceChildren();
 
@@ -80,7 +95,16 @@ export function renderMainPane(ctx: ExplorerContext): void {
         ? ctx.pendingContentTransition
         : "none";
     contentArea.className = `de-content${tab.compactMode ? " is-compact" : ""}${transition !== "none" ? ` de-anim-${transition}` : ""}`;
+    contentArea.dataset.locationKey = locationKey;
     ctx.mainEl.appendChild(contentArea);
+
+    const restoreSavedScroll = (): void => {
+        const saved = ctx.tabScrollPositions.get(tab.id);
+        if (saved && saved.locationKey === locationKey) {
+            contentArea.scrollTop = saved.top;
+            contentArea.scrollLeft = saved.left;
+        }
+    };
 
     // 空白处点击清除选区 + 右键菜单 + 鼠标框选
     ctx.bindMainAreaInteractions(contentArea, tab);
@@ -110,6 +134,7 @@ export function renderMainPane(ctx: ExplorerContext): void {
 
     if (tab.location.kind === "home" && tab.homeData) {
         renderHomeContent(ctx, contentArea, tab, tab.homeData);
+        restoreSavedScroll();
         return;
     }
 
@@ -138,6 +163,7 @@ export function renderMainPane(ctx: ExplorerContext): void {
     } else {
         renderGridOrListView(ctx, contentArea, tab, groups);
     }
+    restoreSavedScroll();
 }
 
 function renderHomeContent(ctx: ExplorerContext, container: HTMLElement, tab: ExplorerTabState, home: HomeData): void {
@@ -683,7 +709,10 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
         });
         input.addEventListener("blur", commit);
         queueMicrotask(() => {
-            input.focus();
+            if (!input.isConnected) {
+                return;
+            }
+            input.focus({preventScroll: true});
             input.select();
         });
         return input;

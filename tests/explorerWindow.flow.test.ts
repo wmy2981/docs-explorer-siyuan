@@ -1417,4 +1417,39 @@ describe("ExplorerWindow user interaction flows", () => {
         container.dispatchEvent(new Event("wheel", {bubbles: true}));
         expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
     });
+
+    it("进入重命名与完成重命名后均保持列表滚动位置，不会蹿动或跳回顶部", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const contentBefore = container.querySelector<HTMLElement>(".de-content")!;
+        contentBefore.scrollTop = 420;
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        await flushAsync(10);
+
+        // 按 F2 进入原地重命名：滚动位置必须保持 420 且不跳回顶部
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const contentDuringRename = container.querySelector<HTMLElement>(".de-content")!;
+        expect(contentDuringRename.scrollTop).toBe(420);
+
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        expect(renameInput).not.toBeNull();
+        renameInput.value = "LeafNote Renamed";
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        // 重命名完成后滚动位置仍保持 420，且新标题已生效
+        const contentAfter = container.querySelector<HTMLElement>(".de-content")!;
+        expect(contentAfter.scrollTop).toBe(420);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"] .de-item-name')?.textContent).toBe(
+            "LeafNote Renamed",
+        );
+    });
 });
