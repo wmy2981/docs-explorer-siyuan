@@ -443,21 +443,145 @@ export async function copyPlainText(doc: Document, text: string): Promise<boolea
     return ok;
 }
 
-/** 将 Markdown 正文清洗为适合详情窗格展示的纯文本摘要。 */
+const NON_READABLE_CODE_LANGS = new Set([
+    "mermaid",
+    "echarts",
+    "abc",
+    "graphviz",
+    "dot",
+    "flowchart",
+    "plantuml",
+    "mindmap",
+    "chart",
+    "vega",
+    "vega-lite",
+    "wavedrom",
+    "d2",
+    "tikz",
+    "infographic",
+    "excalidraw",
+    "widget",
+    "siyuan",
+    "dataview",
+    "dataviewjs",
+    "embed",
+    "query",
+    "custom",
+]);
+
+function isNonReadableCodeBlock(info: string, body: string): boolean {
+    const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    if (lang.startsWith(";;;") || lang.includes("/")) {
+        return true;
+    }
+    if (lang && NON_READABLE_CODE_LANGS.has(lang)) {
+        return true;
+    }
+    const firstLine = body.trimStart().split(/\r?\n/, 1)[0]?.trim() ?? "";
+    if (firstLine.startsWith(";;;")) {
+        return true;
+    }
+    return false;
+}
+
+/** 将 Markdown 正文清洗为适合详情窗格展示的纯文本摘要（去除自定义块、非阅读块与 Markdown 标记）。 */
 export function extractMarkdownSummary(markdown: string, maxChars = 1200): string {
     if (!markdown) {
         return "";
     }
-    const cleaned = markdown
-        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
-        .replace(/\{:\s*[^}]+\}/g, "")
-        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "[$1]")
-        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-        .replace(/`{1,3}/g, "")
-        .replace(/^#{1,6}\s+/gm, "")
-        .replace(/^\s*[-*+>]\s+/gm, "")
-        .replace(/\r?\n{3,}/g, "\n\n")
+    let text = markdown.replace(/\r\n?/g, "\n");
+
+    // 1. 去除文档开头 YAML Frontmatter
+    text = text.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, "");
+
+    // 2. 处理围栏代码块（``` 或 ~~~）：去除自定义块、插件块与非用户阅读的图表/挂件块，普通代码块仅去围栏
+    text = text.replace(
+        /^[ \t]*(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^[ \t]*\1[ \t]*$/gm,
+        (_match, _fence: string, info: string, body: string) =>
+            isNonReadableCodeBlock(info, body) ? "" : body,
+    );
+
+    // 3. 去除独立 ;;; 自定义块（如 ;;;button-in-siyuan/button ... ;;;）
+    text = text.replace(/^[ \t]*;;;[^\n]*\n[\s\S]*?^[ \t]*;;;[ \t]*$/gm, "");
+    text = text.replace(/^[ \t]*;;;[^\s\n]+[^\n]*(?:\n(?!\n)[^\n]*)*$/gm, "");
+
+    // 4. 去除思源超级块围栏标记（保留内部用户正文）
+    text = text.replace(/^[ \t]*(?:\{\{\{(?:row|col)\b[^\n]*|\}\}\})[ \t]*(?:\n|$)/gm, "");
+
+    // 5. 去除思源嵌入查询块 {{select ...}} 与块级公式 $$...$$
+    text = text.replace(/\{\{[\s\S]*?\}\}/g, "");
+    text = text.replace(/^[ \t]*\$\$[\s\S]*?^[ \t]*\$\$[ \t]*(?:\n|$)/gm, "");
+
+    // 6. 去除 HTML 注释及非用户阅读的 HTML 块（挂件 iframe、数据库属性视图、脚本、样式、音视频、SVG）
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+    text = text.replace(
+        /<(script|style|iframe|video|audio|svg|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi,
+        "",
+    );
+    text = text.replace(
+        /<div\b[^>]*data-type=["']NodeAttributeView["'][^>]*>[\s\S]*?<\/div>/gi,
+        "",
+    );
+    text = text.replace(/<(?:img|hr|iframe|video|audio|embed)\b[^>]*\/?>/gi, "");
+    text = text.replace(/<br\s*\/?>/gi, "\n");
+    text = text.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+
+    // 7. 去除思源 IAL 属性块、目录标记、参考链接定义、脚注定义与分割线
+    text = text.replace(/\{:\s*[^}\n]+\}/g, "");
+    text = text.replace(/^[ \t]*\[TOC\][ \t]*(?:\n|$)/gim, "");
+    text = text.replace(/^[ \t]*\[[^\]]+\]:[ \t]+\S+.*(?:\n|$)/gm, "");
+    text = text.replace(/^[ \t]*\[\^[^\]]+\]:[ \t]*/gm, "");
+    text = text.replace(/^[ \t]*(?:[-*_][ \t]*){3,}(?:\n|$)/gm, "");
+
+    // 8. 去除图片、处理思源块引用与 Markdown 链接
+    text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+    text = text.replace(/!\[[^\]]*\]\[[^\]]*\]/g, "");
+    text = text.replace(/\(\([0-9a-zA-Z-]+(?:\s+["']([^"']*)["'])?\)\)/g, "$1");
+    text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    text = text.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
+    text = text.replace(/\[\^[^\]]+\]/g, "");
+
+    // 9. 去除块级 Markdown 标记（引用、Callout、标题、任务列表、无序/有序列表、表格分隔线与竖线）
+    text = text.replace(/^[ \t]*(?:>[ \t]*)+/gm, "");
+    text = text.replace(/^\[![A-Za-z0-9_-]+\][ \t]*(?:\n|$)/gm, "");
+    text = text.replace(/^\[![A-Za-z0-9_-]+\][ \t]+/gm, "");
+    text = text.replace(/^[ \t]*#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/gm, "$1");
+    text = text.replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+\[[ xX]\][ \t]+/gm, "");
+    text = text.replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+/gm, "");
+    text = text.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*(?:\n|$)/gm, "");
+    text = text.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, (_m, row: string) =>
+        row
+            .split("|")
+            .map((cell) => cell.trim())
+            .filter(Boolean)
+            .join(" "),
+    );
+
+    // 10. 去除行内 Markdown 标记（行内代码、加粗、斜体、删除线、高亮、上下标、标签、行内公式、转义符）
+    text = text.replace(/`([^`\n]+)`/g, "$1");
+    text = text.replace(/`+/g, "");
+    text = text.replace(/\*\*\*([^*\n]+)\*\*\*/g, "$1");
+    text = text.replace(/___([^_\n]+)___/g, "$1");
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, "$1");
+    text = text.replace(/(^|[^\w])__([^_\n]+)__(?=[^\w]|$)/g, "$1$2");
+    text = text.replace(/\*([^*\n]+)\*/g, "$1");
+    text = text.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, "$1$2");
+    text = text.replace(/~~([^~\n]+)~~/g, "$1");
+    text = text.replace(/==([^=\n]+)==/g, "$1");
+    text = text.replace(/\^([^\^\n]+)\^/g, "$1");
+    text = text.replace(/~([^~\n]+)~/g, "$1");
+    text = text.replace(/#([^#\n]+)#/g, "$1");
+    text = text.replace(/\$([^$\n]+)\$/g, "$1");
+    text = text.replace(/\\([\\`*_{}[\]()#+\-.!~|])/g, "$1");
+
+    // 11. 规范化空白与换行
+    const cleaned = text
+        .split("\n")
+        .map((line) => line.trim())
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
         .trim();
+
     if (cleaned.length <= maxChars) {
         return cleaned;
     }
