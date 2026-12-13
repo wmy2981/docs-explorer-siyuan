@@ -156,5 +156,13 @@ describe("format utilities", () => {
         const longMd = "---\ntitle: X\n---\n# Title\n- item {: id=\"1\"}\n![img](a.png) [link](https://example.com) `code`";
         expect(extractMarkdownSummary(longMd, 200)).toBe("Title\nitem \n[img] link code");
         expect(extractMarkdownSummary("abcdefghij", 5)).toBe("abcde…");
+        // 正文中的两条 --- 分割线不得被误判为 YAML frontmatter 删掉
+        const hrMd = "Intro\n---\nKeep middle\n---\nOutro";
+        expect(extractMarkdownSummary(hrMd, 200)).toContain("Keep middle");
+        // IAL 属性中的 HTML 实体应正确解码
+        expect(parseIalAttributes('bookmark="R&amp;D &quot;A&quot;" tags="A&lt;B"')).toEqual({
+            bookmark: 'R&D "A"',
+            tags: "A<B",
+        });
     });
 });

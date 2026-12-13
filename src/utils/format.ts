@@ -21,6 +21,24 @@ export function escapeSqlString(input: string): string {
     return input.replace(/'/g, "''");
 }
 
+/** 转义 SQL `LIKE ... ESCAPE '\\'` 模式中的通配符、反斜杠与单引号。 */
+export function escapeSqlLikePattern(input: string): string {
+    return escapeSqlString(input.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_"));
+}
+
+/** 还原基础 HTML 字符实体（用于解析思源 IAL 属性值）。 */
+export function decodeHtmlEntities(text: string): string {
+    if (!text.includes("&")) {
+        return text;
+    }
+    return text
+        .replace(/&quot;/g, "\"")
+        .replace(/&#39;|&apos;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+}
+
 /** 转义 HTML 文本中的特殊字符。 */
 export function escapeHtml(text: string): string {
     return text
@@ -118,7 +136,7 @@ export function parseIalAttributes(ial: string | null | undefined): Record<strin
     const regex = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
     let match: RegExpExecArray | null = regex.exec(ial);
     while (match !== null) {
-        result[match[1]] = match[2];
+        result[match[1]] = decodeHtmlEntities(match[2]);
         match = regex.exec(ial);
     }
     return result;
@@ -431,7 +449,7 @@ export function extractMarkdownSummary(markdown: string, maxChars = 1200): strin
         return "";
     }
     const cleaned = markdown
-        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/m, "")
+        .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")
         .replace(/\{:\s*[^}]+\}/g, "")
         .replace(/!\[([^\]]*)\]\([^)]+\)/g, "[$1]")
         .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")

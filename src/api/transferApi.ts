@@ -62,24 +62,35 @@ export async function exportDocOtherFormat(format: OtherExportFormat, id: string
     return postApi<{zip: string}>(`/api/export/${format}`, {id});
 }
 
-/** 将内核生成的导出文件保存/触发下载。 */
-export async function saveExportZip(zipPath: string, msgId?: string): Promise<void> {
+/** 将内核生成的导出文件保存/触发下载；返回保存结果，保存出错时抛出异常。 */
+export async function saveExportZip(zipPath: string, msgId?: string): Promise<"success" | "canceled"> {
     if (typeof saveExportFile === "function") {
-        await saveExportFile(zipPath, msgId);
-        return;
+        const res = await saveExportFile(zipPath, msgId);
+        if (res?.status === "error") {
+            throw new Error(res.message || "Failed to save export file");
+        }
+        if (res?.status === "canceled") {
+            return "canceled";
+        }
+        return "success";
     }
     if (typeof hideMessage === "function" && msgId) {
         hideMessage(msgId);
     }
     if (typeof document !== "undefined" && zipPath) {
         const clean = zipPath.replace(/^\/+/, "");
+        const encodedPath = clean
+            .split("/")
+            .map((segment) => encodeURIComponent(segment))
+            .join("/");
         const a = document.createElement("a");
-        a.href = `/${clean}`;
+        a.href = `/${encodedPath}`;
         a.download = clean.split("/").pop() || "export.zip";
         document.body.appendChild(a);
         a.click();
         a.remove();
     }
+    return "success";
 }
 
 /** 将文档另存为模板；若存在同名模板则不抛异常并返回 `{conflict: true}` 供 UI 询问覆盖。 */

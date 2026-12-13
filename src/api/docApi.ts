@@ -63,7 +63,7 @@ export async function createDoc(
     title: string,
     markdown = "",
 ): Promise<string> {
-    const safeTitle = title.trim().replace(/[\\/]/g, " ") || "Untitled";
+    const safeTitle = title.trim().replace(/[\\/]/g, " ").trim() || "Untitled";
     const normalizedParent = normalizeDocPath(parentPath);
     let targetHPath = `/${safeTitle}`;
     if (normalizedParent !== "/") {
@@ -180,18 +180,27 @@ export async function rollbackDeletedDoc(
     const normalizedPrefix = parentStem.startsWith("/") ? parentStem : `/${parentStem}`;
     const subPrefix = `/${notebookId}${normalizedPrefix}/`;
     try {
-        const groupItemsRes = await postApi<HistoryItemsResult>("/api/history/getHistoryItems", {
-            created: selectedCreated,
-            query: "",
-            notebook: notebookId,
-            op: "delete",
-            type: 1,
-            page: 1,
-        });
-        for (const item of groupItemsRes?.items ?? []) {
-            if (item?.path && item.path.endsWith(".sy") && item.path.includes(subPrefix)) {
-                targetPaths.push(item.path);
+        const maxPages = 50;
+        let page = 1;
+        let pageCount = 1;
+        while (page <= pageCount && page <= maxPages) {
+            const groupItemsRes = await postApi<HistoryItemsResult>("/api/history/getHistoryItems", {
+                created: selectedCreated,
+                query: "",
+                notebook: notebookId,
+                op: "delete",
+                type: 1,
+                page,
+            });
+            for (const item of groupItemsRes?.items ?? []) {
+                if (item?.path && item.path.endsWith(".sy") && item.path.includes(subPrefix)) {
+                    targetPaths.push(item.path);
+                }
             }
+            if (typeof groupItemsRes?.pageCount === "number" && groupItemsRes.pageCount > pageCount) {
+                pageCount = groupItemsRes.pageCount;
+            }
+            page += 1;
         }
     } catch (error) {
         logger.warn("Collect deleted child history items failed, rolling back main doc only:", error);
@@ -212,6 +221,34 @@ export async function moveDocsByID(fromIDs: string[], toID: string): Promise<voi
     await postApi("/api/filetree/moveDocsByID", {fromIDs, toID});
 }
 
+interface DuplicateDocPayload {
+    id: string;
+    notebook: string;
+    path: string;
+    hPath: string;
+}
+
+function assertDuplicateDocPayload(data: DuplicateDocPayload | null | undefined, endpoint: string): DuplicateDocPayload {
+    if (!data || typeof data !== "object" || typeof data.id !== "string" || !data.id || typeof data.path !== "string") {
+        throw new Error(`${endpoint} returned empty payload`);
+    }
+    return data;
+}
+
+/** 检测指定文档路径下是否存在子文档（用于 SQL 视图条目缺省 `subFileCount` 时的兜底校验）。 */
+async function hasChildDocs(notebookId: string, docPath: string): Promise<boolean> {
+    try {
+        const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
+            notebook: notebookId,
+            path: normalizeDocPath(docPath),
+            showHidden: true,
+        });
+        return (data?.files ?? []).some((file) => Boolean(file?.id));
+    } catch {
+        return false;
+    }
+}
+
 /** 复制单篇文档或文档树，兼容不支持 duplicateDocTree 的版本。 */
 export async function duplicateDoc(
     id: string,
@@ -219,23 +256,23 @@ export async function duplicateDoc(
 ): Promise<{id: string; notebook: string; path: string; hPath: string; childrenSkipped: boolean}> {
     if (hasChildren) {
         try {
-            const treeData = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+            const treeData = assertDuplicateDocPayload(
+                await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDocTree", {id}),
                 "/api/filetree/duplicateDocTree",
-                {id},
             );
             return {...treeData, childrenSkipped: false};
         } catch (error) {
             logger.warn("duplicateDocTree failed, falling back to duplicateDoc:", error);
-            const single = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+            const single = assertDuplicateDocPayload(
+                await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDoc", {id}),
                 "/api/filetree/duplicateDoc",
-                {id},
             );
             return {...single, childrenSkipped: true};
         }
     }
-    const single = await postApi<{id: string; notebook: string; path: string; hPath: string}>(
+    const single = assertDuplicateDocPayload(
+        await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDoc", {id}),
         "/api/filetree/duplicateDoc",
-        {id},
     );
     return {...single, childrenSkipped: false};
 }
@@ -255,7 +292,8 @@ export async function pasteCopiedDocs(
         if (item.kind !== "doc") {
             continue;
         }
-        const dup = await duplicateDoc(item.id, item.subFileCount > 0);
+        const itemHasChildren = item.subFileCount > 0 || await hasChildDocs(item.notebookId, item.path);
+        const dup = await duplicateDoc(item.id, itemHasChildren);
         if (dup.childrenSkipped) {
             childrenSkipped = true;
         }

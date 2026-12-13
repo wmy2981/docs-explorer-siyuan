@@ -316,7 +316,7 @@ describe("explorerLogic selection & move validation", () => {
         const weekEntry = makeEntry({id: "w1", mtime: new Date(2026, 2, 9, 9, 0, 0).getTime()});
         const monthEntry = makeEntry({id: "m1", mtime: new Date(2026, 2, 2, 9, 0, 0).getTime()});
         const mtimeGroups = groupEntries([nb, todayEntry, weekEntry, monthEntry, leafOld], "mtime", groupLabels, now);
-        expect(mtimeGroups.map((g) => g.key)).toEqual(["unknown", "today", "week", "month", "earlier"]);
+        expect(mtimeGroups.map((g) => g.key)).toEqual(["today", "week", "month", "earlier", "unknown"]);
 
         expect(filterEntriesLocal([leafMonth, leafOld], "   ")).toHaveLength(2);
         expect(filterEntriesLocal([leafMonth, leafOld], "g-alias release").map((e) => e.id)).toEqual(["d2"]);
@@ -335,8 +335,36 @@ describe("explorerLogic selection & move validation", () => {
             docName: "D",
             hPath: "/D",
         }, 0);
-        expect(docSql).toContain("path LIKE '/d1/%' OR id = 'd1'");
+        expect(docSql).toContain("path LIKE '/d1/%' ESCAPE '\\' OR id = 'd1'");
         expect(docSql).toContain("LIMIT 1");
+
+        // SQL LIKE 通配符 %、_、\ 必须转义并附带 ESCAPE
+        const wildSql = buildRecursiveSearchSql("100% my_note a\\b", {kind: "workspace"}, 50);
+        expect(wildSql).toContain("content LIKE '%100\\%%' ESCAPE '\\'");
+        expect(wildSql).toContain("content LIKE '%my\\_note%' ESCAPE '\\'");
+        expect(wildSql).toContain("content LIKE '%a\\\\b%' ESCAPE '\\'");
+
+        // 地址栏支持 /<docId>.sy 与非英文 locale 下 /home
+        expect(parseAddressInput("/20240101120000-abcdefg.sy", {home: "主页", workspace: "工作空间"})).toEqual({
+            kind: "doc-id",
+            docId: "20240101120000-abcdefg",
+        });
+        expect(parseAddressInput("/home", {home: "主页", workspace: "工作空间"})).toEqual({kind: "home"});
+
+        // 面包屑在 hPath 仅含叶标题时按尾部对齐，避免误标根祖先段
+        const partialCrumbs = buildBreadcrumbSegments(
+            {
+                kind: "doc",
+                notebookId: "nb1",
+                notebookName: "Box",
+                docId: "leaf",
+                docPath: "/p1/p2/leaf.sy",
+                docName: "Leaf",
+                hPath: "/Leaf",
+            },
+            {home: "Home", workspace: "Workspace", searchPrefix: "Search"},
+        );
+        expect(partialCrumbs.map((c) => c.label)).toEqual(["Workspace", "Box", "p1", "p2", "Leaf"]);
 
         expect(computeRangeSelection([], "a", "b")).toEqual([]);
         expect(computeRangeSelection(["a", "b", "c"], null, "b")).toEqual(["b"]);

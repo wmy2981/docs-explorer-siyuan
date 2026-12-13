@@ -104,7 +104,10 @@ export async function getNotebookConfRaw(notebookId: string): Promise<NotebookCo
 
 /** 合并并保存笔记本配置。 */
 export async function setNotebookConf(notebookId: string, patch: Partial<NotebookConfRaw>): Promise<void> {
-    const existing = (await getNotebookConfRaw(notebookId)) ?? {};
+    const existing = await getNotebookConfRaw(notebookId);
+    if (!existing) {
+        throw new Error("Failed to read existing notebook configuration");
+    }
     await postApi("/api/notebook/setNotebookConf", {
         notebook: notebookId,
         conf: {

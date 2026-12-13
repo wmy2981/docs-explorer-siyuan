@@ -5,7 +5,7 @@ import type {
     SortField,
     SortOrder,
 } from "../types";
-import {escapeSqlString, normalizeDocPath, stripSyExt} from "../utils/format";
+import {escapeSqlLikePattern, escapeSqlString, normalizeDocPath, stripSyExt} from "../utils/format";
 
 export interface BreadcrumbSegment {
     label: string;
@@ -226,12 +226,15 @@ export function buildBreadcrumbSegments(
     if (location.kind === "doc") {
         const pathParts = normalizeDocPath(location.docPath).split("/").filter(Boolean);
         const hParts = location.hPath.split("/").filter(Boolean);
+        // hPath 段数少于 docPath（例如父路径读取失败退化为仅叶标题）时按尾部对齐，避免把叶标题误贴到根祖先段
+        const hOffset = hParts.length >= pathParts.length ? 0 : pathParts.length - hParts.length;
         for (let i = 0; i < pathParts.length; i++) {
             const segRaw = pathParts[i];
             const segId = stripSyExt(segRaw);
             const segPath = `/${pathParts.slice(0, i + 1).map((p, idx) => (idx === i ? (p.endsWith(".sy") ? p : `${p}.sy`) : stripSyExt(p))).join("/")}`;
-            const segHPath = `/${hParts.slice(0, i + 1).join("/")}`;
-            const segName = hParts[i] || (i === pathParts.length - 1 ? location.docName : segId);
+            const hIdx = i - hOffset;
+            const segHPath = hIdx >= 0 ? `/${hParts.slice(0, hIdx + 1).join("/")}` : `/${segId}`;
+            const segName = (hIdx >= 0 ? hParts[hIdx] : "") || (i === pathParts.length - 1 ? location.docName : segId);
             const isLast = i === pathParts.length - 1;
             segments.push({
                 label: stripSyExt(segName),
@@ -339,7 +342,10 @@ export function groupEntries(
                 addToBucket("docs", labels.docs, item);
             }
         }
-        return [...buckets.values()];
+        const kindOrder = ["notebooks", "folders", "docs"];
+        return kindOrder
+            .map((key) => buckets.get(key))
+            .filter((group): group is EntryGroup => Boolean(group));
     }
 
     const nowDate = new Date(nowMs);
@@ -362,7 +368,10 @@ export function groupEntries(
             addToBucket("earlier", labels.earlier, item);
         }
     }
-    return [...buckets.values()];
+    const timeOrder = ["today", "week", "month", "earlier", "unknown"];
+    return timeOrder
+        .map((key) => buckets.get(key))
+        .filter((group): group is EntryGroup => Boolean(group));
 }
 
 /** 在当前层内存中按标题、路径、别名或标签进行快速筛选。 */
@@ -404,13 +413,15 @@ export function buildRecursiveSearchSql(
     } else if (scope.kind === "doc") {
         conditions.push(`box = '${escapeSqlString(scope.notebookId)}'`);
         const dirPrefix = `${stripSyExt(normalizeDocPath(scope.docPath))}/`;
-        conditions.push(`(path LIKE '${escapeSqlString(dirPrefix)}%' OR id = '${escapeSqlString(scope.docId)}')`);
+        conditions.push(
+            `(path LIKE '${escapeSqlLikePattern(dirPrefix)}%' ESCAPE '\\' OR id = '${escapeSqlString(scope.docId)}')`,
+        );
     }
 
     for (const token of tokens) {
-        const escaped = escapeSqlString(token);
+        const escaped = escapeSqlLikePattern(token);
         conditions.push(
-            `(content LIKE '%${escaped}%' OR hpath LIKE '%${escaped}%' OR alias LIKE '%${escaped}%' OR tag LIKE '%${escaped}%')`,
+            `(content LIKE '%${escaped}%' ESCAPE '\\' OR hpath LIKE '%${escaped}%' ESCAPE '\\' OR alias LIKE '%${escaped}%' ESCAPE '\\' OR tag LIKE '%${escaped}%' ESCAPE '\\')`,
         );
     }
 
@@ -507,8 +518,9 @@ export function parseAddressInput(
     }
 
     const strippedLead = normalized.replace(/^\/+/, "");
-    if (DOC_BLOCK_ID_RE.test(strippedLead)) {
-        return {kind: "doc-id", docId: strippedLead};
+    const strippedDocId = stripSyExt(strippedLead);
+    if (DOC_BLOCK_ID_RE.test(strippedDocId)) {
+        return {kind: "doc-id", docId: strippedDocId};
     }
 
     const lower = normalized.toLowerCase();
@@ -538,7 +550,7 @@ export function parseAddressInput(
             return {kind: "workspace"};
         }
         parts.shift();
-    } else if (parts[0].toLowerCase() === homeLower && parts.length === 1) {
+    } else if ((firstLower === "home" || (homeLower && firstLower === homeLower)) && parts.length === 1) {
         return {kind: "home"};
     }
 

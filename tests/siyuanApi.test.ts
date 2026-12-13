@@ -244,6 +244,58 @@ describe("siyuanApi wrappers", () => {
             {historyPath: "/nb1/d1/c1.sy"},
         ]);
 
+        // setNotebookConf 读取现有配置失败时拒绝写回，防止空对象清空原配置
+        mockFetchSyncPost.mockResolvedValueOnce({code: 1, msg: "read failed", data: null});
+        await expect(api.setNotebookConf("nb1", {sortMode: 2})).rejects.toThrow(/Failed to read existing notebook configuration/);
+
+        // rollbackDeletedDoc 跨分页收集全部子文档历史
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: {histories: ["1700000300"]}})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {items: [{path: "1700000300/nb1/p1.sy"}]}})
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {pageCount: 2, items: [{path: "1700000300/nb1/p1/c1.sy"}]},
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {pageCount: 2, items: [{path: "1700000300/nb1/p1/c2.sy"}]},
+            })
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+        const pagedRollback = await api.rollbackDeletedDoc("p1", "nb1", "/p1.sy", 1_700_000_300_000);
+        expect(pagedRollback.restoredCount).toBe(3);
+
+        // createDoc 仅由斜杠组成的标题回退为 Untitled
+        mockFetchSyncPost.mockResolvedValueOnce({code: 0, msg: "", data: "new-doc-id"});
+        await api.createDoc("nb1", "/", "///");
+        expect(mockFetchSyncPost).toHaveBeenLastCalledWith("/api/filetree/createDocWithMd", {
+            notebook: "nb1",
+            path: "/Untitled",
+            markdown: "",
+        });
+
+        // mapSqlDocRow 空字符串 row.tag 正确回退到 ial.tags
+        mockFetchSyncPost.mockResolvedValueOnce({
+            code: 0,
+            msg: "",
+            data: [{
+                id: "d-tag",
+                box: "nb1",
+                path: "/d-tag.sy",
+                hpath: "/TagDoc",
+                content: "TagDoc",
+                created: "20260101100000",
+                updated: "20260101120000",
+                ial: 'tags="Alpha,Beta"',
+                tag: "",
+            }],
+        });
+        const [tagRow] = await api.getRecentDocs(5, new Map([["nb1", "NB"]]));
+        expect(tagRow.tags).toEqual(["Alpha", "Beta"]);
+
         // duplicateDoc falls back when duplicateDocTree fails, and pasteCopiedDocs moves only when parent differs
         mockFetchSyncPost
             .mockResolvedValueOnce({code: 500, msg: "unsupported", data: null})

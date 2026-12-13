@@ -122,7 +122,7 @@ export function mapSqlDocRow(
     const ial = parseIalAttributes(typeof row.ial === "string" ? row.ial : "");
     const updatedRaw = typeof row.updated === "string" || typeof row.updated === "number" ? row.updated : "";
     const createdRaw = typeof row.created === "string" || typeof row.created === "number" ? row.created : "";
-    const tagStr = String(row.tag ?? ial.tags ?? "");
+    const tagStr = String(row.tag || ial.tags || "");
     const tags = parseTagList(tagStr);
     const slashIdx = docPath.lastIndexOf("/");
     const parentStem = slashIdx > 0 ? docPath.slice(0, slashIdx) : "/";
