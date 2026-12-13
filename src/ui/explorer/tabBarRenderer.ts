@@ -1,7 +1,8 @@
 import {showMessage} from "siyuan";
+import * as api from "../../api/siyuanApi";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
-import {copyPlainText, createSvgIcon} from "../../utils/format";
+import {copyPlainText, createSvgIcon, renderFileTreeIconElement} from "../../utils/format";
 import {createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
 
@@ -280,6 +281,71 @@ function openTabBarBlankContextMenu(ctx: ExplorerContext, position: {x: number; 
     menu.open(position);
 }
 
+function buildTabIconElement(ctx: ExplorerContext, tab: ExplorerTabState, missingDocIds: string[]): HTMLElement | SVGSVGElement {
+    const loc = tab.location;
+    if (loc.kind === "notebook") {
+        const nb = ctx.notebooks.find((item) => item.id === loc.notebookId);
+        return renderFileTreeIconElement(
+            ctx.doc,
+            nb?.icon,
+            nb?.closed && nb?.encrypted ? "lock" : "notebook",
+            "de-tabbar__node-icon",
+            loc.notebookId,
+        );
+    }
+    if (loc.kind === "doc") {
+        if (!ctx.docIconCache.has(loc.docId) && !ctx.pendingDocIconIds.has(loc.docId)) {
+            missingDocIds.push(loc.docId);
+        }
+        const icon = ctx.docIconCache.get(loc.docId);
+        const defaultKind = tab.loaded && tab.entries.length === 0 ? "file" : "folder";
+        return renderFileTreeIconElement(
+            ctx.doc,
+            icon,
+            defaultKind,
+            "de-tabbar__node-icon",
+            loc.docId,
+        );
+    }
+    return createSvgIcon(ctx.doc, getLocationIcon(loc), "de-tabbar__icon");
+}
+
+function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void {
+    const unique = [...new Set(docIds.filter((id) => !ctx.pendingDocIconIds.has(id) && !ctx.docIconCache.has(id)))];
+    if (unique.length === 0) {
+        return;
+    }
+    for (const id of unique) {
+        ctx.pendingDocIconIds.add(id);
+    }
+    void api
+        .getDocIcons(unique)
+        .then((icons) => {
+            if (ctx.destroyed) {
+                return;
+            }
+            let updated = false;
+            for (const id of unique) {
+                ctx.pendingDocIconIds.delete(id);
+                const nextIcon = icons.get(id) ?? "";
+                if (ctx.docIconCache.get(id) !== nextIcon) {
+                    ctx.docIconCache.set(id, nextIcon);
+                    if (nextIcon) {
+                        updated = true;
+                    }
+                }
+            }
+            if (updated) {
+                ctx.renderTabBar();
+            }
+        })
+        .catch(() => {
+            for (const id of unique) {
+                ctx.pendingDocIconIds.delete(id);
+            }
+        });
+}
+
 export function getTabTitle(ctx: ExplorerContext, tab: ExplorerTabState): string {
     return getLocationLabel(tab.location, {
         home: ctx.t("home"),
@@ -319,6 +385,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
     tabsStrip.className = "de-tabbar__strip";
 
     if (showTabs) {
+        const missingDocIds: string[] = [];
         for (const tab of ctx.tabs) {
             const isActive = tab.id === ctx.activeTabId;
             const isEntering = tab.id === ctx.lastAddedTabId;
@@ -326,7 +393,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
             tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}${isEntering ? " de-tabbar__tab--enter" : ""}`;
             tabEl.title = ctx.getTabTitle(tab);
 
-            const iconEl = createSvgIcon(ctx.doc, getLocationIcon(tab.location), "de-tabbar__icon");
+            const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
             const titleEl = ctx.doc.createElement("span");
             titleEl.className = "de-tabbar__title";
             titleEl.textContent = ctx.getTabTitle(tab);
@@ -376,6 +443,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
             ctx.openNewExplorerTab(ctx.getDefaultLocation());
         });
         tabsStrip.appendChild(addBtn);
+        hydrateMissingTabDocIcons(ctx, missingDocIds);
     } else {
         const titleLabel = ctx.doc.createElement("div");
         titleLabel.className = "de-tabbar__window-title";

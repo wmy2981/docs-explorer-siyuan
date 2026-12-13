@@ -1351,4 +1351,35 @@ describe("ExplorerWindow user interaction flows", () => {
         await flushAsync(20);
         expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(3);
     });
+
+    it("弹窗与独立窗口页签栏渲染笔记本与文档的自定义图标", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        // nb-1 的自定义图标为 1f4d6 (📖)
+        const nbTabIcon = container.querySelector<HTMLElement>(".de-tabbar__tab .de-tabbar__node-icon");
+        expect(nbTabIcon).not.toBeNull();
+        expect(nbTabIcon?.textContent).toContain("📖");
+
+        // 新建打开文档 d-leaf（自定义图标 1f4c4 📄）的页签，应异步补全并渲染其图标
+        explorer.openNewExplorerTab({
+            kind: "doc",
+            notebookId: "nb-1",
+            notebookName: "Notes",
+            docId: "d-leaf",
+            docPath: "/d-leaf.sy",
+            docName: "LeafNote",
+            hPath: "/LeafNote",
+        });
+        await flushAsync(40);
+
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabs).toHaveLength(2);
+        const docTabIcon = tabs[1].querySelector<HTMLElement>(".de-tabbar__node-icon");
+        expect(docTabIcon?.textContent).toContain("📄");
+    });
 });

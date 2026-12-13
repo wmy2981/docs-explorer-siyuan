@@ -55,6 +55,8 @@ export interface ExplorerContext {
     closedTabLocations: ExplorerLocation[];
     notebooks: NotebookSummary[];
     notebookNames: Map<string, string>;
+    docIconCache: Map<string, string>;
+    pendingDocIconIds: Set<string>;
     navTreeState: Map<string, NavTreeNodeState>;
     navTreeEpoch: number;
     expandedNotebookIds: Set<string>;

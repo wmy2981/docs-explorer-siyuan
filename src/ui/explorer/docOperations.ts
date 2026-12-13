@@ -711,6 +711,7 @@ export function changeEntryIcon(ctx: ExplorerContext, entry: ExplorerEntry, posi
                         await ctx.reloadNotebooks();
                     } else {
                         await api.setBlockIcon(entry.id, emoji);
+                        ctx.docIconCache.set(entry.id, emoji);
                         ctx.undoManager.push({
                             kind: "change-doc-icon",
                             docId: entry.id,

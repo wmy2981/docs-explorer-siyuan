@@ -184,6 +184,8 @@ export class ExplorerWindow implements ExplorerContext {
 
     /** @internal */ public notebooks: NotebookSummary[] = [];
     /** @internal */ public notebookNames = new Map<string, string>();
+    /** @internal */ public docIconCache = new Map<string, string>();
+    /** @internal */ public pendingDocIconIds = new Set<string>();
     /** @internal */ public navTreeState = new Map<string, NavTreeNodeState>();
     /** @internal */ public navTreeEpoch = 0;
     /** @internal */ public expandedNotebookIds = new Set<string>();
@@ -784,6 +786,11 @@ export class ExplorerWindow implements ExplorerContext {
                     return;
                 }
                 tab.entries = res.entries;
+                for (const item of res.entries) {
+                    if (item.kind === "doc") {
+                        this.docIconCache.set(item.id, item.icon || "");
+                    }
+                }
             } else if (loc.kind === "search") {
                 tab.homeData = null;
                 if (loc.recursive) {
@@ -899,6 +906,11 @@ export class ExplorerWindow implements ExplorerContext {
         const recent = recentRes.status === "fulfilled"
             ? recentRes.value.map((item) => ({...item, selectionKey: `recent:${item.id}`}))
             : [];
+        for (const item of [...quickAccess, ...favorites, ...recent]) {
+            if (item.kind === "doc" && item.icon) {
+                this.docIconCache.set(item.id, item.icon);
+            }
+        }
 
         return {
             quickAccess,

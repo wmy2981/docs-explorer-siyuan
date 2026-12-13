@@ -98,6 +98,24 @@
         color: var(--b3-theme-on-surface);
     }
 
+    &__node-icon {
+        width: 16px;
+        height: 16px;
+        font-size: 14px;
+        line-height: 16px;
+        flex-shrink: 0;
+
+        .de-item-icon__svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        .de-item-icon__img {
+            width: 15px;
+            height: 15px;
+        }
+    }
+
     &__title {
         flex: 1 1 0;
         min-width: 0;
