@@ -17,12 +17,11 @@
 
 .de-splitter {
     position: relative;
-    width: 4px;
+    width: 1px;
     flex-shrink: 0;
     cursor: col-resize;
     touch-action: none;
-    background-color: transparent;
-    border-left: 1px solid var(--b3-border-color);
+    background-color: var(--b3-border-color);
     transition:
         background-color var(--de-dur-fast) var(--de-ease-out),
         width var(--de-dur-pane) var(--de-ease-out),
@@ -30,7 +29,6 @@
 
     &.is-collapsed {
         width: 0 !important;
-        border-left-width: 0 !important;
         opacity: 0;
         pointer-events: none;
         overflow: hidden;
@@ -39,13 +37,14 @@
     &::before {
         content: "";
         position: absolute;
-        inset: 0 -6px;
+        inset: 0 -5px;
         z-index: 4;
     }
 
     &:hover,
     &--dragging {
-        background-color: var(--b3-theme-primary-lighter);
+        background-color: var(--b3-theme-primary);
+        box-shadow: 0 0 0 1px var(--b3-theme-primary-lighter);
     }
 
     &--dragging::after {
@@ -58,6 +57,7 @@
         height: 36px;
         border-radius: 2px;
         background-color: var(--b3-theme-primary);
+        z-index: 5;
     }
 }
 
