@@ -130,6 +130,12 @@ export function renderCommandBar(ctx: ExplorerContext): void {
 
     const primaryOpen = ctx.getPrimaryOpenMeta();
 
+    const selectedPasteTarget = !canCreateDoc
+        && single
+        && (single.kind === "doc" || (single.kind === "notebook" && !single.closed))
+        ? single
+        : undefined;
+
     // 剪切、复制、粘贴、重命名、打开、复制链接、撤销、删除
     leftGroup.append(
         createCmdIconBtn(ctx.doc, "iconCut", ctx.t("cut"), selectedDocs.length === 0, () => {
@@ -142,9 +148,9 @@ export function renderCommandBar(ctx: ExplorerContext): void {
             ctx.doc,
             "iconPaste",
             ctx.t("paste"),
-            !ctx.canPaste() || !canCreateDoc,
+            !ctx.canPaste() || (!canCreateDoc && !selectedPasteTarget),
             () => {
-                void ctx.pasteItems();
+                void ctx.pasteItems(selectedPasteTarget);
             },
         ),
         createCmdIconBtn(

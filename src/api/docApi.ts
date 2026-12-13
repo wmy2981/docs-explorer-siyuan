@@ -1,7 +1,8 @@
 import type {FileTreeFile} from "siyuan";
+import {pruneDescendantEntries} from "../state/explorerLogic";
 import {sortHistoryPathsForRollback} from "../state/undoManager";
 import type {ExplorerEntry} from "../types";
-import {normalizeDocPath} from "../utils/format";
+import {normalizeDocPath, stripSyExt} from "../utils/format";
 import {logger} from "../utils/logger";
 import {mapFileTreeFile, postApi} from "./client";
 
@@ -236,7 +237,7 @@ function assertDuplicateDocPayload(data: DuplicateDocPayload | null | undefined,
 }
 
 /** 检测指定文档路径下是否存在子文档（用于 SQL 视图条目缺省 `subFileCount` 时的兜底校验）。 */
-async function hasChildDocs(notebookId: string, docPath: string): Promise<boolean> {
+export async function hasChildDocs(notebookId: string, docPath: string): Promise<boolean> {
     try {
         const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
             notebook: notebookId,
@@ -249,10 +250,116 @@ async function hasChildDocs(notebookId: string, docPath: string): Promise<boolea
     }
 }
 
-/** 复制单篇文档或文档树，兼容不支持 duplicateDocTree 的版本。 */
+interface DocSubtreeSnapshot {
+    id: string;
+    name: string;
+    path: string;
+    children: DocSubtreeSnapshot[];
+}
+
+/** 列出指定目录（笔记本根目录或父文档）当前已有的直接子文档标题集合。 */
+async function listDirectChildTitles(notebookId: string, parentPath: string): Promise<Set<string> | null> {
+    try {
+        const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
+            notebook: notebookId,
+            path: normalizeDocPath(parentPath),
+            ignoreMaxListHint: true,
+            showHidden: true,
+        });
+        if (!data || !Array.isArray(data.files)) {
+            return null;
+        }
+        const names = new Set<string>();
+        for (const file of data.files) {
+            if (file?.name) {
+                names.add(stripSyExt(file.name));
+            }
+        }
+        return names;
+    } catch {
+        return null;
+    }
+}
+
+/** 预先快照源文档下的完整子文档树（防止复制到自身子树时产生递归污染）。 */
+async function collectDocSubtree(
+    notebookId: string,
+    parentPath: string,
+    depth = 0,
+    visited = new Set<string>(),
+): Promise<DocSubtreeSnapshot[]> {
+    if (depth >= 64) {
+        return [];
+    }
+    const normalized = normalizeDocPath(parentPath);
+    const data = await postApi<{files?: Array<FileTreeFile | null>}>("/api/filetree/listDocsByPath", {
+        notebook: notebookId,
+        path: normalized,
+        ignoreMaxListHint: true,
+        showHidden: true,
+    });
+    const files = (data?.files ?? []).filter((file): file is FileTreeFile => Boolean(file?.id && file?.path));
+    const result: DocSubtreeSnapshot[] = [];
+    for (const file of files) {
+        if (visited.has(file.id)) {
+            continue;
+        }
+        visited.add(file.id);
+        const childPath = normalizeDocPath(file.path);
+        const children = file.subFileCount > 0
+            ? await collectDocSubtree(notebookId, childPath, depth + 1, visited)
+            : [];
+        result.push({
+            id: file.id,
+            name: stripSyExt(file.name || file.id),
+            path: childPath,
+            children,
+        });
+    }
+    return result;
+}
+
+/** 递归将子文档快照复制到新父文档下，同级无重名时保留原始文档名。 */
+async function duplicateSubtreeNodes(
+    nodes: readonly DocSubtreeSnapshot[],
+    targetParentId: string,
+): Promise<boolean> {
+    let anySkipped = false;
+    const usedNames = new Set<string>();
+    for (const node of nodes) {
+        try {
+            const childDup = assertDuplicateDocPayload(
+                await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDoc", {id: node.id}),
+                "/api/filetree/duplicateDoc",
+            );
+            await moveDocsByID([childDup.id], targetParentId);
+            if (node.name && !usedNames.has(node.name)) {
+                try {
+                    await renameDocByID(childDup.id, node.name);
+                    usedNames.add(node.name);
+                } catch (renameErr) {
+                    logger.warn("Failed to restore duplicated child doc name:", renameErr);
+                }
+            }
+            if (node.children.length > 0) {
+                const nestedSkipped = await duplicateSubtreeNodes(node.children, childDup.id);
+                if (nestedSkipped) {
+                    anySkipped = true;
+                }
+            }
+        } catch (error) {
+            logger.warn("Failed to duplicate child doc node:", error);
+            anySkipped = true;
+        }
+    }
+    return anySkipped;
+}
+
+/** 复制单篇文档或文档树；不支持 duplicateDocTree 时按源树快照递归复制全部子文档层级。 */
 export async function duplicateDoc(
     id: string,
     hasChildren: boolean,
+    sourceMeta?: {notebookId: string; path: string},
 ): Promise<{id: string; notebook: string; path: string; hPath: string; childrenSkipped: boolean}> {
     if (hasChildren) {
         try {
@@ -263,11 +370,31 @@ export async function duplicateDoc(
             return {...treeData, childrenSkipped: false};
         } catch (error) {
             logger.warn("duplicateDocTree failed, falling back to duplicateDoc:", error);
+            let subtreeSnapshot: DocSubtreeSnapshot[] | null = null;
+            if (sourceMeta?.notebookId && sourceMeta?.path) {
+                try {
+                    subtreeSnapshot = await collectDocSubtree(
+                        sourceMeta.notebookId,
+                        sourceMeta.path,
+                        0,
+                        new Set([id]),
+                    );
+                } catch (snapshotErr) {
+                    logger.warn("Failed to snapshot child docs before fallback duplicate:", snapshotErr);
+                }
+            }
             const single = assertDuplicateDocPayload(
                 await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDoc", {id}),
                 "/api/filetree/duplicateDoc",
             );
-            return {...single, childrenSkipped: true};
+            if (subtreeSnapshot === null) {
+                return {...single, childrenSkipped: true};
+            }
+            if (subtreeSnapshot.length === 0) {
+                return {...single, childrenSkipped: false};
+            }
+            const nestedSkipped = await duplicateSubtreeNodes(subtreeSnapshot, single.id);
+            return {...single, childrenSkipped: nestedSkipped};
         }
     }
     const single = assertDuplicateDocPayload(
@@ -277,7 +404,7 @@ export async function duplicateDoc(
     return {...single, childrenSkipped: false};
 }
 
-/** 将剪贴板复制的文档粘贴到目标笔记本或目标父文档下。 */
+/** 将剪贴板复制的文档（含完整子文档层级）粘贴到目标笔记本或目标父文档下；目标无重名时保留原始名。 */
 export async function pasteCopiedDocs(
     items: readonly ExplorerEntry[],
     targetNotebookId: string,
@@ -287,13 +414,19 @@ export async function pasteCopiedDocs(
     const createdIds: string[] = [];
     let childrenSkipped = false;
     const normalizedTargetParent = normalizeDocPath(targetParentPath);
+    const topDocs = pruneDescendantEntries(items.filter((item) => item.kind === "doc"));
+    if (topDocs.length === 0) {
+        return {createdIds, childrenSkipped};
+    }
 
-    for (const item of items) {
-        if (item.kind !== "doc") {
-            continue;
-        }
+    const existingNames = await listDirectChildTitles(targetNotebookId, normalizedTargetParent);
+
+    for (const item of topDocs) {
         const itemHasChildren = item.subFileCount > 0 || await hasChildDocs(item.notebookId, item.path);
-        const dup = await duplicateDoc(item.id, itemHasChildren);
+        const dup = await duplicateDoc(item.id, itemHasChildren, {
+            notebookId: item.notebookId,
+            path: item.path,
+        });
         if (dup.childrenSkipped) {
             childrenSkipped = true;
         }
@@ -308,6 +441,21 @@ export async function pasteCopiedDocs(
         if (needMove) {
             const destinationId = normalizedTargetParent === "/" ? targetNotebookId : targetDocId || targetNotebookId;
             await moveDocsByID([dup.id], destinationId);
+        }
+
+        // 目标位置无重名文档时，去掉内核追加的副本后缀并恢复原始文档名
+        if (existingNames !== null && item.name && !existingNames.has(item.name)) {
+            try {
+                await renameDocByID(dup.id, item.name);
+                existingNames.add(item.name);
+            } catch (renameErr) {
+                logger.warn("Failed to restore original doc name after paste:", renameErr);
+            }
+        } else if (existingNames !== null) {
+            const dupTitle = stripSyExt(dup.hPath.split("/").filter(Boolean).pop() || "");
+            if (dupTitle) {
+                existingNames.add(dupTitle);
+            }
         }
     }
     return {createdIds, childrenSkipped};

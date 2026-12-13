@@ -49,6 +49,35 @@ export function getEntrySelectionKey(entry: Pick<ExplorerEntry, "id" | "selectio
     return entry.selectionKey || entry.id;
 }
 
+/**
+ * 裁剪批量文档操作中已被祖先覆盖的冗余子孙文档，并按 id 去重。
+ * 保证复制、剪贴或移动同时选中父子文档时维持完整层级、避免重复复制或拆散子文档。
+ */
+export function pruneDescendantEntries(items: readonly ExplorerEntry[]): ExplorerEntry[] {
+    const unique: ExplorerEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+        if (!seen.has(item.id)) {
+            seen.add(item.id);
+            unique.push(item);
+        }
+    }
+    const docItems = unique.filter((item) => item.kind === "doc");
+    return unique.filter((item) => {
+        if (item.kind !== "doc") {
+            return true;
+        }
+        const itemPath = normalizeDocPath(item.path);
+        return !docItems.some((other) => {
+            if (other.id === item.id || other.notebookId !== item.notebookId) {
+                return false;
+            }
+            const otherStem = stripSyExt(normalizeDocPath(other.path));
+            return itemPath.startsWith(`${otherStem}/`);
+        });
+    });
+}
+
 /** 判断两个定位对象是否指向同一视图。 */
 export function isSameLocation(a: ExplorerLocation, b: ExplorerLocation): boolean {
     if (a.kind !== b.kind) {

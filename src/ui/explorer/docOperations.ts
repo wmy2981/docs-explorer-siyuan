@@ -1,6 +1,6 @@
 import {Dialog, openEmoji, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
-import {getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
+import {getEntrySelectionKey, isInvalidMoveTarget, pruneDescendantEntries} from "../../state/explorerLogic";
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
@@ -321,7 +321,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
         return;
     }
 
-    const items = ctx.clipboard.items.filter((e) => e.kind === "doc");
+    const items = pruneDescendantEntries(ctx.clipboard.items.filter((e) => e.kind === "doc"));
     if (items.length === 0) {
         return;
     }
@@ -369,8 +369,14 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
                 showMessage(ctx.t("msgPasted"), 2500);
             }
         }
+        const activeTab = ctx.getActiveTab();
+        for (const tab of ctx.tabs) {
+            if (tab.id !== activeTab.id) {
+                tab.loaded = false;
+            }
+        }
         ctx.invalidateNavTree(true);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(activeTab);
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -378,7 +384,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
 }
 
 export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEntry[], targetId: string): Promise<void> {
-    const docs = sources.filter((item) => item.kind === "doc");
+    const docs = pruneDescendantEntries(sources.filter((item) => item.kind === "doc"));
     if (docs.length === 0) {
         return;
     }
@@ -409,7 +415,8 @@ export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEn
 }
 
 export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEntry[], withSubTree: boolean): Promise<void> {
-    const docs = entries.filter((e) => e.kind === "doc");
+    const filteredDocs = entries.filter((e) => e.kind === "doc");
+    const docs = withSubTree ? pruneDescendantEntries(filteredDocs) : filteredDocs;
     if (docs.length === 0) {
         return;
     }
@@ -418,7 +425,11 @@ export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEn
     let firstError: unknown = null;
     for (const doc of docs) {
         try {
-            const res = await api.duplicateDoc(doc.id, withSubTree && doc.subFileCount > 0);
+            const hasChildren = withSubTree && (doc.subFileCount > 0 || await api.hasChildDocs(doc.notebookId, doc.path));
+            const res = await api.duplicateDoc(doc.id, hasChildren, {
+                notebookId: doc.notebookId,
+                path: doc.path,
+            });
             createdIds.push(res.id);
             if (res.childrenSkipped) {
                 childrenSkipped = true;

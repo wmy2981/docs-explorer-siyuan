@@ -75,6 +75,14 @@ function populateSingleNotebookMenu(
         label: actions.t("createDailyNote"),
         click: () => actions.onCreateDailyNote(single),
     });
+    if (actions.canPaste()) {
+        builder.addItem({
+            icon: "iconPaste",
+            label: actions.t("paste"),
+            accelerator: "Ctrl+V",
+            click: () => actions.onPaste(single),
+        });
+    }
     builder.addSeparator();
     builder.addItem({
         icon: "iconEdit",

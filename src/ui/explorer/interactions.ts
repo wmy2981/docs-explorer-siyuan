@@ -224,10 +224,31 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             }
             return;
         }
-        if (plainCtrl && event.key.toLowerCase() === "v") {
-            if (ctx.canPaste() && ctx.canCreateDocInCurrentLocation()) {
+        if (event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            if (ctx.clipboard?.mode === "cut") {
                 event.preventDefault();
-                void ctx.pasteItems();
+                ctx.clipboard = null;
+                ctx.renderMainPane();
+                ctx.renderCommandBar();
+            }
+            return;
+        }
+        if (plainCtrl && event.key.toLowerCase() === "v") {
+            if (ctx.canPaste()) {
+                if (ctx.canCreateDocInCurrentLocation()) {
+                    event.preventDefault();
+                    void ctx.pasteItems();
+                } else {
+                    const selected = ctx.getSelectedEntries();
+                    const pasteTarget = selected.length === 1
+                        && (selected[0].kind === "doc" || (selected[0].kind === "notebook" && !selected[0].closed))
+                        ? selected[0]
+                        : undefined;
+                    if (pasteTarget) {
+                        event.preventDefault();
+                        void ctx.pasteItems(pasteTarget);
+                    }
+                }
             }
             return;
         }

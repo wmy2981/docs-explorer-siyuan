@@ -20,6 +20,7 @@ export {
     getHPathByID,
     getHPathByPath,
     getRefText,
+    hasChildDocs,
     listDocsByPath,
     moveDocsByID,
     pasteCopiedDocs,
