@@ -19,8 +19,11 @@ const readEntries = (buffer) => {
     const minOffset = Math.max(0, buffer.length - 22 - 65535);
     for (let offset = buffer.length - 22; offset >= minOffset; offset--) {
         if (buffer.readUInt32LE(offset) === EOCD_SIGNATURE) {
-            eocd = offset;
-            break;
+            const commentLen = buffer.readUInt16LE(offset + 20);
+            if (offset + 22 + commentLen === buffer.length) {
+                eocd = offset;
+                break;
+            }
         }
     }
     if (eocd < 0) {
@@ -28,19 +31,28 @@ const readEntries = (buffer) => {
     }
     const entries = [];
     let offset = buffer.readUInt32LE(eocd + 16);
+    const cdSize = buffer.readUInt32LE(eocd + 12);
+    const cdEnd = offset + cdSize;
+    if (cdEnd > eocd) {
+        throw new Error("package.zip central directory exceeds file bounds");
+    }
     const total = buffer.readUInt16LE(eocd + 10);
     for (let index = 0; index < total; index++) {
-        if (buffer.readUInt32LE(offset) !== CENTRAL_SIGNATURE) {
+        if (offset + 46 > cdEnd || buffer.readUInt32LE(offset) !== CENTRAL_SIGNATURE) {
             throw new Error("package.zip central directory is corrupt");
         }
         const nameLength = buffer.readUInt16LE(offset + 28);
         const extraLength = buffer.readUInt16LE(offset + 30);
         const commentLength = buffer.readUInt16LE(offset + 32);
+        const nextOffset = offset + 46 + nameLength + extraLength + commentLength;
+        if (nextOffset > cdEnd) {
+            throw new Error("package.zip central directory entry exceeds bounds");
+        }
         entries.push({
             name: buffer.toString("utf8", offset + 46, offset + 46 + nameLength),
             size: buffer.readUInt32LE(offset + 24),
         });
-        offset += 46 + nameLength + extraLength + commentLength;
+        offset = nextOffset;
     }
     return entries;
 };
@@ -94,6 +106,14 @@ const imageLimits = new Map([
 const entries = readEntries(fs.readFileSync(ZIP));
 const names = entries.map((entry) => entry.name);
 const problems = [];
+
+const seenNames = new Set();
+for (const name of names) {
+    if (seenNames.has(name)) {
+        problems.push(`duplicate entry ${name}`);
+    }
+    seenNames.add(name);
+}
 
 required
     .filter((file) => !names.includes(file))

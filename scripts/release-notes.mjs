@@ -40,11 +40,19 @@ const IGNORED_SUBJECTS = [
 
 const git = (...args) => execFileSync("git", args, {encoding: "utf8"}).trim();
 
+let cachedRepo = "";
 const repository = () => {
-    if (process.env.GITHUB_REPOSITORY) {
-        return process.env.GITHUB_REPOSITORY;
+    if (cachedRepo) {
+        return cachedRepo;
     }
-    return git("remote", "get-url", "origin").replace(/^.*[:/]([^/]+\/[^/]+?)(\.git)?$/, "$1");
+    if (process.env.GITHUB_REPOSITORY) {
+        cachedRepo = process.env.GITHUB_REPOSITORY.replace(/\/+$/, "");
+        return cachedRepo;
+    }
+    cachedRepo = git("remote", "get-url", "origin")
+        .replace(/\/+$/, "")
+        .replace(/^.*[:/]([^/]+\/[^/]+?)(\.git)?$/, "$1");
+    return cachedRepo;
 };
 
 // 手打的 tag 不算发行版，只有发过 Release 才算已经有上一个版本
@@ -142,28 +150,35 @@ const pluginTable = () => {
 // 语言切换那行在发行说明里没有意义，连同其后的空行一起去掉
 const LANGUAGE_SWITCH = /^(?:\*\*[^*]+\*\*|\[[^\]]+\]\([^)]*README[^)]*\))(?:\s*·\s*(?:\*\*[^*]+\*\*|\[[^\]]+\]\([^)]*README[^)]*\)))+\s*\n(\s*\n)?/gm;
 
-// README 里的相对链接在 Release 页面会指错地方，改成仓库 main 上的绝对地址
+// README 里的相对链接在 Release 页面会指错地方，图片改为 raw/main，文档链接改为 blob/main
 const absoluteLinks = (markdown) => {
-    const base = `https://github.com/${repository()}/blob/main/`;
-    return markdown.replace(/\]\(([^)\s]+)\)/g, (match, target) => {
+    const repo = repository();
+    const blobBase = `https://github.com/${repo}/blob/main/`;
+    const rawBase = `https://github.com/${repo}/raw/main/`;
+    return markdown.replace(/(!?)\[([^\]]*)\]\(([^)\s]+)\)/g, (match, bang, label, target) => {
         if (/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(target)) {
             return match;
         }
-        const [path, anchor] = target.replace(/^\.?\//, "").split("#");
-        return `](${base}${path}${anchor ? `#${anchor}` : ""})`;
+        const [relPath, anchor] = target.replace(/^\.?\//, "").split("#");
+        const base = bang ? rawBase : blobBase;
+        return `${bang}[${label}](${base}${relPath}${anchor ? `#${anchor}` : ""})`;
     });
 };
 
-const details = (summary, content) => `<details><summary>${summary}</summary>\n\n${absoluteLinks(content.replace(LANGUAGE_SWITCH, "")).trimEnd()}\n\n</details>`;
+const formatReadme = (markdown) => absoluteLinks(markdown.replace(LANGUAGE_SWITCH, "")).trimEnd();
+const details = (summary, content) => `<details><summary>${summary}</summary>\n\n${content.trimEnd()}\n\n</details>`;
 
 if (!initialRelease) {
     console.log(commitNotes);
 } else {
+    const plugin = JSON.parse(show("plugin.json"));
+    const defaultReadme = plugin.readme?.default || "README.md";
+    const zhReadme = plugin.readme?.zh_CN || plugin.readme?.["zh-CN"] || "README.zh-CN.md";
     console.log([
         "# Initial Release / 初次发行",
         pluginTable(),
-        details("Learn about this plugin", show("README.md")),
-        details("了解这个插件", show("README.zh-CN.md")),
+        details("Learn about this plugin", formatReadme(show(defaultReadme))),
+        details("了解这个插件", formatReadme(show(zhReadme))),
         details("Release notes generated from commits", commitNotes),
     ].join("\n\n"));
 }
