@@ -102,19 +102,33 @@ export async function getNotebookConfRaw(notebookId: string): Promise<NotebookCo
     }
 }
 
-/** 合并并保存笔记本配置。 */
+const notebookConfQueues = new Map<string, Promise<void>>();
+
+/** 合并并保存笔记本配置（按笔记本串行化，防止并发更新丢失）。 */
 export async function setNotebookConf(notebookId: string, patch: Partial<NotebookConfRaw>): Promise<void> {
-    const existing = await getNotebookConfRaw(notebookId);
-    if (!existing) {
-        throw new Error("Failed to read existing notebook configuration");
-    }
-    await postApi("/api/notebook/setNotebookConf", {
-        notebook: notebookId,
-        conf: {
-            ...existing,
-            ...patch,
-        },
+    const prev = notebookConfQueues.get(notebookId) ?? Promise.resolve();
+    const next = prev
+        .catch(() => {})
+        .then(async () => {
+            const existing = await getNotebookConfRaw(notebookId);
+            if (!existing) {
+                throw new Error("Failed to read existing notebook configuration");
+            }
+            await postApi("/api/notebook/setNotebookConf", {
+                notebook: notebookId,
+                conf: {
+                    ...existing,
+                    ...patch,
+                },
+            });
+        });
+    const tracked = next.then(() => {}, () => {}).finally(() => {
+        if (notebookConfQueues.get(notebookId) === tracked) {
+            notebookConfQueues.delete(notebookId);
+        }
     });
+    notebookConfQueues.set(notebookId, tracked);
+    return next;
 }
 
 /** 读取笔记本配置信息；失败时返回 null 以便调用方降级展示基础信息。 */

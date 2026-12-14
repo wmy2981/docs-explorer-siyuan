@@ -24,7 +24,8 @@ describe("format utilities", () => {
         expect(stripSyExt("My Document.sy")).toBe("My Document");
         expect(stripSyExt("NoSuffix")).toBe("NoSuffix");
         expect(normalizeDocPath("")).toBe("/");
-        expect(normalizeDocPath("a/b/c/")).toBe("/a/b/c");
+        expect(normalizeDocPath("///")).toBe("/");
+        expect(normalizeDocPath("a//b/c/")).toBe("/a/b/c");
         expect(formatFullHPath("To Do", "/进行中")).toBe("To Do/进行中");
         expect(formatFullHPath("To Do/", "进行中")).toBe("To Do/进行中");
         expect(formatFullHPath("To Do", "")).toBe("/To Do");
@@ -144,6 +145,12 @@ describe("format utilities", () => {
 
         const el3 = renderItemIconElement(fakeDoc, "", "iconFile");
         expect(el3.className).toBe("de-item-icon");
+
+        // Rejects path traversal in custom icon values and falls back to SVG
+        const traversalEl = renderItemIconElement(fakeDoc, "../api/secret.png", "iconFile") as unknown as {
+            children: Array<{className?: string; attributes?: Record<string, string>}>;
+        };
+        expect(traversalEl.children[0]?.attributes?.class).toBe("de-item-icon__svg");
     });
 
     it("resolves fallback SVG symbol IDs when older icon packs miss newer icons", () => {

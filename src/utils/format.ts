@@ -13,7 +13,8 @@ export function normalizeDocPath(docPath: string): string {
         return "/";
     }
     const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-    return withLeading.replace(/\/+$/, "");
+    const cleaned = withLeading.replace(/\/+/g, "/").replace(/\/+$/, "");
+    return cleaned || "/";
 }
 
 /** 转义 SQL 字符串字面量中的单引号。 */
@@ -118,7 +119,8 @@ export function parseSiyuanTime(raw: string | number | null | undefined): number
         const hour = Number(digits.slice(8, 10));
         const minute = Number(digits.slice(10, 12));
         const second = Number(digits.slice(12, 14));
-        return new Date(year, month, day, hour, minute, second).getTime();
+        const ms = new Date(year, month, day, hour, minute, second).getTime();
+        return Number.isNaN(ms) ? 0 : ms;
     }
     const num = Number(digits);
     if (Number.isFinite(num) && num > 0) {
@@ -369,17 +371,31 @@ export function renderItemIconElement(
     const kind = classifyIconValue(raw);
 
     if (kind === "dynamic" || kind === "network" || kind === "custom") {
+        let imgSrc = "";
+        if (kind === "dynamic") {
+            imgSrc = normalizeDynamicIconSrc(raw, targetId);
+        } else if (kind === "network") {
+            imgSrc = raw.replaceAll("&amp;", "&");
+        } else {
+            const decoded = raw.replaceAll("&amp;", "&");
+            if (/[\\?#\u0000-\u001f]/.test(decoded)) {
+                wrapper.appendChild(createSvgIcon(doc, fallbackSvgId, "de-item-icon__svg"));
+                return wrapper;
+            }
+            const segments = decoded.replace(/^\/+/, "").split("/").filter(Boolean);
+            if (segments.length === 0 || segments.some((seg) => seg === "." || seg === "..")) {
+                wrapper.appendChild(createSvgIcon(doc, fallbackSvgId, "de-item-icon__svg"));
+                return wrapper;
+            }
+            imgSrc = `/emojis/${segments.map((seg) => encodeURIComponent(seg)).join("/")}`;
+        }
         const img = doc.createElement("img");
         img.className = "de-item-icon__img";
         img.alt = "";
         img.loading = "lazy";
-        if (kind === "dynamic") {
-            img.src = normalizeDynamicIconSrc(raw, targetId);
-        } else if (kind === "network") {
-            img.src = raw.replaceAll("&amp;", "&");
+        img.src = imgSrc;
+        if (kind === "network") {
             img.referrerPolicy = "no-referrer";
-        } else {
-            img.src = `/emojis/${raw.replaceAll("&amp;", "&").replace(/^\/+/, "")}`;
         }
         img.addEventListener("error", () => {
             img.replaceWith(createSvgIcon(doc, fallbackSvgId, "de-item-icon__svg"));

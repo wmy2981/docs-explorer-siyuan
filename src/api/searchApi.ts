@@ -99,7 +99,7 @@ export async function getRecentDocs(
     limit: number,
     notebookNames: Map<string, string>,
 ): Promise<ExplorerEntry[]> {
-    const safeLimit = Math.min(100, Math.max(1, Math.round(limit)));
+    const safeLimit = Math.min(100, Math.max(1, Math.round(Number.isFinite(limit) ? limit : 24)));
     const stmt = `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT ${safeLimit}`;
     return querySqlDocs(stmt, notebookNames);
 }
@@ -156,7 +156,7 @@ export async function findDocEntryByHPath(
     notebookNames: Map<string, string>,
 ): Promise<ExplorerEntry | null> {
     const safeBox = escapeSqlString(notebookId.trim());
-    const cleanHPath = hPath.startsWith("/") ? hPath : `/${hPath}`;
+    const cleanHPath = normalizeDocPath(hPath);
     const safeHPath = escapeSqlString(cleanHPath);
     if (!safeBox || !safeHPath || cleanHPath === "/") {
         return null;
@@ -186,7 +186,8 @@ export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Pro
     const docInfo = docInfoRes.status === "fulfilled" ? docInfoRes.value : null;
     const mdData = mdRes.status === "fulfilled" ? mdRes.value : null;
     const ial = docInfo?.ial ?? {};
-    const tagsRaw = ial.tags || baseEntry.tags.join(",");
+    const hasIal = Boolean(docInfo?.ial);
+    const tagsRaw = hasIal ? (ial.tags ?? "") : baseEntry.tags.join(",");
     const tags = parseTagList(tagsRaw);
 
     return {
@@ -194,7 +195,7 @@ export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Pro
         title: stripSyExt(docInfo?.name || baseEntry.name),
         hPath: mdData?.hPath || baseEntry.hPath,
         notebookName: baseEntry.notebookName,
-        icon: docInfo?.icon || baseEntry.icon,
+        icon: docInfo && "icon" in docInfo ? (docInfo.icon ?? "") : baseEntry.icon,
         titleImg: ial["title-img"] || "",
         subFileCount: docInfo?.subFileCount ?? baseEntry.subFileCount,
         blockCount: 0,
@@ -204,9 +205,9 @@ export async function getDocDetail(docId: string, baseEntry: ExplorerEntry): Pro
         ctime: baseEntry.ctime,
         hMtime: baseEntry.hMtime,
         hCtime: baseEntry.hCtime,
-        alias: ial.alias || baseEntry.alias,
-        memo: ial.memo || baseEntry.memo,
-        bookmark: ial.bookmark || baseEntry.bookmark,
+        alias: hasIal ? (ial.alias ?? "") : baseEntry.alias,
+        memo: hasIal ? (ial.memo ?? "") : baseEntry.memo,
+        bookmark: hasIal ? (ial.bookmark ?? "") : baseEntry.bookmark,
         tags,
         refCount: docInfo?.refCount ?? 0,
         previewText: extractMarkdownSummary(mdData?.content || ""),

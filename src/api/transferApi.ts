@@ -1,4 +1,5 @@
 import {fetchSyncPost, hideMessage, saveExportFile} from "siyuan";
+import {normalizeDocPath} from "../utils/format";
 import {postApi, type ApiResponse} from "./client";
 
 /** 导出单篇文档的标准 Markdown 正文。 */
@@ -77,11 +78,21 @@ export async function saveExportZip(zipPath: string, msgId?: string): Promise<"s
     if (typeof hideMessage === "function" && msgId) {
         hideMessage(msgId);
     }
-    if (typeof document !== "undefined" && zipPath) {
-        const clean = zipPath.replace(/^\/+/, "");
+    const trimmedZip = (zipPath ?? "").trim();
+    if (!trimmedZip) {
+        throw new Error("Empty export zip path");
+    }
+    if (typeof document !== "undefined") {
+        const clean = trimmedZip.replace(/^\/+/, "");
         const encodedPath = clean
             .split("/")
-            .map((segment) => encodeURIComponent(segment))
+            .map((segment) => {
+                try {
+                    return encodeURIComponent(decodeURIComponent(segment));
+                } catch {
+                    return encodeURIComponent(segment);
+                }
+            })
             .join("/");
         const a = document.createElement("a");
         a.href = `/${encodedPath}`;
@@ -102,6 +113,8 @@ export async function docSaveAsTemplate(
     const syncPost = fetchSyncPost as unknown as (
         endpoint: string,
         payload?: Record<string, unknown>,
+        returnType?: string,
+        process?: boolean,
     ) => Promise<ApiResponse<unknown> | undefined>;
     const res = await syncPost("/api/template/docSaveAsTemplate", {
         id,
@@ -109,7 +122,7 @@ export async function docSaveAsTemplate(
         directory: "",
         overwrite,
         databaseMode: "copy",
-    });
+    }, undefined, false);
     if (!res || typeof res.code !== "number") {
         throw new Error("Invalid response from /api/template/docSaveAsTemplate");
     }
@@ -126,7 +139,7 @@ async function uploadImportFormData(url: string, file: File, notebook: string, t
     const formData = new FormData();
     formData.append("file", file);
     formData.append("notebook", notebook);
-    formData.append("toPath", toPath || "/");
+    formData.append("toPath", normalizeDocPath(toPath || "/"));
     const response = await fetch(url, {
         method: "POST",
         body: formData,
@@ -135,7 +148,12 @@ async function uploadImportFormData(url: string, file: File, notebook: string, t
     if (!response.ok) {
         throw new Error(`HTTP ${response.status} from ${url}`);
     }
-    const payload = (await response.json()) as ApiResponse<unknown>;
+    let payload: ApiResponse<unknown>;
+    try {
+        payload = (await response.json()) as ApiResponse<unknown>;
+    } catch {
+        throw new Error(`Invalid JSON response from ${url}`);
+    }
     if (!payload || typeof payload.code !== "number") {
         throw new Error(`Invalid JSON response from ${url}`);
     }
