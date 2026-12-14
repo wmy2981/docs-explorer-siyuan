@@ -49,6 +49,7 @@
     .de-cmdbar__btn,
     .de-tabbar__win-btn,
     .de-tabbar__add,
+    .de-tabbar__more,
     .de-row-actions__btn {
         min-width: 32px;
         min-height: 32px;
@@ -82,22 +83,29 @@
         height: 28px;
     }
 
-    .de-cmdbar__btn {
+    .de-navbar__btn,
+    .de-cmdbar__btn,
+    .de-tabbar__win-btn,
+    .de-tabbar__add,
+    .de-tabbar__more,
+    .de-row-actions__btn {
+        min-width: 32px;
         min-height: 32px;
         height: 32px;
     }
 
     .de-navbar__btn:hover:not(:active):not(:disabled),
-    .de-cmdbar__btn:hover:not(:active):not(:disabled),
-    .de-tabbar__win-btn:hover:not(:active),
+    .de-cmdbar__btn:hover:not(:active):not(:disabled):not(.is-active):not(.de-cmdbar__btn--primary),
+    .de-tabbar__win-btn:hover:not(:active):not(.de-tabbar__win-btn--active),
     .de-tabbar__add:hover:not(:active),
+    .de-tabbar__more:hover:not(:active),
     .de-tabbar__close:hover:not(:active),
     .de-row-actions__btn:hover:not(:active),
     .de-breadcrumb__btn:hover:not(:active),
     .de-breadcrumb__sep:hover:not(:active),
     .de-details-table__th:hover:not(:active),
     .de-search__clear:hover:not(:active),
-    .de-search__mode:hover:not(:active) {
+    .de-search__mode:hover:not(:active):not(.is-active) {
         background-color: transparent;
         color: var(--b3-theme-on-surface);
     }
@@ -228,7 +236,7 @@
     }
 }
 
-@media (max-width: 900px) {
+@container (max-width: 780px) {
     .de-search {
         width: 180px;
     }
@@ -244,7 +252,10 @@
     .de-shell,
     .de-shell *,
     .de-shell *::before,
-    .de-shell *::after {
+    .de-shell *::after,
+    .de-touch-ghost,
+    .de-menu-quickbar__btn,
+    .de-move-picker__item {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
