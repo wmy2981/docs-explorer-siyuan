@@ -213,6 +213,7 @@ export function openDocOpenModesDialog(options: {
 
 export interface SettingsDialogHandle {
     setting: Setting;
+    sync: (next: PluginSettings) => void;
     close: () => void;
 }
 
@@ -223,20 +224,36 @@ export function openExplorerSettingsDialog(options: {
     i18n: I18nMap;
     onChanged: (next: PluginSettings) => void;
     onResetSession?: () => Promise<void> | void;
+    onClosed?: () => void;
     nativeWindowSupported?: boolean;
     openWindowSupported?: boolean;
 }): SettingsDialogHandle {
-    const {plugin, store, i18n, onChanged, onResetSession} = options;
+    const {plugin, store, i18n, onChanged, onResetSession, onClosed} = options;
     const nativeWindowSupported = options.nativeWindowSupported ?? isNativeElectronWindowSupported();
     const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
     const t = (key: string): string => i18n[key] || key;
     const doc = document;
-    const setting = new Setting({
-        width: "640px",
-    });
 
     let activeOpenModesDialog: Dialog | null = null;
     const syncControlCallbacks: Array<(settings: PluginSettings) => void> = [];
+    let closedNotified = false;
+    const notifyClosed = (): void => {
+        if (closedNotified) {
+            return;
+        }
+        closedNotified = true;
+        if (activeOpenModesDialog) {
+            const sub = activeOpenModesDialog;
+            activeOpenModesDialog = null;
+            sub.destroy();
+        }
+        syncControlCallbacks.length = 0;
+        onClosed?.();
+    };
+    const setting = new Setting({
+        width: "640px",
+        destroyCallback: notifyClosed,
+    });
     const syncAllControls = (settings: PluginSettings): void => {
         for (const sync of syncControlCallbacks) {
             sync(settings);
@@ -574,10 +591,19 @@ export function openExplorerSettingsDialog(options: {
             input.max = "100";
             input.step = "4";
             input.className = "b3-text-field de-setting-number";
-            input.value = String(current.recentLimit);
+            input.value = String(store.get().recentLimit);
             input.addEventListener("change", () => {
-                const parsed = Number(input.value);
-                const clamped = Number.isFinite(parsed) ? Math.min(100, Math.max(8, Math.round(parsed))) : 24;
+                const raw = input.value.trim();
+                if (!raw) {
+                    input.value = String(store.get().recentLimit);
+                    return;
+                }
+                const parsed = Number(raw);
+                if (!Number.isFinite(parsed)) {
+                    input.value = String(store.get().recentLimit);
+                    return;
+                }
+                const clamped = Math.min(100, Math.max(8, Math.round(parsed)));
                 input.value = String(clamped);
                 void savePatch({recentLimit: clamped});
             });
@@ -591,6 +617,14 @@ export function openExplorerSettingsDialog(options: {
     setting.open(plugin.displayName || t("pluginTitle"));
     return {
         setting,
+        sync: (next: PluginSettings) => {
+            if (closedNotified) {
+                return;
+            }
+            for (const fn of syncControlCallbacks) {
+                fn(next);
+            }
+        },
         close: () => {
             if (activeOpenModesDialog) {
                 activeOpenModesDialog.destroy();
@@ -602,6 +636,7 @@ export function openExplorerSettingsDialog(options: {
             } else {
                 settingWithDialog.dialog?.destroy?.();
             }
+            notifyClosed();
         },
     };
 }

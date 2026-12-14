@@ -32,7 +32,7 @@ import type {
     PluginSettings,
     TopBarPosition,
 } from "./types";
-import {bindMenuHoverCleanup} from "./ui/contextMenu";
+import {bindMenuHoverCleanup, cleanupAllMenuHoverListeners} from "./ui/contextMenu";
 import {ExplorerWindow} from "./ui/explorerWindow";
 import {openExplorerSettingsDialog, type I18nMap, type SettingsDialogHandle} from "./ui/settingsDialog";
 import {resolveAvailableIconId} from "./utils/format";
@@ -53,6 +53,7 @@ export default class DocsExplorerPlugin extends Plugin {
     private activeDialog: Dialog | null = null;
     private activeSettingsHandle: SettingsDialogHandle | null = null;
     private currentTopBarPosition: TopBarPosition | null = null;
+    private topBarEl: HTMLElement | null = null;
     private refreshTimer: number | null = null;
     private wsHandler: ((event: CustomEvent<IWebSocketData>) => void) | null = null;
     private nativeWindowManager: NativeWindowManager | null = null;
@@ -230,6 +231,9 @@ export default class DocsExplorerPlugin extends Plugin {
                 this.windowBridge?.post({type: "session-reset"});
                 showMessage(i18n.msgSessionReset || "Saved explorer state cleared", 2500);
             },
+            onClosed: () => {
+                this.activeSettingsHandle = null;
+            },
         });
     }
 
@@ -302,6 +306,7 @@ export default class DocsExplorerPlugin extends Plugin {
             win.destroy();
         }
         this.activeWindows.clear();
+        cleanupAllMenuHoverListeners();
         // 在思源销毁实例前限时落盘挂起的会话快照，避免异步 saveData 撞上 410 且不超过 5s 拆除预算
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
         try {
@@ -636,6 +641,7 @@ export default class DocsExplorerPlugin extends Plugin {
             sessionStore: this.sessionStore,
             i18n: this.i18n as I18nMap,
             initialLocation,
+            canPersistSession: () => this.initialDataReady && this.store.get().rememberSession,
             mergeSessionSnapshot: (snapshot) => this.mergeSessionSnapshot(snapshot, "dialog"),
             onOpenSettings: () => this.openSetting(),
             onExplorerMounted: (explorer) => {
@@ -658,15 +664,23 @@ export default class DocsExplorerPlugin extends Plugin {
             return;
         }
         const i18n = this.i18n as I18nMap;
-        if (this.currentTopBarPosition !== null && typeof this.removeTopBar === "function") {
-            try {
-                this.removeTopBar("docs-explorer-topbar");
-            } catch {
-                // 忽略旧版宿主不支持移除顶栏条目的情况
+        if (this.currentTopBarPosition !== null) {
+            let removed = false;
+            if (typeof this.removeTopBar === "function") {
+                try {
+                    this.removeTopBar("docs-explorer-topbar");
+                    removed = true;
+                } catch {
+                    // 忽略旧版宿主不支持移除顶栏条目的情况
+                }
             }
+            if (!removed && this.topBarEl?.isConnected) {
+                this.topBarEl.remove();
+            }
+            this.topBarEl = null;
         }
         this.currentTopBarPosition = position;
-        this.addTopBar({
+        this.topBarEl = this.addTopBar({
             id: "docs-explorer-topbar",
             icon: "iconFolder",
             title: i18n.openExplorer || "Docs Explorer",
@@ -700,19 +714,23 @@ export default class DocsExplorerPlugin extends Plugin {
                     click: () => this.openSetting(),
                 });
             },
-        });
+        }) ?? null;
     }
 
     private applyGlobalSettings(next: PluginSettings): void {
         if (!this.isStandaloneHost) {
             this.registerTopBar(next.topBarPosition);
         }
+        this.activeSettingsHandle?.sync(next);
         for (const win of this.activeWindows) {
             win.applySettings(next);
         }
     }
 
     private scheduleRefreshAll(): void {
+        if (this.unloaded || this.activeWindows.size === 0) {
+            return;
+        }
         if (this.refreshTimer !== null) {
             window.clearTimeout(this.refreshTimer);
         }
