@@ -1,7 +1,7 @@
 import {Dialog, openInputDialog, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry} from "../../types";
-import {copyPlainText, createSvgIcon} from "../../utils/format";
+import {copyPlainText, createSvgIcon, escapeHtml} from "../../utils/format";
 import type {ExplorerContext} from "./context";
 import {HELP_NOTEBOOK_IDS} from "./types";
 
@@ -14,7 +14,7 @@ export function openConfirmDialog(ctx: ExplorerContext, options: {
 }): void {
     let pending = false;
     const dialog = new Dialog({
-        title: options.title,
+        title: escapeHtml(options.title),
         width: "520px",
         beforeClose: () => !pending,
         content: `<div class="b3-dialog__content"><div class="ft__breakword"></div></div>
@@ -114,7 +114,7 @@ export function openSafeInputDialog(
     }
 
     const dialog = new Dialog({
-        title: options.title,
+        title: escapeHtml(options.title),
         width: "480px",
         beforeClose: () => !pending,
         content: `<div class="b3-dialog__content"><input class="b3-text-field fn__block" spellcheck="false" id="deFallbackInput"></div>
@@ -298,14 +298,52 @@ export function deleteNotebooksWithConfirm(ctx: ExplorerContext, entries: Explor
                     }
                 }
                 await ctx.reloadNotebooks();
-                const tab = ctx.getActiveTab();
-                if (
-                    (tab.location.kind === "notebook" || tab.location.kind === "doc")
-                    && deletedIds.has(tab.location.notebookId)
-                ) {
-                    await ctx.navigateTo({kind: "home"}, "back");
+                const isAffectedByDeletedNotebook = (loc: typeof ctx.tabs[number]["location"]): boolean => {
+                    if (loc.kind === "notebook" || loc.kind === "doc") {
+                        return deletedIds.has(loc.notebookId);
+                    }
+                    if (loc.kind === "search") {
+                        return isAffectedByDeletedNotebook(loc.scope);
+                    }
+                    return false;
+                };
+                const activeTab = ctx.getActiveTab();
+                let activeAffected = false;
+                for (const t of ctx.tabs) {
+                    const prevIdx = t.historyIndex;
+                    const kept: typeof t.history = [];
+                    let nextIdx = -1;
+                    t.history.forEach((loc, idx) => {
+                        if (!isAffectedByDeletedNotebook(loc)) {
+                            kept.push(loc);
+                            if (idx <= prevIdx) {
+                                nextIdx = kept.length - 1;
+                            }
+                        }
+                    });
+                    const locAffected = isAffectedByDeletedNotebook(t.location);
+                    if (t.id === activeTab.id && locAffected) {
+                        activeAffected = true;
+                    }
+                    if (kept.length === 0 || locAffected) {
+                        t.location = {kind: "home"};
+                        t.history = [{kind: "home"}];
+                        t.historyIndex = 0;
+                    } else {
+                        t.history = kept;
+                        t.historyIndex = Math.min(kept.length - 1, Math.max(0, nextIdx));
+                        t.location = kept[t.historyIndex];
+                    }
+                    if (t.id !== activeTab.id) {
+                        t.loaded = false;
+                    }
+                }
+                if (activeAffected) {
+                    ctx.emitStateChange();
+                    await ctx.loadTabContent(activeTab);
                 } else {
-                    await ctx.loadTabContent(tab);
+                    ctx.renderTabBar();
+                    await ctx.loadTabContent(activeTab);
                 }
                 if (!firstError) {
                     showMessage(ctx.t("msgNotebookDeleted", {count: deletedIds.size}), 2500);
@@ -451,7 +489,7 @@ export async function openNotebookConfigDialog(ctx: ExplorerContext, entry: Expl
     }
 
     const dialog = new Dialog({
-        title: ctx.t("nbConfigTitle", {name: entry.name}),
+        title: escapeHtml(ctx.t("nbConfigTitle", {name: entry.name})),
         width: "540px",
         content: `<div class="b3-dialog__content de-nb-config">
 <label class="b3-label b3-label--noborder">

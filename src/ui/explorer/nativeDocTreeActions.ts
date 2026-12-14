@@ -1,7 +1,7 @@
 import {Dialog, showMessage, type IMenu} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry, PinnedItem} from "../../types";
-import {formatTimestamp, normalizeDocPath} from "../../utils/format";
+import {escapeHtml, formatTimestamp, normalizeDocPath} from "../../utils/format";
 import {logger} from "../../utils/logger";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog} from "./notebookOperations";
@@ -160,7 +160,7 @@ export async function setNotebooksSortModeAction(
         }
         await ctx.reloadNotebooks();
         ctx.invalidateNavTree(true);
-        showMessage(ctx.t("msgNbSortUpdated"), 2000);
+        showMessage(ctx.t("msgNotebookSortUpdated"), 2000);
         await ctx.loadTabContent(ctx.getActiveTab());
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
@@ -182,7 +182,7 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
         width: "500px",
         content: `<div class="b3-dialog__content de-move-picker">
 <input type="text" class="b3-text-field fn__block de-move-picker__search" id="deDbSearchInput">
-<div class="de-move-picker__list" id="deDbList"></div>
+<div class="de-move-picker__list" id="deDbList" role="listbox"></div>
 </div>
 <div class="b3-dialog__action de-dialog-action">
 <button type="button" class="b3-button b3-button--cancel" id="deDbCancelBtn"></button>
@@ -249,6 +249,8 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
             const row = ctx.doc.createElement("button");
             row.type = "button";
             row.className = "de-move-picker__item";
+            row.setAttribute("role", "option");
+            row.setAttribute("aria-selected", "false");
             const meta = ctx.doc.createElement("div");
             meta.className = "de-move-picker__meta";
             const title = ctx.doc.createElement("div");
@@ -261,8 +263,12 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
             row.appendChild(meta);
             row.addEventListener("click", () => {
                 selectedAv = cand;
-                listEl.querySelectorAll(".is-selected").forEach((el) => el.classList.remove("is-selected"));
+                listEl.querySelectorAll(".de-move-picker__item").forEach((el) => {
+                    el.classList.remove("is-selected");
+                    el.setAttribute("aria-selected", "false");
+                });
                 row.classList.add("is-selected");
+                row.setAttribute("aria-selected", "true");
                 if (confirmBtn) {
                     confirmBtn.disabled = false;
                 }
@@ -293,6 +299,31 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
             });
     };
 
+    inputEl?.addEventListener("keydown", (ev) => {
+        if (!listEl) {
+            return;
+        }
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+            const rows = Array.from(listEl.querySelectorAll<HTMLButtonElement>(".de-move-picker__item"));
+            if (rows.length === 0) {
+                return;
+            }
+            ev.preventDefault();
+            const curIdx = rows.findIndex((r) => r.classList.contains("is-selected"));
+            const nextIdx = ev.key === "ArrowDown"
+                ? (curIdx < 0 ? 0 : (curIdx + 1) % rows.length)
+                : (curIdx <= 0 ? rows.length - 1 : curIdx - 1);
+            const targetRow = rows[nextIdx];
+            targetRow.click();
+            targetRow.scrollIntoView({block: "nearest"});
+            return;
+        }
+        if (ev.key === "Enter" && selectedAv) {
+            ev.preventDefault();
+            void commitAdd(selectedAv);
+        }
+    });
+
     inputEl?.addEventListener("input", () => {
         if (searchTimer !== null) {
             window.clearTimeout(searchTimer);
@@ -313,7 +344,7 @@ export async function openDocHistoryDialog(ctx: ExplorerContext, entry: Explorer
     }
     let selectedSnapshot: api.DocHistorySnapshot | null = null;
     const dialog = new Dialog({
-        title: ctx.t("docHistoryTitle", {name: entry.name}),
+        title: escapeHtml(ctx.t("docHistoryTitle", {name: entry.name})),
         width: "560px",
         content: `<div class="b3-dialog__content de-move-picker">
 <div class="de-move-picker__list" id="deHistoryList"></div>
