@@ -76,16 +76,17 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
     let shieldReleaseTimer: number | null = null;
     let shieldHolding = false;
 
+    const timerWin = win ?? window;
     const clearDelayedMenuTimer = (): void => {
         if (delayedMenuTimer !== null) {
-            window.clearTimeout(delayedMenuTimer);
+            timerWin.clearTimeout(delayedMenuTimer);
             delayedMenuTimer = null;
         }
     };
 
     const removeMenuShield = (): void => {
         if (shieldReleaseTimer !== null) {
-            window.clearTimeout(shieldReleaseTimer);
+            timerWin.clearTimeout(shieldReleaseTimer);
             shieldReleaseTimer = null;
         }
         shieldHolding = false;
@@ -136,9 +137,14 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         };
 
         if (!holding) {
-            shieldReleaseTimer = window.setTimeout(() => {
+            shieldReleaseTimer = timerWin.setTimeout(() => {
                 removeMenuShield();
             }, 450);
+        } else {
+            // 兜底超时：防止系统丢失 touchend 事件导致全页交互被永久拦截
+            shieldReleaseTimer = timerWin.setTimeout(() => {
+                removeMenuShield();
+            }, 10_000);
         }
     };
 
@@ -149,9 +155,9 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         }
         shieldHolding = false;
         if (shieldReleaseTimer !== null) {
-            window.clearTimeout(shieldReleaseTimer);
+            timerWin.clearTimeout(shieldReleaseTimer);
         }
-        shieldReleaseTimer = window.setTimeout(() => {
+        shieldReleaseTimer = timerWin.setTimeout(() => {
             removeMenuShield();
         }, 450);
     };
@@ -184,16 +190,22 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
     const cleanupSession = (): void => {
         ctx.activeTouchSessionCleanup = null;
         if (!session) {
+            if (shieldHolding) {
+                switchShieldToReleaseWindow();
+            }
             return;
         }
         const s = session;
         session = null;
+        if (s.menuOpenedDuringPress || shieldHolding) {
+            switchShieldToReleaseWindow();
+        }
         if (s.longPressTimer !== null) {
-            window.clearTimeout(s.longPressTimer);
+            timerWin.clearTimeout(s.longPressTimer);
             s.longPressTimer = null;
         }
         if (s.menuHoldTimer !== null) {
-            window.clearTimeout(s.menuHoldTimer);
+            timerWin.clearTimeout(s.menuHoldTimer);
             s.menuHoldTimer = null;
         }
         stopAutoScroll(s);
@@ -230,7 +242,8 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         if (dropEl) {
             const targetNotebookId = dropEl.dataset.dropNotebookId || "";
             const targetDocPath = dropEl.dataset.dropDocPath || "/";
-            if (!isInvalidMoveTarget(s.dragSources, targetNotebookId, targetDocPath)) {
+            const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
+            if (!targetNb?.closed && !isInvalidMoveTarget(s.dragSources, targetNotebookId, targetDocPath)) {
                 dropEl.classList.add("is-drop-target");
             }
         }
@@ -416,7 +429,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
 
         const isDraggableDoc = kind === "entry" && entry?.kind === "doc";
         const delayMs = isDraggableDoc ? 350 : 450;
-        nextSession.longPressTimer = window.setTimeout(() => {
+        nextSession.longPressTimer = timerWin.setTimeout(() => {
             nextSession.longPressTimer = null;
             if (session !== nextSession || nextSession.yieldedToScroll || ctx.destroyed) {
                 return;
@@ -430,7 +443,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
                 nextSession.armed = true;
                 nextSession.sourceEl?.classList.add("is-touch-armed");
                 // 继续长按不动 400ms（累计 750ms）自动展开右键菜单，保持会话到抬手避免立即关闭
-                nextSession.menuHoldTimer = window.setTimeout(() => {
+                nextSession.menuHoldTimer = timerWin.setTimeout(() => {
                     nextSession.menuHoldTimer = null;
                     if (
                         session !== nextSession
@@ -489,7 +502,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         if (s.armed) {
             if (isMoveBeyondThreshold(s.startX, s.startY, touch.clientX, touch.clientY, 10)) {
                 if (s.menuHoldTimer !== null) {
-                    window.clearTimeout(s.menuHoldTimer);
+                    timerWin.clearTimeout(s.menuHoldTimer);
                     s.menuHoldTimer = null;
                 }
                 ctx.suppressContextMenuUntil = Date.now() + 900;
@@ -503,11 +516,11 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
         if (isMoveBeyondThreshold(s.startX, s.startY, touch.clientX, touch.clientY, 10)) {
             s.yieldedToScroll = true;
             if (s.longPressTimer !== null) {
-                window.clearTimeout(s.longPressTimer);
+                timerWin.clearTimeout(s.longPressTimer);
                 s.longPressTimer = null;
             }
             if (s.menuHoldTimer !== null) {
-                window.clearTimeout(s.menuHoldTimer);
+                timerWin.clearTimeout(s.menuHoldTimer);
                 s.menuHoldTimer = null;
             }
         }
@@ -544,7 +557,10 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
             const targetId = dropEl?.dataset.dropTargetId || "";
             cleanupSession();
             if (dropEl && targetId) {
-                if (isInvalidMoveTarget(sources, targetNotebookId, targetDocPath)) {
+                const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
+                if (targetNb?.closed) {
+                    showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
+                } else if (isInvalidMoveTarget(sources, targetNotebookId, targetDocPath)) {
                     showMessage(ctx.t("msgMoveInvalid"), 3000, "error");
                 } else {
                     void ctx.moveDocsToTarget(sources, targetId);
@@ -563,7 +579,7 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
             armMenuDismissShield(false);
             cleanupSession();
             clearDelayedMenuTimer();
-            delayedMenuTimer = window.setTimeout(() => {
+            delayedMenuTimer = timerWin.setTimeout(() => {
                 delayedMenuTimer = null;
                 if (!ctx.destroyed) {
                     openContextMenuAt(kind, entry, x, y);

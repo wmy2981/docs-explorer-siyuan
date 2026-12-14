@@ -4,6 +4,7 @@ import {clampPaneWidth} from "../../state/touchLogic";
 import type {ExplorerEntry, ExplorerTabState} from "../../types";
 import {showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
+import {reopenClosedExplorerTab} from "./tabBarRenderer";
 
 export function bindSplitterResize(ctx: ExplorerContext, splitter: HTMLElement, side: "left" | "right"): void {
     splitter.addEventListener("touchstart", (ev) => {
@@ -265,7 +266,40 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
             ctx.searchInputEl?.select();
             return;
         }
+        if (ctrl && event.shiftKey && !event.altKey && event.key.toLowerCase() === "t") {
+            if ((ctx.mode === "dialog" || ctx.mode === "window") && ctx.settings.showTabBar) {
+                event.preventDefault();
+                reopenClosedExplorerTab(ctx);
+                return;
+            }
+        }
+        if (ctrl && !event.altKey && event.key === "Tab") {
+            if ((ctx.mode === "dialog" || ctx.mode === "window") && ctx.settings.showTabBar && ctx.tabs.length > 1) {
+                event.preventDefault();
+                const curIdx = ctx.tabs.findIndex((t) => t.id === ctx.activeTabId);
+                if (curIdx >= 0) {
+                    const step = event.shiftKey ? -1 : 1;
+                    const nextIdx = (curIdx + step + ctx.tabs.length) % ctx.tabs.length;
+                    ctx.activateExplorerTab(ctx.tabs[nextIdx].id);
+                }
+                return;
+            }
+        }
+        if (plainCtrl && /^[1-9]$/.test(event.key)) {
+            if ((ctx.mode === "dialog" || ctx.mode === "window") && ctx.settings.showTabBar && ctx.tabs.length > 1) {
+                event.preventDefault();
+                const digit = Number(event.key);
+                const targetIdx = digit === 9 ? ctx.tabs.length - 1 : Math.min(ctx.tabs.length - 1, digit - 1);
+                if (ctx.tabs[targetIdx]) {
+                    ctx.activateExplorerTab(ctx.tabs[targetIdx].id);
+                }
+                return;
+            }
+        }
         if (plainCtrl && event.key.toLowerCase() === "t") {
+            if ((ctx.mode === "dialog" || ctx.mode === "window") && !ctx.settings.showTabBar) {
+                return;
+            }
             event.preventDefault();
             ctx.openNewExplorerTab(ctx.getDefaultLocation());
             return;
@@ -296,7 +330,7 @@ export function moveSelectionByDelta(ctx: ExplorerContext, delta: number, extend
         return;
     }
     const ids = ordered.map(getEntrySelectionKey);
-    const currentId = tab.selectedIds[tab.selectedIds.length - 1];
+    const currentId = tab.selectionFocusId ?? tab.selectedIds[tab.selectedIds.length - 1];
     const currentIdx = currentId ? ids.indexOf(currentId) : -1;
     const nextIdx =
         currentIdx < 0
@@ -306,9 +340,11 @@ export function moveSelectionByDelta(ctx: ExplorerContext, delta: number, extend
     if (extend) {
         const anchor = tab.selectionAnchorId ?? currentId ?? targetId;
         tab.selectionAnchorId = anchor;
+        tab.selectionFocusId = targetId;
         tab.selectedIds = computeRangeSelection(ids, anchor, targetId);
     } else {
         tab.selectionAnchorId = targetId;
+        tab.selectionFocusId = targetId;
         tab.selectedIds = [targetId];
     }
     ctx.syncSelectionClasses();
@@ -327,9 +363,11 @@ export function moveSelectionToEdge(ctx: ExplorerContext, edge: "first" | "last"
     const ids = ordered.map(getEntrySelectionKey);
     const targetId = edge === "first" ? ids[0] : ids[ids.length - 1];
     if (extend && tab.selectionAnchorId) {
+        tab.selectionFocusId = targetId;
         tab.selectedIds = computeRangeSelection(ids, tab.selectionAnchorId, targetId);
     } else {
         tab.selectionAnchorId = targetId;
+        tab.selectionFocusId = targetId;
         tab.selectedIds = [targetId];
     }
     ctx.syncSelectionClasses();
@@ -351,6 +389,8 @@ export function scrollEntryIntoView(ctx: ExplorerContext, entryId: string): void
 
 export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, entry: ExplorerEntry): void {
     const selectionKey = getEntrySelectionKey(entry);
+    el.setAttribute("role", "option");
+    el.setAttribute("aria-selected", String(el.classList.contains("is-selected")));
     el.addEventListener("click", (ev) => {
         ev.stopPropagation();
         if (Date.now() < ctx.suppressNextClickUntil) {
@@ -476,7 +516,10 @@ export function bindDropTarget(ctx: ExplorerContext,
         el.classList.add("is-drop-target");
     });
 
-    el.addEventListener("dragleave", () => {
+    el.addEventListener("dragleave", (ev) => {
+        if (ev.relatedTarget instanceof Node && el.contains(ev.relatedTarget)) {
+            return;
+        }
         el.classList.remove("is-drop-target");
     });
 
@@ -557,6 +600,16 @@ export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTML
         const target = downEvent.target as HTMLElement | null;
         if (target?.closest(".de-selectable, .de-home__header, .de-details-table__head, input, button")) {
             return;
+        }
+        // 点击内容区原生滚动条时不清空选区、不触发框选
+        if (target === contentArea) {
+            const rect = contentArea.getBoundingClientRect();
+            if (
+                (contentArea.clientWidth > 0 && downEvent.clientX >= rect.left + contentArea.clientWidth)
+                || (contentArea.clientHeight > 0 && downEvent.clientY >= rect.top + contentArea.clientHeight)
+            ) {
+                return;
+            }
         }
 
         ctx.shellEl.focus({preventScroll: true});
