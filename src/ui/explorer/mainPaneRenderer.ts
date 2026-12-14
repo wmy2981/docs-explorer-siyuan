@@ -96,6 +96,8 @@ export function renderMainPane(ctx: ExplorerContext): void {
         : "none";
     contentArea.className = `de-content${tab.compactMode ? " is-compact" : ""}${transition !== "none" ? ` de-anim-${transition}` : ""}`;
     contentArea.dataset.locationKey = locationKey;
+    contentArea.setAttribute("role", "listbox");
+    contentArea.setAttribute("aria-multiselectable", "true");
     ctx.mainEl.appendChild(contentArea);
 
     const restoreSavedScroll = (): void => {
@@ -665,7 +667,7 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
         input.value = entry.name;
 
         let finished = false;
-        const commit = (): void => {
+        const commit = (restoreFocus = false): void => {
             if (finished) {
                 return;
             }
@@ -677,6 +679,9 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
                     showMessage(ctx.t("msgCannotRenameEmpty"), 3000, "error");
                 }
                 ctx.renderMainPane();
+                if (restoreFocus) {
+                    ctx.focusShellSafely();
+                }
                 return;
             }
             void ctx.performRename(entry, nextTitle);
@@ -698,16 +703,17 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
                     return;
                 }
                 ev.preventDefault();
-                commit();
+                commit(true);
             } else if (ev.key === "Escape") {
                 ev.preventDefault();
                 ev.stopPropagation();
                 finished = true;
                 ctx.renamingId = null;
                 ctx.renderMainPane();
+                ctx.focusShellSafely();
             }
         });
-        input.addEventListener("blur", commit);
+        input.addEventListener("blur", () => commit(false));
         queueMicrotask(() => {
             if (!input.isConnected) {
                 return;
@@ -781,6 +787,8 @@ export function syncSelectionClasses(ctx: ExplorerContext): void {
     const selected = new Set(tab.selectedIds);
     ctx.mainEl.querySelectorAll<HTMLElement>(".de-selectable").forEach((el) => {
         const key = el.dataset.selectionKey || el.dataset.entryId || "";
-        el.classList.toggle("is-selected", selected.has(key));
+        const isSelected = selected.has(key);
+        el.classList.toggle("is-selected", isSelected);
+        el.setAttribute("aria-selected", String(isSelected));
     });
 }

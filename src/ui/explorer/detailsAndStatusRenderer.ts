@@ -282,6 +282,7 @@ export function renderStatusBar(ctx: ExplorerContext): void {
 
     const left = ctx.doc.createElement("div");
     left.className = "de-statusbar__left";
+    left.setAttribute("aria-live", "polite");
     const parts = [ctx.t("itemsCount", {count: visible.length})];
     const selectedVisibleCount = ctx.getSelectedEntries().length;
     if (selectedVisibleCount > 0) {
@@ -298,6 +299,7 @@ export function renderStatusBar(ctx: ExplorerContext): void {
     const detailsBtn = ctx.doc.createElement("button");
     detailsBtn.type = "button";
     detailsBtn.className = `de-statusbar__view-btn${tab.viewMode === "details" ? " is-active" : ""}`;
+    detailsBtn.setAttribute("aria-pressed", String(tab.viewMode === "details"));
     detailsBtn.title = ctx.t("viewDetails");
     detailsBtn.appendChild(createSvgIcon(ctx.doc, "iconList", "de-statusbar__icon"));
     detailsBtn.addEventListener("click", () => {
@@ -311,6 +313,7 @@ export function renderStatusBar(ctx: ExplorerContext): void {
     const largeBtn = ctx.doc.createElement("button");
     largeBtn.type = "button";
     largeBtn.className = `de-statusbar__view-btn${tab.viewMode === "large-icons" ? " is-active" : ""}`;
+    largeBtn.setAttribute("aria-pressed", String(tab.viewMode === "large-icons"));
     largeBtn.title = ctx.t("viewLargeIcons");
     largeBtn.appendChild(createSvgIcon(ctx.doc, "iconLayoutGrid", "de-statusbar__icon"));
     largeBtn.addEventListener("click", () => {
