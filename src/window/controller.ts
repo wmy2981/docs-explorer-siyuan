@@ -130,6 +130,7 @@ export function createStandaloneWindowController(options: {
             options.onChromeStateChange?.();
         }
         if (titleBarMode !== "overlay") {
+            doc.documentElement.style.removeProperty("--de-wco-right");
             return;
         }
         const rootEl = doc.documentElement;
@@ -225,6 +226,14 @@ export function createStandaloneWindowController(options: {
                     attributes: true,
                     attributeFilter: ["href"],
                 });
+                const onStyleLoad = (ev: Event): void => {
+                    const target = ev.target as HTMLElement | null;
+                    if (target?.tagName === "LINK" && (target as HTMLLinkElement).rel === "stylesheet") {
+                        scheduleOverlaySync();
+                    }
+                };
+                doc.head.addEventListener("load", onStyleLoad, true);
+                cleanups.push(() => doc.head?.removeEventListener("load", onStyleLoad, true));
             }
             cleanups.push(() => themeObserver.disconnect());
         }
@@ -256,6 +265,7 @@ export function createStandaloneWindowController(options: {
                 off();
             }
             cleanups.length = 0;
+            doc.documentElement.style.removeProperty("--de-wco-right");
         },
     };
 }

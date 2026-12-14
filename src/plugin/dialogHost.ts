@@ -13,6 +13,7 @@ export interface OpenExplorerDialogOptions {
     sessionStore: SessionStore;
     i18n: I18nMap;
     initialLocation?: ExplorerLocation;
+    canPersistSession?: () => boolean;
     mergeSessionSnapshot: (snapshot: ExplorerSessionState) => ExplorerSessionState;
     onOpenSettings: () => void;
     onExplorerMounted: (explorer: ExplorerWindow) => void;
@@ -28,6 +29,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         sessionStore,
         i18n,
         initialLocation,
+        canPersistSession,
         mergeSessionSnapshot,
         onOpenSettings,
         onExplorerMounted,
@@ -40,6 +42,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
     let explorer: ExplorerWindow | null = null;
     let maximized = Boolean(initialSession?.dialogMaximized);
     let resizeBound = false;
+    let abortActiveTouchResize: (() => void) | null = null;
 
     let containerEl: HTMLElement | null = null;
     let dialogWrapperEl: HTMLElement | null = null;
@@ -91,6 +94,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         }
         maximized = nextMaximized;
         if (nextMaximized) {
+            abortActiveTouchResize?.();
             if (!savedRect) {
                 savedRect = {
                     wrapperDisplay: dialogWrapperEl?.style.display || "",
@@ -133,7 +137,13 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         }
         const container = containerEl;
         let activeFinish: (() => void) | null = null;
+        const VALID_RESIZE_DIRS = new Set<DialogResizeDirection>([
+            "move", "l", "r", "t", "d", "lt", "rt", "ld", "rd",
+        ]);
         const onTouchStart = (ev: TouchEvent): void => {
+            if (maximized) {
+                return;
+            }
             const target = ev.target as HTMLElement | null;
             if (!target) {
                 return;
@@ -168,7 +178,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
 
             const dirClass = Array.from(handleEl.classList).find((cls) => cls.startsWith("resize__"));
             const rawDir = dirClass?.slice("resize__".length) as DialogResizeDirection | undefined;
-            if (!rawDir) {
+            if (!rawDir || !VALID_RESIZE_DIRS.has(rawDir)) {
                 return;
             }
 
@@ -239,6 +249,9 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
                 if (activeFinish === forceFinish) {
                     activeFinish = null;
                 }
+                if (abortActiveTouchResize === forceFinish) {
+                    abortActiveTouchResize = null;
+                }
                 container.classList.remove("de-resize-active");
                 try {
                     if (handleEl.hasPointerCapture(pointerId)) {
@@ -255,6 +268,7 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
             const forceFinish = (): void => finish();
             activeFinish?.();
             activeFinish = forceFinish;
+            abortActiveTouchResize = forceFinish;
 
             doc.addEventListener("pointermove", onPointerMove, {passive: false});
             doc.addEventListener("pointerup", finish);
@@ -326,7 +340,8 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         },
         onToggleMaximize: () => {
             applyMaximized(!maximized);
-            if (explorer && store.get().rememberSession) {
+            const allowPersist = canPersistSession ? canPersistSession() : store.get().rememberSession;
+            if (explorer && allowPersist) {
                 const snapshot = mergeSessionSnapshot(explorer.exportSessionState());
                 snapshot.dialogMaximized = maximized;
                 sessionStore.scheduleSave(snapshot);
@@ -334,7 +349,8 @@ export function createExplorerDialog(options: OpenExplorerDialogOptions): Dialog
         },
         isMaximized: () => maximized,
         onStateChange: (snapshot) => {
-            if (!store.get().rememberSession) {
+            const allowPersist = canPersistSession ? canPersistSession() : store.get().rememberSession;
+            if (!allowPersist) {
                 return;
             }
             const merged = mergeSessionSnapshot(snapshot);

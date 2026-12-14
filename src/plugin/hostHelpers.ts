@@ -22,6 +22,7 @@ export const FILETREE_WS_CMDS = new Set([
     "reloadNotebookInfo",
     "createnotebook",
     "mount",
+    "unmount",
     "closeBox",
     "removeBox",
     "createdailynote",
