@@ -70,6 +70,8 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
 
 export function renderNavPane(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
+    const prevScrollTop = ctx.navPaneEl.scrollTop;
+    ctx.navPaneEl.setAttribute("role", "tree");
     ctx.navPaneEl.replaceChildren();
 
     // 主页入口
@@ -132,7 +134,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
                 bookmark: "",
                 tags: [],
                 closed: pin.kind === "notebook" ? nb?.closed : false,
-                encrypted: pin.kind === "notebook" ? Boolean(nb?.encrypted) : Boolean(nb?.encrypted),
+                encrypted: Boolean(nb?.encrypted),
             };
             qaSection.appendChild(
                 createNavRow(ctx, {
@@ -143,7 +145,9 @@ export function renderNavPane(ctx: ExplorerContext): void {
                     icon: pin.kind === "notebook" ? "iconNotebook" : "iconFolder",
                     isActive: isSameLocation(tab.location, loc),
                     depth: 0,
-                    dropTarget: {notebookId: pin.notebookId, docPath: pin.path, docId: pin.id, kind: pin.kind},
+                    dropTarget: pin.kind === "notebook" && nb?.closed
+                        ? undefined
+                        : {notebookId: pin.notebookId, docPath: pin.path, docId: pin.id, kind: pin.kind},
                     contextEntry: entry,
                     onClick: () => void ctx.navigateTo(loc),
                     onMiddleClick: () => ctx.openNewExplorerTab(loc),
@@ -243,6 +247,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
 
     ctx.navPaneEl.appendChild(wsSection);
     ctx.lastExpandedNavKey = null;
+    ctx.navPaneEl.scrollTop = prevScrollTop;
 }
 
 function appendNavDocChildren(ctx: ExplorerContext, 
@@ -331,6 +336,13 @@ function createNavRow(ctx: ExplorerContext, options: {
 }): HTMLElement {
     const row = ctx.doc.createElement("div");
     row.className = `de-nav__row${options.isActive ? " de-nav__row--active" : ""}${options.muted ? " is-muted" : ""}`;
+    row.setAttribute("role", "treeitem");
+    if (options.hasExpander) {
+        row.setAttribute("aria-expanded", String(Boolean(options.expanded)));
+    }
+    if (options.isActive) {
+        row.setAttribute("aria-current", "page");
+    }
     row.style.paddingLeft = `${8 + options.depth * 14}px`;
     if (options.contextEntry) {
         row.dataset.navContext = "true";
