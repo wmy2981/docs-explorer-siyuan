@@ -49,14 +49,17 @@ export function clampPaneWidth(
 ): number {
     const minWidth = side === "left" ? 160 : 220;
     const baseMax = side === "left" ? 480 : 560;
-    if (bodyWidth <= 0) {
-        return Math.round(Math.min(baseMax, Math.max(minWidth, desiredWidth)));
+    const safeDesired = Number.isFinite(desiredWidth) ? desiredWidth : minWidth;
+    const safeBodyWidth = Number.isFinite(bodyWidth) ? bodyWidth : 0;
+    const safeOtherWidth = Number.isFinite(otherPaneWidth) ? otherPaneWidth : 0;
+    if (safeBodyWidth <= 0) {
+        return Math.round(Math.min(baseMax, Math.max(minWidth, safeDesired)));
     }
     const minMainWidth = 200;
     const splitterReserve = otherPaneVisible ? 12 : 6;
-    const availableMax = bodyWidth - minMainWidth - splitterReserve - (otherPaneVisible ? otherPaneWidth : 0);
+    const availableMax = safeBodyWidth - minMainWidth - splitterReserve - (otherPaneVisible ? safeOtherWidth : 0);
     const effectiveMax = Math.max(minWidth, Math.min(baseMax, availableMax));
-    return Math.round(Math.min(effectiveMax, Math.max(minWidth, desiredWidth)));
+    return Math.round(Math.min(effectiveMax, Math.max(minWidth, safeDesired)));
 }
 
 /**
@@ -105,7 +108,7 @@ export function computeDialogMoveResizeRect(
         const maxL = Math.max(minL, rightEdge - minWidth);
         const clampedLeft = Math.min(maxL, Math.max(minL, startRect.left + dx));
         left = clampedLeft;
-        width = rightEdge - clampedLeft;
+        width = Math.max(minWidth, rightEdge - clampedLeft);
     }
     if (dir.includes("d")) {
         const maxH = Math.max(minHeight, viewport.height - startRect.top);
@@ -115,7 +118,7 @@ export function computeDialogMoveResizeRect(
         const maxT = Math.max(minTop, bottomEdge - minHeight);
         const clampedTop = Math.min(maxT, Math.max(minTop, startRect.top + dy));
         top = clampedTop;
-        height = bottomEdge - clampedTop;
+        height = Math.max(minHeight, bottomEdge - clampedTop);
     }
 
     return {

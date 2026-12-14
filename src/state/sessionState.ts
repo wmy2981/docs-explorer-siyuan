@@ -9,6 +9,7 @@ import type {
     SortOrder,
     ViewMode,
 } from "../types";
+import {normalizeDocPath, stripSyExt} from "../utils/format";
 import {logger} from "../utils/logger";
 
 export const SESSION_STORAGE_KEY = "session.json";
@@ -71,17 +72,18 @@ function normalizeLocation(raw: unknown, allowSearch = true): ExplorerLocation |
         case "doc": {
             const notebookId = typeof r.notebookId === "string" ? r.notebookId.trim() : "";
             const docId = typeof r.docId === "string" ? r.docId.trim() : "";
-            const docPath = typeof r.docPath === "string" ? r.docPath.trim() : "";
-            if (!notebookId || !docId || !docPath) {
+            const rawDocPath = typeof r.docPath === "string" ? r.docPath.trim() : "";
+            if (!notebookId || !docId || !rawDocPath) {
                 return null;
             }
+            const docPath = normalizeDocPath(rawDocPath);
             return {
                 kind: "doc",
                 notebookId,
                 notebookName: typeof r.notebookName === "string" ? r.notebookName : "",
                 docId,
                 docPath,
-                docName: typeof r.docName === "string" ? r.docName : docId,
+                docName: stripSyExt(typeof r.docName === "string" ? r.docName : docId) || docId,
                 hPath: typeof r.hPath === "string" ? r.hPath : "",
             };
         }
@@ -109,15 +111,24 @@ function normalizeTabState(raw: unknown): SavedExplorerTabState | null {
     }
     const r = raw as Record<string, unknown>;
     const fallbackLocation = normalizeLocation(r.location) ?? {kind: "home"};
-    const rawHistory = Array.isArray(r.history)
-        ? r.history.map((item) => normalizeLocation(item)).filter((item): item is ExplorerLocation => Boolean(item))
-        : [];
-
-    let history = rawHistory;
-    let rawIndex =
+    const rawEntries = Array.isArray(r.history) ? r.history : [];
+    const originalIndex =
         typeof r.historyIndex === "number" && Number.isFinite(r.historyIndex)
             ? Math.round(r.historyIndex)
-            : history.length - 1;
+            : null;
+    const rawHistory: ExplorerLocation[] = [];
+    let droppedBeforeIndex = 0;
+    for (let idx = 0; idx < rawEntries.length; idx += 1) {
+        const normalizedItem = normalizeLocation(rawEntries[idx]);
+        if (normalizedItem) {
+            rawHistory.push(normalizedItem);
+        } else if (originalIndex !== null && idx < originalIndex) {
+            droppedBeforeIndex += 1;
+        }
+    }
+
+    let history = rawHistory;
+    let rawIndex = originalIndex !== null ? originalIndex - droppedBeforeIndex : history.length - 1;
 
     if (history.length > MAX_SAVED_HISTORY) {
         const overflow = history.length - MAX_SAVED_HISTORY;
@@ -179,8 +190,8 @@ function normalizeExpandedDocNodes(raw: unknown): ExpandedDocNodeRef[] {
         const r = candidate as Record<string, unknown>;
         const id = typeof r.id === "string" ? r.id.trim() : "";
         const notebookId = typeof r.notebookId === "string" ? r.notebookId.trim() : "";
-        const path = typeof r.path === "string" ? r.path.trim() : "";
-        if (!id || !notebookId || !path || seen.has(id)) {
+        const rawPath = typeof r.path === "string" ? r.path.trim() : "";
+        if (!id || !notebookId || !rawPath || seen.has(id)) {
             continue;
         }
         seen.add(id);
@@ -188,7 +199,7 @@ function normalizeExpandedDocNodes(raw: unknown): ExpandedDocNodeRef[] {
             id,
             notebookId,
             notebookName: typeof r.notebookName === "string" ? r.notebookName : "",
-            path,
+            path: normalizeDocPath(rawPath),
         });
     }
     return result;
@@ -278,6 +289,7 @@ export class SessionStore {
     private pendingState: ExplorerSessionState | null = null;
     private debounceTimer: ReturnType<typeof setTimeout> | null = null;
     private writeQueue: Promise<void> = Promise.resolve();
+    private revision = 0;
     private readonly host: SessionHost;
 
     public constructor(host: SessionHost) {
@@ -289,12 +301,21 @@ export class SessionStore {
     }
 
     public async load(): Promise<ExplorerSessionState | null> {
-        await this.writeQueue;
-        delete this.host.data[SESSION_STORAGE_KEY];
-        const raw = await withSessionTimeout(this.host.loadData(SESSION_STORAGE_KEY), "session loadData");
-        const normalized = normalizeSessionState(raw);
-        this.current = normalized;
-        return this.get();
+        if (this.pendingState || this.debounceTimer !== null) {
+            await this.flush();
+        }
+        const loadRevision = this.revision;
+        const loadTask = this.writeQueue.then(async () => {
+            delete this.host.data[SESSION_STORAGE_KEY];
+            const raw = await withSessionTimeout(this.host.loadData(SESSION_STORAGE_KEY), "session loadData");
+            const normalized = normalizeSessionState(raw);
+            if (this.revision === loadRevision) {
+                this.current = normalized;
+            }
+            return this.get();
+        });
+        this.writeQueue = loadTask.then(() => {}, () => {});
+        return loadTask;
     }
 
     public scheduleSave(state: ExplorerSessionState): void {
@@ -302,6 +323,7 @@ export class SessionStore {
         if (!normalized) {
             return;
         }
+        this.revision += 1;
         this.current = normalized;
         this.pendingState = normalized;
         if (this.debounceTimer !== null) {
@@ -340,6 +362,7 @@ export class SessionStore {
             clearTimeout(this.debounceTimer);
             this.debounceTimer = null;
         }
+        this.revision += 1;
         this.pendingState = null;
         this.current = null;
         delete this.host.data[SESSION_STORAGE_KEY];

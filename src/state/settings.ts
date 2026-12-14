@@ -15,6 +15,7 @@ import type {
     TopBarPosition,
     ViewMode,
 } from "../types";
+import {normalizeDocPath, stripSyExt} from "../utils/format";
 import {logger} from "../utils/logger";
 
 export const SETTINGS_STORAGE_KEY = "settings.json";
@@ -163,7 +164,8 @@ export const DETAIL_COLUMN_LIMITS: Record<
 
 export function clampDetailColumnWidth(key: DetailColumnKey, width: number): number {
     const limit = DETAIL_COLUMN_LIMITS[key];
-    return Math.round(Math.min(limit.max, Math.max(limit.min, width)));
+    const safeWidth = Number.isFinite(width) ? width : limit.defaultWidth;
+    return Math.round(Math.min(limit.max, Math.max(limit.min, safeWidth)));
 }
 
 export function normalizeDetailColumnWidths(raw: unknown): DetailColumnWidths {
@@ -244,8 +246,8 @@ function normalizePinnedItems(raw: unknown): PinnedItem[] {
             id,
             notebookId,
             notebookName: typeof record.notebookName === "string" ? record.notebookName : "",
-            name: typeof record.name === "string" ? record.name : id,
-            path: typeof record.path === "string" && record.path ? record.path : "/",
+            name: stripSyExt(typeof record.name === "string" ? record.name : id) || id,
+            path: typeof record.path === "string" && record.path ? normalizeDocPath(record.path) : "/",
             hPath: typeof record.hPath === "string" ? record.hPath : "",
             icon: typeof record.icon === "string" ? record.icon : "",
         });
@@ -356,7 +358,10 @@ export class SettingsStore {
         const nextPromise = this.writeQueue.then(async () => {
             delete this.host.data[SETTINGS_STORAGE_KEY];
             const raw = await withStorageTimeout(this.host.loadData(SETTINGS_STORAGE_KEY), "settings loadData");
-            if (options?.preserveOnEmpty && (!raw || typeof raw !== "object")) {
+            if (
+                options?.preserveOnEmpty
+                && (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw as Record<string, unknown>).length === 0)
+            ) {
                 return this.get();
             }
             const normalized = normalizeSettings(raw);
