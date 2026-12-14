@@ -215,6 +215,7 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public tabScrollPositions = new Map<string, {locationKey: string; top: number; left: number}>();
     /** @internal */ public dragSelectionIds: string[] = [];
     /** @internal */ public searchDebounceTimer: number | null = null;
+    /** @internal */ public addressNavSeq = 0;
     /** @internal */ public detailRequestSeq = 0;
     /** @internal */ public currentDetail: DocDetailData | null = null;
     /** @internal */ public currentDetailEntry: ExplorerEntry | null = null;
@@ -467,6 +468,7 @@ export class ExplorerWindow implements ExplorerContext {
             searchRecursive: this.settings.defaultSearchRecursive,
             selectedIds: [],
             selectionAnchorId: null,
+            selectionFocusId: null,
             entries: [],
             homeData: null,
             loading: false,
@@ -493,6 +495,7 @@ export class ExplorerWindow implements ExplorerContext {
             searchRecursive: saved.searchRecursive,
             selectedIds: [],
             selectionAnchorId: null,
+            selectionFocusId: null,
             entries: [],
             homeData: null,
             loading: false,
@@ -578,6 +581,13 @@ export class ExplorerWindow implements ExplorerContext {
             };
             win.addEventListener("resize", onWindowResize);
             this.globalListeners.push(() => win.removeEventListener("resize", onWindowResize));
+            if (typeof win.ResizeObserver === "function") {
+                const ro = new win.ResizeObserver(() => {
+                    this.applyPaneWidths();
+                });
+                ro.observe(bodyEl);
+                this.globalListeners.push(() => ro.disconnect());
+            }
         }
     }
 
@@ -845,6 +855,9 @@ export class ExplorerWindow implements ExplorerContext {
                 if (tab.selectionAnchorId && !validIds.has(tab.selectionAnchorId)) {
                     tab.selectionAnchorId = null;
                 }
+                if (tab.selectionFocusId && !validIds.has(tab.selectionFocusId)) {
+                    tab.selectionFocusId = null;
+                }
                 if (tab.id === this.activeTabId) {
                     this.syncOuterTabTitle();
                     this.renderAll();
@@ -1009,11 +1022,18 @@ export class ExplorerWindow implements ExplorerContext {
     }
 
     /** @internal */
+    public cleanupTabState(tabId: string): void {
+        this.tabScrollPositions.delete(tabId);
+        this.tabLoadSeq.delete(tabId);
+    }
+
+    /** @internal */
     public async navigateTo(
         location: ExplorerLocation,
         transition: "forward" | "back" = "forward",
     ): Promise<void> {
         const tab = this.getActiveTab();
+        this.addressNavSeq += 1;
         closeAllTrackedMenus();
         this.cancelSearchDebounce();
         this.editingAddress = false;
@@ -1028,6 +1048,7 @@ export class ExplorerWindow implements ExplorerContext {
         tab.location = location;
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        tab.selectionFocusId = null;
         this.pendingContentTransition = transition;
         this.emitStateChange();
         await this.loadTabContent(tab);
@@ -1039,6 +1060,7 @@ export class ExplorerWindow implements ExplorerContext {
         if (!canGoBack(tab.historyIndex)) {
             return;
         }
+        this.addressNavSeq += 1;
         this.cancelSearchDebounce();
         this.editingAddress = false;
         this.editingAddressDraft = null;
@@ -1048,6 +1070,7 @@ export class ExplorerWindow implements ExplorerContext {
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        tab.selectionFocusId = null;
         this.pendingContentTransition = "back";
         this.emitStateChange();
         void this.loadTabContent(tab);
@@ -1059,6 +1082,7 @@ export class ExplorerWindow implements ExplorerContext {
         if (!canGoForward(tab.history, tab.historyIndex)) {
             return;
         }
+        this.addressNavSeq += 1;
         this.cancelSearchDebounce();
         this.editingAddress = false;
         this.editingAddressDraft = null;
@@ -1068,6 +1092,7 @@ export class ExplorerWindow implements ExplorerContext {
         tab.searchQuery = tab.location.kind === "search" ? tab.location.query : "";
         tab.selectedIds = [];
         tab.selectionAnchorId = null;
+        tab.selectionFocusId = null;
         this.pendingContentTransition = "forward";
         this.emitStateChange();
         void this.loadTabContent(tab);
