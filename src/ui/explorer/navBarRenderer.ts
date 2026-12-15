@@ -615,8 +615,10 @@ export function formatLocationPathString(ctx: ExplorerContext, location: Explore
 }
 
 export async function navigateByPathString(ctx: ExplorerContext, raw: string): Promise<boolean> {
+    const navSeq = ++ctx.addressNavSeq;
+    const isStale = (): boolean => ctx.destroyed || ctx.addressNavSeq !== navSeq;
     const failWithKeepEdit = (): false => {
-        if (ctx.destroyed) {
+        if (isStale()) {
             return false;
         }
         showMessage(ctx.t("msgAddressNotFound", {path: raw}), 4000, "error");
@@ -647,7 +649,7 @@ export async function navigateByPathString(ctx: ExplorerContext, raw: string): P
         }
         if (parsed.kind === "doc-id") {
             const foundById = await api.getDocEntryById(parsed.docId, ctx.notebookNames);
-            if (ctx.destroyed) {
+            if (isStale()) {
                 return false;
             }
             if (!foundById) {
@@ -698,7 +700,7 @@ export async function navigateByPathString(ctx: ExplorerContext, raw: string): P
         for (let i = 1; i < parts.length; i++) {
             const targetSeg = parts[i].toLowerCase();
             const res = await api.listDocsByPath(nb.id, nb.name, currentPath, ctx.settings.showHiddenDocs);
-            if (ctx.destroyed) {
+            if (isStale()) {
                 return false;
             }
             const found = res.entries.find(
@@ -717,7 +719,7 @@ export async function navigateByPathString(ctx: ExplorerContext, raw: string): P
         if (!matched) {
             const fallbackHPath = `/${parts.slice(1).join("/")}`;
             matched = await api.findDocEntryByHPath(nb.id, fallbackHPath, ctx.notebookNames);
-            if (ctx.destroyed) {
+            if (isStale()) {
                 return false;
             }
         }
@@ -943,6 +945,7 @@ export function triggerSearchImmediate(ctx: ExplorerContext, rawQuery: string): 
             ctx.emitStateChange();
             void ctx.loadTabContent(tab);
         } else {
+            ctx.syncSearchBox();
             ctx.emitStateChange();
             ctx.renderMainPane();
             ctx.renderCommandBar();

@@ -124,5 +124,16 @@ describe("undoManager", () => {
             "/nb/a/b.sy",
             "/nb/a/b/c.sy",
         ]);
+
+        // Windows backslash paths sort shallowest-first too
+        expect(sortHistoryPathsForRollback([
+            "2026\\nb-1\\p1\\p2\\c2.sy",
+            "2026\\nb-1\\p1.sy",
+            "2026\\nb-1\\p1\\p2.sy",
+        ])).toEqual([
+            "2026\\nb-1\\p1.sy",
+            "2026\\nb-1\\p1\\p2.sy",
+            "2026\\nb-1\\p1\\p2\\c2.sy",
+        ]);
     });
 });

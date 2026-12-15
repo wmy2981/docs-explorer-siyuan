@@ -11,6 +11,11 @@ on:
 permissions:
   contents: write
 
+# 发布任务串行执行，不取消正在进行的发布，避免两个 Release 同时创建
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     # 手动触发可以选任意分支，这里再拦一道：非 main 一律不发布
@@ -45,7 +50,20 @@ jobs:
             echo "::error::plugin.json ($plugin_version) and package.json ($package_version) versions differ"
             exit 1
           fi
+          node - "$plugin_version" <<'EOF'
+          const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+          const version = process.argv[2];
+          if (!semver.test(version)) {
+            console.error(`::error::${version} is not a valid SemVer version`);
+            process.exit(1);
+          }
+          EOF
           echo "version=$plugin_version" >> "$GITHUB_OUTPUT"
+          if [[ "$plugin_version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -148,10 +166,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "v${{ steps.version.outputs.version }}" package.zip \
-            --target "${{ github.sha }}" \
-            --title "v${{ steps.version.outputs.version }}" \
+          args=(
+            "v${{ steps.version.outputs.version }}"
+            package.zip
+            --target "${{ github.sha }}"
+            --title "v${{ steps.version.outputs.version }}"
             --notes-file RELEASE_NOTES.md
+          )
+          if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
 
       # 版本校验失败（不一致或降级）时也会执行，产物始终可从 Actions 页面下载
       - name: Upload package

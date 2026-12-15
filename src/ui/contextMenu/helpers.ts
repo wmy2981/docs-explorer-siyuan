@@ -3,6 +3,9 @@ import {createSvgIcon, resolveAvailableIconId} from "../../utils/format";
 import type {QuickActionDef} from "./types";
 
 const activeMenuCleanups = new WeakMap<HTMLElement, () => void>();
+const registeredMenuCleanups = new Set<() => void>();
+const recentlyDismissedAnchors = new WeakMap<HTMLElement, number>();
+const ANCHOR_REOPEN_GUARD_MS = 280;
 
 const SUBMENU_HIDE_DELAY_MS = 140;
 
@@ -48,6 +51,14 @@ export function closeAllTrackedMenus(): void {
     }
 }
 
+/** 卸载插件时清理所有残留的原生菜单悬停监听器（包括顶栏右键菜单）。 */
+export function cleanupAllMenuHoverListeners(): void {
+    for (const cleanup of [...registeredMenuCleanups]) {
+        cleanup();
+    }
+    registeredMenuCleanups.clear();
+}
+
 function isTargetInsideAnyMenu(target: Node | null, menuEl: HTMLElement | null): boolean {
     if (!target) {
         return false;
@@ -62,7 +73,12 @@ function isTargetInsideAnyMenu(target: Node | null, menuEl: HTMLElement | null):
     return Boolean(el.closest(".b3-menu, .b3-menu__submenu, .de-touch-menu-shield"));
 }
 
-function bindMenuOutsideDismiss(menu: Menu, targetDoc: Document | null, onClosed: () => void): () => void {
+function bindMenuOutsideDismiss(
+    menu: Menu,
+    targetDoc: Document | null,
+    onClosed: () => void,
+    anchorEl?: HTMLElement | null,
+): () => void {
     const rawEl = (menu as {element?: HTMLElement} | null | undefined)?.element;
     const doc = targetDoc ?? rawEl?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
     if (!doc || typeof doc.addEventListener !== "function") {
@@ -100,6 +116,9 @@ function bindMenuOutsideDismiss(menu: Menu, targetDoc: Document | null, onClosed
         }
         if (isTargetInsideAnyMenu(ev.target as Node | null, menuEl)) {
             return;
+        }
+        if ((ev.type === "pointerdown" || ev.type === "mousedown") && anchorEl && ev.target instanceof Node && anchorEl.contains(ev.target)) {
+            recentlyDismissedAnchors.set(anchorEl, Date.now());
         }
         dismiss();
     };
@@ -255,15 +274,21 @@ export function bindMenuHoverCleanup(menu: Menu | {element?: HTMLElement} | obje
         menuEl.removeEventListener("mouseenter", onMouseEnter);
         menuEl.removeEventListener("mouseleave", onMouseLeave);
         menuEl.removeEventListener("mouseover", onMouseOver);
+        registeredMenuCleanups.delete(cleanup);
         if (activeMenuCleanups.get(menuEl) === cleanup) {
             activeMenuCleanups.delete(menuEl);
         }
     };
     activeMenuCleanups.set(menuEl, cleanup);
+    registeredMenuCleanups.add(cleanup);
     return cleanup;
 }
 
-export function createTrackedMenu(menuId: string, targetDoc?: Document | null): Menu {
+export function createTrackedMenu(
+    menuId: string,
+    targetDoc?: Document | null,
+    anchorEl?: HTMLElement | null,
+): Menu {
     closeAllTrackedMenus();
     let cleanupHover: (() => void) | null = null;
     let cleanupDismiss: (() => void) | null = null;
@@ -301,7 +326,7 @@ export function createTrackedMenu(menuId: string, targetDoc?: Document | null): 
     activeTrackedMenus.add(handle);
     releaseMenuOpenClass = acquireMenuOpenClass(resolvedDoc);
     cleanupHover = bindMenuHoverCleanup(menu);
-    cleanupDismiss = bindMenuOutsideDismiss(menu, resolvedDoc, detachAll);
+    cleanupDismiss = bindMenuOutsideDismiss(menu, resolvedDoc, detachAll, anchorEl);
     return menu;
 }
 
@@ -403,14 +428,22 @@ export function openPopupMenuAtElement(
     items: IMenu[],
     menuId: string,
 ): void {
+    const dismissedAt = recentlyDismissedAnchors.get(anchor);
+    if (dismissedAt !== undefined) {
+        recentlyDismissedAnchors.delete(anchor);
+        if (Date.now() - dismissedAt < ANCHOR_REOPEN_GUARD_MS) {
+            return;
+        }
+    }
     const doc = getSafeDoc(anchor.ownerDocument);
     const rect = anchor.getBoundingClientRect();
-    const menu = createTrackedMenu(menuId, doc);
+    const menu = createTrackedMenu(menuId, doc, anchor);
+    const builder = new SafeMenuBuilder(menu, doc);
     for (const item of items) {
         if (item.type === "separator") {
-            menu.addSeparator();
+            builder.addSeparator();
         } else {
-            addResolvedItem(menu, doc, item);
+            builder.addItem(item);
         }
     }
     menu.open({
@@ -429,11 +462,12 @@ export function createSimpleMenu(
 ): void {
     const doc = getSafeDoc(targetDoc ?? undefined);
     const menu = createTrackedMenu(menuId, doc);
+    const builder = new SafeMenuBuilder(menu, doc);
     for (const item of items) {
         if (item.type === "separator") {
-            menu.addSeparator();
+            builder.addSeparator();
         } else {
-            addResolvedItem(menu, doc, item);
+            builder.addItem(item);
         }
     }
     menu.open(position);

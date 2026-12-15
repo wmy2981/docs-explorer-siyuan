@@ -255,9 +255,9 @@ export class NativeWindowManager {
                 this.revealTimers.delete(win);
             }
             try {
-                // 校准 Windows 高 DPI/边框带来的初始宽高偏差，避免每次重开窗口持续膨胀
+                // 校准 Windows 高 DPI/边框带来的初始宽高偏差（最大化前测量），避免每次重开窗口持续膨胀
                 const actual = win.getBounds?.();
-                if (actual && !bounds.maximized) {
+                if (actual) {
                     this.sizeOffsets.set(win, {
                         width: Math.max(0, actual.width - bounds.width),
                         height: Math.max(0, actual.height - bounds.height),
@@ -295,11 +295,12 @@ export class NativeWindowManager {
                         return;
                     }
                     try {
-                        if (win.isMinimized?.() || win.isFullScreen?.()) {
+                        const minimizedOrFull = Boolean(win.isMinimized?.() || win.isFullScreen?.());
+                        if (minimizedOrFull && !closing) {
                             return;
                         }
                         const maximized = Boolean(win.isMaximized?.());
-                        if (!maximized) {
+                        if (!maximized && !minimizedOrFull) {
                             const rect = win.getBounds?.();
                             if (rect) {
                                 const offset = this.sizeOffsets.get(win);
@@ -356,6 +357,16 @@ export class NativeWindowManager {
             const result = win.loadURL(targetUrl);
             if (result && typeof (result as Promise<void>).catch === "function") {
                 void (result as Promise<void>).catch((error) => {
+                    const code = (error as {code?: string; errno?: number} | null)?.code;
+                    const errno = (error as {errno?: number} | null)?.errno;
+                    if (
+                        this.safeIsDestroyed(win)
+                        || !this.trackedWindows.has(win)
+                        || code === "ERR_ABORTED"
+                        || errno === -3
+                    ) {
+                        return;
+                    }
                     logger.warn("Native BrowserWindow loadURL failed:", error);
                     this.destroyWindow(win);
                     options.onLoadFailed?.(error);

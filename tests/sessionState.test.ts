@@ -259,4 +259,26 @@ describe("SessionStore", () => {
             vi.useRealTimers();
         }
     });
+
+    it("remaps historyIndex when invalid history entries precede it and normalizes paths/.sy", () => {
+        const normalized = normalizeSessionState({
+            tabs: [{
+                location: {kind: "workspace"},
+                history: [
+                    {kind: "notebook"}, // invalid -> dropped
+                    {kind: "home"},
+                    {kind: "doc", notebookId: "nb1", docId: "d1", docPath: "d1.sy", docName: "Note.sy"},
+                ],
+                historyIndex: 2,
+            }],
+            activeTabIndex: 0,
+        });
+        expect(normalized).not.toBeNull();
+        expect(normalized!.tabs[0].historyIndex).toBe(1);
+        expect(normalized!.tabs[0].location).toMatchObject({
+            kind: "doc",
+            docPath: "/d1.sy",
+            docName: "Note",
+        });
+    });
 });

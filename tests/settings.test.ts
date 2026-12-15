@@ -311,4 +311,24 @@ describe("SettingsStore", () => {
         updated.docOpenModes.tab.primary = "new-tab";
         expect(store.get().docOpenModes.tab.primary).toBe("current-tab");
     });
+
+    it("preserves current settings when preserveOnEmpty reload returns an empty object", async () => {
+        let diskValue: unknown = {compactMode: true};
+        const store = new SettingsStore({
+            data: {},
+            async loadData() {
+                return diskValue;
+            },
+            async saveData(_key, content) {
+                diskValue = content;
+                return {code: 0};
+            },
+        });
+        await store.load();
+        expect(store.get().compactMode).toBe(true);
+
+        diskValue = {};
+        const reloaded = await store.load({preserveOnEmpty: true});
+        expect(reloaded.compactMode).toBe(true);
+    });
 });

@@ -84,6 +84,7 @@ export interface ExplorerContext {
     tabScrollPositions: Map<string, {locationKey: string; top: number; left: number}>;
     dragSelectionIds: string[];
     searchDebounceTimer: number | null;
+    addressNavSeq: number;
     detailRequestSeq: number;
     currentDetail: DocDetailData | null;
     currentDetailEntry: ExplorerEntry | null;
@@ -146,6 +147,7 @@ export interface ExplorerContext {
     openNewExplorerTab(location: ExplorerLocation): void;
     activateExplorerTab(tabId: string): void;
     closeExplorerTab(tabId: string): void;
+    cleanupTabState(tabId: string): void;
     navigateTo(location: ExplorerLocation, transition?: "forward" | "back"): Promise<void>;
     goBack(): void;
     goForward(): void;

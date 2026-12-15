@@ -246,7 +246,7 @@
 
         &--close:hover {
             background-color: var(--b3-theme-error);
-            color: var(--b3-theme-on-error);
+            color: var(--b3-theme-on-error, var(--b3-theme-on-primary, #fff));
         }
     }
 
@@ -261,6 +261,7 @@
         height: 38px;
         -webkit-app-region: drag;
 
+        .de-tabbar__strip,
         .de-tabbar__tab,
         .de-tabbar__close,
         .de-tabbar__add,

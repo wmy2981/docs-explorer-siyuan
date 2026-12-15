@@ -24,6 +24,7 @@ function createCmdIconBtn(
     btn.setAttribute("aria-label", title);
     if (isMenuTrigger) {
         btn.setAttribute("data-menu", "true");
+        btn.setAttribute("aria-haspopup", "menu");
     }
     btn.disabled = disabled;
     btn.appendChild(createSvgIcon(doc, iconId, "de-cmdbar__icon"));
@@ -52,6 +53,7 @@ function createCmdTextBtn(
     btn.title = label;
     if (isMenuTrigger) {
         btn.setAttribute("data-menu", "true");
+        btn.setAttribute("aria-haspopup", "menu");
     }
     btn.appendChild(createSvgIcon(doc, iconId, "de-cmdbar__icon"));
     const span = doc.createElement("span");
@@ -86,6 +88,7 @@ export function renderCommandBar(ctx: ExplorerContext): void {
     newBtn.type = "button";
     newBtn.className = "de-cmdbar__btn de-cmdbar__btn--primary";
     newBtn.setAttribute("data-menu", "true");
+    newBtn.setAttribute("aria-haspopup", "menu");
     newBtn.appendChild(createSvgIcon(ctx.doc, "iconAdd", "de-cmdbar__icon"));
     const newLabel = ctx.doc.createElement("span");
     newLabel.textContent = ctx.t("newItem");
@@ -299,6 +302,7 @@ export function renderCommandBar(ctx: ExplorerContext): void {
             ctx.renderCommandBar();
         },
     );
+    multiSelectBtn.setAttribute("aria-pressed", String(ctx.touchMultiSelectMode));
     if (ctx.touchMultiSelectMode) {
         multiSelectBtn.classList.add("is-active");
     }
@@ -324,6 +328,7 @@ export function renderCommandBar(ctx: ExplorerContext): void {
             }
         },
     );
+    detailsBtn.setAttribute("aria-pressed", String(ctx.showDetailsPane));
     if (ctx.showDetailsPane) {
         detailsBtn.classList.add("is-active");
     }

@@ -79,7 +79,7 @@ function clampByte(n: number): number {
 /** 将常见 CSS 颜色（#rgb/#rrggbb/#rrggbbaa/rgb()/rgba()）转为 `#rrggbb` 供 Electron 窗口背景使用。 */
 export function normalizeHexColor(raw: string, fallback: string): string {
     const trimmed = raw.trim();
-    const shortHex = trimmed.match(/^#([0-9a-f]{3})$/i);
+    const shortHex = trimmed.match(/^#([0-9a-f]{3})[0-9a-f]?$/i);
     if (shortHex) {
         const [r, g, b] = shortHex[1].split("");
         return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
@@ -88,7 +88,9 @@ export function normalizeHexColor(raw: string, fallback: string): string {
     if (fullHex) {
         return `#${fullHex[1]}`.toLowerCase();
     }
-    const rgbMatch = trimmed.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i);
+    const rgbMatch = trimmed.match(
+        /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*(?:,|\/)\s*[\d.]+%?)?\s*\)$/i,
+    );
     if (rgbMatch) {
         const toHex = (val: string) => clampByte(Number(val)).toString(16).padStart(2, "0");
         return `#${toHex(rgbMatch[1])}${toHex(rgbMatch[2])}${toHex(rgbMatch[3])}`;
@@ -100,13 +102,18 @@ export function normalizeHexColor(raw: string, fallback: string): string {
 export function normalizeOverlaySymbolColor(raw: string, fallback: string): string {
     const trimmed = raw.trim();
     const rgbaMatch = trimmed.match(
-        /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)$/i,
+        /^rgba?\(\s*(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)\s*(?:,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*(?:,|\/)\s*(\d+(?:\.\d+)?%?))?\s*\)$/i,
     );
     if (rgbaMatch) {
         const r = clampByte(Number(rgbaMatch[1]));
         const g = clampByte(Number(rgbaMatch[2]));
         const b = clampByte(Number(rgbaMatch[3]));
-        const a = rgbaMatch[4] === undefined ? 1 : Math.min(1, Math.max(0, Number(rgbaMatch[4])));
+        let a = 1;
+        if (rgbaMatch[4] !== undefined) {
+            const rawAlpha = rgbaMatch[4];
+            const parsedAlpha = rawAlpha.endsWith("%") ? Number(rawAlpha.slice(0, -1)) / 100 : Number(rawAlpha);
+            a = Number.isFinite(parsedAlpha) ? Math.min(1, Math.max(0, parsedAlpha)) : 1;
+        }
         return `rgba(${r}, ${g}, ${b}, ${a})`;
     }
     return normalizeHexColor(trimmed, fallback);
@@ -146,7 +153,7 @@ export function resolveThemeAppearance(doc: Document): {
     }
 }
 
-function isValidExplorerLocation(raw: unknown): raw is ExplorerLocation {
+function isValidExplorerLocation(raw: unknown, allowSearch = true): raw is ExplorerLocation {
     if (!raw || typeof raw !== "object") {
         return false;
     }
@@ -167,7 +174,7 @@ function isValidExplorerLocation(raw: unknown): raw is ExplorerLocation {
                 && r.docPath.trim().length > 0
             );
         case "search":
-            return typeof r.query === "string" && isValidExplorerLocation(r.scope);
+            return allowSearch && typeof r.query === "string" && isValidExplorerLocation(r.scope, false);
         default:
             return false;
     }
@@ -261,9 +268,13 @@ export function computeNativeWindowBounds(
         const width = Math.min(maxWidth, Math.max(NATIVE_WINDOW_MIN_WIDTH, Math.round(saved.width)));
         const height = Math.min(maxHeight, Math.max(NATIVE_WINDOW_MIN_HEIGHT, Math.round(saved.height)));
         if (matchedArea) {
+            const minX = matchedArea.x;
+            const maxX = Math.max(minX, matchedArea.x + matchedArea.width - width);
+            const minY = matchedArea.y;
+            const maxY = Math.max(minY, matchedArea.y + matchedArea.height - height);
             return {
-                x: Math.round(saved.x),
-                y: Math.round(saved.y),
+                x: Math.min(maxX, Math.max(minX, Math.round(saved.x))),
+                y: Math.min(maxY, Math.max(minY, Math.round(saved.y))),
                 width,
                 height,
                 maximized: Boolean(saved.maximized),

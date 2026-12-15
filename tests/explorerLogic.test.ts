@@ -402,4 +402,15 @@ describe("explorerLogic selection & move validation", () => {
             segments: ["Notes", "Folder", "Doc"],
         });
     });
+
+    it("includes memo in recursive search SQL, guards NaN limit, and allows mixed multi-select moves", () => {
+        const sql = buildRecursiveSearchSql("urgent", {kind: "workspace"}, Number.NaN);
+        expect(sql).toContain("OR memo LIKE '%urgent%' ESCAPE '\\'");
+        expect(sql).toContain("LIMIT 200");
+
+        const alreadyInTarget = makeEntry({id: "d1", notebookId: "nb1", path: "/folder/d1.sy"});
+        const fromElsewhere = makeEntry({id: "d2", notebookId: "nb1", path: "/other/d2.sy"});
+        expect(isInvalidMoveTarget([alreadyInTarget], "nb1", "/folder.sy")).toBe(true);
+        expect(isInvalidMoveTarget([alreadyInTarget, fromElsewhere], "nb1", "/folder.sy")).toBe(false);
+    });
 });

@@ -31,6 +31,14 @@ function isDocPathAffected(targetNotebookId: string, targetPath: string, deleted
     });
 }
 
+function invalidateInactiveTabs(ctx: ExplorerContext): void {
+    for (const t of ctx.tabs) {
+        if (t.id !== ctx.activeTabId) {
+            t.loaded = false;
+        }
+    }
+}
+
 export async function promptCreateDoc(ctx: ExplorerContext, targetEntry?: ExplorerEntry): Promise<void> {
     let notebookId = "";
     let parentPath = "/";
@@ -96,6 +104,7 @@ function promptCreateDocAt(ctx: ExplorerContext, notebookId: string, parentPath:
                 }
                 ctx.invalidateNavTree(true);
                 showMessage(ctx.t("msgCreatedDoc", {name: title}), 2500);
+                invalidateInactiveTabs(ctx);
                 await ctx.loadTabContent(ctx.getActiveTab());
                 ctx.focusShellSafely();
             } catch (error) {
@@ -110,6 +119,7 @@ export async function createDailyNoteForNotebook(ctx: ExplorerContext, entry: Ex
         const {id} = await api.createDailyNote(entry.notebookId);
         ctx.openDocById(id, ctx.getPrimaryOpenMode());
         ctx.invalidateNavTree(true);
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(ctx.getActiveTab());
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -197,6 +207,7 @@ export async function performRename(ctx: ExplorerContext, entry: ExplorerEntry, 
         showMessage(ctx.t("msgRenamed", {name: nextTitle}), 2500);
         // 乐观更新标题并以静默模式刷新，避免加载占位清空列表导致跳回顶部
         entry.name = nextTitle;
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
@@ -260,23 +271,62 @@ export function deleteDocs(ctx: ExplorerContext, entries: ExplorerEntry[]): void
                 if (!firstError) {
                     showMessage(ctx.t("msgDeleted", {count: succeededSnapshots.length}), 2500);
                 }
+                const isLocDeleted = (loc: typeof ctx.tabs[number]["location"]): boolean => {
+                    if (loc.kind === "doc") {
+                        return deletedIdSet.has(loc.docId)
+                            || isDocPathAffected(loc.notebookId, loc.docPath, succeededSnapshots);
+                    }
+                    if (loc.kind === "search") {
+                        return isLocDeleted(loc.scope);
+                    }
+                    return false;
+                };
+                const fallbackForDeleted = (loc: typeof ctx.tabs[number]["location"]): typeof ctx.tabs[number]["location"] => {
+                    if (loc.kind === "doc") {
+                        return {kind: "notebook", notebookId: loc.notebookId, notebookName: loc.notebookName};
+                    }
+                    if (loc.kind === "search") {
+                        return fallbackForDeleted(loc.scope);
+                    }
+                    return {kind: "home"};
+                };
                 const tab = ctx.getActiveTab();
-                if (
-                    tab.location.kind === "doc"
-                    && (deletedIdSet.has(tab.location.docId)
-                        || isDocPathAffected(tab.location.notebookId, tab.location.docPath, succeededSnapshots))
-                ) {
-                    await ctx.navigateTo(
-                        {
-                            kind: "notebook",
-                            notebookId: tab.location.notebookId,
-                            notebookName: tab.location.notebookName,
-                        },
-                        "back",
-                    );
-                } else {
-                    await ctx.loadTabContent(tab);
+                let activeAffected = false;
+                for (const t of ctx.tabs) {
+                    const prevIdx = t.historyIndex;
+                    const kept: typeof t.history = [];
+                    let nextIdx = -1;
+                    t.history.forEach((loc, idx) => {
+                        if (!isLocDeleted(loc)) {
+                            kept.push(loc);
+                            if (idx <= prevIdx) {
+                                nextIdx = kept.length - 1;
+                            }
+                        }
+                    });
+                    const locDeleted = isLocDeleted(t.location);
+                    if (t.id === tab.id && locDeleted) {
+                        activeAffected = true;
+                    }
+                    if (locDeleted) {
+                        const fallback = fallbackForDeleted(t.location);
+                        t.location = fallback;
+                        t.history = kept.length > 0 ? [...kept, fallback] : [fallback];
+                        t.historyIndex = t.history.length - 1;
+                    } else if (kept.length !== t.history.length) {
+                        t.history = kept.length > 0 ? kept : [t.location];
+                        t.historyIndex = Math.min(t.history.length - 1, Math.max(0, nextIdx));
+                    }
+                    if (t.id !== tab.id) {
+                        t.loaded = false;
+                    }
                 }
+                if (activeAffected) {
+                    ctx.emitStateChange();
+                } else {
+                    ctx.renderTabBar();
+                }
+                await ctx.loadTabContent(tab);
             }
             if (firstError) {
                 throw firstError;
@@ -380,6 +430,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
             }
         }
         ctx.invalidateNavTree(true);
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(activeTab);
         ctx.focusShellSafely();
     } catch (error) {
@@ -411,6 +462,7 @@ export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEn
         });
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgMoved", {count: docs.length}), 2500);
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(ctx.getActiveTab());
         ctx.focusShellSafely();
     } catch (error) {
@@ -458,6 +510,7 @@ export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEn
                 2800,
             );
         }
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(ctx.getActiveTab());
         ctx.focusShellSafely();
     }
@@ -518,7 +571,7 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
         width: "500px",
         content: `<div class="b3-dialog__content de-move-picker">
 <input type="text" class="b3-text-field fn__block de-move-picker__search" id="deMoveFilterInput">
-<div class="de-move-picker__list" id="deMoveList"></div>
+<div class="de-move-picker__list" id="deMoveList" role="listbox"></div>
 </div>
 <div class="b3-dialog__action de-dialog-action">
 <button type="button" class="b3-button b3-button--cancel" id="deMoveCancelBtn"></button>
@@ -605,6 +658,9 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
             const row = ctx.doc.createElement("button");
             row.type = "button";
             row.className = `de-move-picker__item${selectedTargetId === cand.targetId ? " is-selected" : ""}`;
+            row.setAttribute("role", "option");
+            row.setAttribute("aria-selected", String(selectedTargetId === cand.targetId));
+            row.dataset.targetId = cand.targetId;
             row.disabled = invalid;
 
             row.appendChild(
@@ -636,7 +692,9 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
                     confirmBtn.disabled = false;
                 }
                 for (const sibling of listEl.querySelectorAll(".de-move-picker__item")) {
-                    sibling.classList.toggle("is-selected", sibling === row);
+                    const active = sibling === row;
+                    sibling.classList.toggle("is-selected", active);
+                    sibling.setAttribute("aria-selected", String(active));
                 }
             });
             row.addEventListener("dblclick", () => {
@@ -650,6 +708,33 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
     };
 
     renderCandidates(baseCandidates, "");
+
+    filterInput?.addEventListener("keydown", (ev) => {
+        if (!listEl) {
+            return;
+        }
+        if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+            const enabledRows = Array.from(
+                listEl.querySelectorAll<HTMLButtonElement>(".de-move-picker__item:not(:disabled)"),
+            );
+            if (enabledRows.length === 0) {
+                return;
+            }
+            ev.preventDefault();
+            const curIdx = enabledRows.findIndex((r) => r.classList.contains("is-selected"));
+            const nextIdx = ev.key === "ArrowDown"
+                ? (curIdx < 0 ? 0 : (curIdx + 1) % enabledRows.length)
+                : (curIdx <= 0 ? enabledRows.length - 1 : curIdx - 1);
+            const targetRow = enabledRows[nextIdx];
+            targetRow.click();
+            targetRow.scrollIntoView({block: "nearest"});
+            return;
+        }
+        if (ev.key === "Enter" && selectedTargetId) {
+            ev.preventDefault();
+            commitMove(selectedTargetId);
+        }
+    });
 
     filterInput?.addEventListener("input", () => {
         const raw = filterInput.value;
@@ -726,7 +811,8 @@ export function changeEntryIcon(ctx: ExplorerContext, entry: ExplorerEntry, posi
                     }
                     ctx.invalidateNavTree(true);
                     showMessage(ctx.t("msgIconUpdated"), 2000);
-                    await ctx.loadTabContent(ctx.getActiveTab());
+                    invalidateInactiveTabs(ctx);
+                await ctx.loadTabContent(ctx.getActiveTab());
                 } catch (error) {
                     showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
                 }
@@ -920,6 +1006,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
             }
             case "change-doc-icon": {
                 await api.setBlockIcon(action.docId, action.previousIcon);
+                ctx.docIconCache.set(action.docId, action.previousIcon);
                 await syncPinnedMeta(ctx, action.docId, "doc", {icon: action.previousIcon});
                 ctx.invalidateNavTree(true);
                 break;
@@ -933,6 +1020,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
             }
         }
         showMessage(ctx.t("msgUndone", {action: action.label}), 2500);
+        invalidateInactiveTabs(ctx);
         await ctx.loadTabContent(ctx.getActiveTab());
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);

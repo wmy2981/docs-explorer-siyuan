@@ -74,7 +74,8 @@
     transition:
         width var(--de-dur-pane) var(--de-ease-out),
         padding var(--de-dur-pane) var(--de-ease-out),
-        opacity var(--de-dur-normal) var(--de-ease-out);
+        opacity var(--de-dur-normal) var(--de-ease-out),
+        visibility 0s linear 0s;
 
     &.is-collapsed {
         width: 0 !important;
@@ -85,6 +86,11 @@
         overflow: hidden;
         pointer-events: none;
         visibility: hidden;
+        transition:
+            width var(--de-dur-pane) var(--de-ease-out),
+            padding var(--de-dur-pane) var(--de-ease-out),
+            opacity var(--de-dur-normal) var(--de-ease-out),
+            visibility 0s linear var(--de-dur-pane);
     }
 
     &__children--enter {

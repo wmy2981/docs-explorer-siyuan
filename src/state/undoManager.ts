@@ -102,8 +102,8 @@ export function extractParentTargetId(notebookId: string, docPath: string): stri
 export function sortHistoryPathsForRollback(paths: readonly string[]): string[] {
     const unique = [...new Set(paths.map((item) => item.trim()).filter(Boolean))];
     return unique.sort((a, b) => {
-        const depthA = a.split("/").filter(Boolean).length;
-        const depthB = b.split("/").filter(Boolean).length;
+        const depthA = a.split(/[/\\]+/).filter(Boolean).length;
+        const depthB = b.split(/[/\\]+/).filter(Boolean).length;
         if (depthA !== depthB) {
             return depthA - depthB;
         }
@@ -117,7 +117,8 @@ export class UndoManager {
     private readonly maxSize: number;
 
     public constructor(maxSize = 30) {
-        this.maxSize = Math.max(1, Math.floor(maxSize));
+        const safeMax = Number.isFinite(maxSize) ? maxSize : 30;
+        this.maxSize = Math.max(1, Math.floor(safeMax));
     }
 
     public push(action: ExplorerUndoAction): void {

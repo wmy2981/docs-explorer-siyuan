@@ -7,6 +7,7 @@ export type {
 } from "./contextMenu/types";
 export {
     bindMenuHoverCleanup,
+    cleanupAllMenuHoverListeners,
     closeAllTrackedMenus,
     createSimpleMenu,
     openPopupMenuAtElement,

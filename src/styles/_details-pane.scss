@@ -13,7 +13,8 @@
     transition:
         width var(--de-dur-pane) var(--de-ease-out),
         padding var(--de-dur-pane) var(--de-ease-out),
-        opacity var(--de-dur-normal) var(--de-ease-out);
+        opacity var(--de-dur-normal) var(--de-ease-out),
+        visibility 0s linear 0s;
 
     &.is-collapsed {
         width: 0 !important;
@@ -24,6 +25,11 @@
         overflow: hidden;
         pointer-events: none;
         visibility: hidden;
+        transition:
+            width var(--de-dur-pane) var(--de-ease-out),
+            padding var(--de-dur-pane) var(--de-ease-out),
+            opacity var(--de-dur-normal) var(--de-ease-out),
+            visibility 0s linear var(--de-dur-pane);
     }
 
     &__inner {
@@ -133,7 +139,7 @@
     &__props {
         margin: 0;
         display: grid;
-        grid-template-columns: 78px minmax(0, 1fr);
+        grid-template-columns: minmax(78px, max-content) minmax(0, 1fr);
         gap: 6px 8px;
         font-size: 12.5px;
 

@@ -128,7 +128,8 @@ function populateSingleNotebookMenu(
         submenu: buildNotebookSortSubmenu(single, actions),
     });
     builder.addSeparator();
-    if (!single.encrypted) {
+    const isNotebookEncrypted = Boolean(single.encrypted || actions.isEncrypted?.(single));
+    if (!isNotebookEncrypted) {
         builder.addItem({
             icon: "iconRiffCard",
             label: actions.t("flashcardReview"),
@@ -169,7 +170,7 @@ function populateSingleNotebookMenu(
         label: actions.t("importMenu"),
         submenu: buildImportSubmenu(single, actions),
     });
-    if (!single.encrypted) {
+    if (!isNotebookEncrypted) {
         builder.addItem({
             icon: "iconDownload",
             label: actions.t("exportMenu"),
@@ -237,7 +238,7 @@ function populateMultiNotebooksMenu(
             click: () => actions.onDeleteNotebooks(deletable),
         });
     }
-    if (open.length === notebooks.length && open.every((n) => !n.encrypted)) {
+    if (open.length === notebooks.length && open.every((n) => !(n.encrypted || actions.isEncrypted?.(n)))) {
         builder.addSeparator();
         builder.addItem({
             icon: "iconDownload",

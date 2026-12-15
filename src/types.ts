@@ -159,6 +159,7 @@ export interface ExplorerTabState {
     searchRecursive: boolean;
     selectedIds: string[];
     selectionAnchorId: string | null;
+    selectionFocusId?: string | null;
     entries: ExplorerEntry[];
     homeData: HomeData | null;
     loading: boolean;

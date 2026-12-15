@@ -70,7 +70,10 @@ export async function createDoc(
     if (normalizedParent !== "/") {
         const parentHPath = await getHPathByPath(notebookId, normalizedParent);
         const cleanParent = parentHPath.replace(/\/+$/, "");
-        targetHPath = cleanParent ? `${cleanParent}/${safeTitle}` : `/${safeTitle}`;
+        if (!cleanParent) {
+            throw new Error(`Failed to resolve parent hPath for ${normalizedParent}`);
+        }
+        targetHPath = `${cleanParent}/${safeTitle}`;
     }
     const result = await postApi<string | {reason?: string}>("/api/filetree/createDocWithMd", {
         notebook: notebookId,
@@ -171,8 +174,9 @@ export async function rollbackDeletedDoc(
         throw new Error("NO_DELETE_HISTORY");
     }
 
+    const toSlash = (p: string): string => p.replaceAll("\\", "/");
     const targetPaths: string[] = [];
-    const exactMatch = mainItems.find((it) => it.path?.endsWith(`/${docId}.sy`));
+    const exactMatch = mainItems.find((it) => it.path && toSlash(it.path).endsWith(`/${docId}.sy`));
     targetPaths.push((exactMatch?.path || mainItems[0].path)!);
 
     // 若原文档路径下可能存在子文档，尝试收集同一删除快照中的子文档历史并一并回滚
@@ -194,8 +198,11 @@ export async function rollbackDeletedDoc(
                 page,
             });
             for (const item of groupItemsRes?.items ?? []) {
-                if (item?.path && item.path.endsWith(".sy") && item.path.includes(subPrefix)) {
-                    targetPaths.push(item.path);
+                if (item?.path) {
+                    const slashPath = toSlash(item.path);
+                    if (slashPath.endsWith(".sy") && slashPath.includes(subPrefix)) {
+                        targetPaths.push(item.path);
+                    }
                 }
             }
             if (typeof groupItemsRes?.pageCount === "number" && groupItemsRes.pageCount > pageCount) {
@@ -340,7 +347,12 @@ async function duplicateSubtreeNodes(
                 await postApi<DuplicateDocPayload | null>("/api/filetree/duplicateDoc", {id: node.id}),
                 "/api/filetree/duplicateDoc",
             );
-            await moveDocsByID([childDup.id], targetParentId);
+            try {
+                await moveDocsByID([childDup.id], targetParentId);
+            } catch (moveErr) {
+                await removeDocByID(childDup.id).catch(() => {});
+                throw moveErr;
+            }
             if (node.name && !usedNames.has(node.name)) {
                 try {
                     await renameDocByID(childDup.id, node.name);
@@ -448,8 +460,24 @@ export async function pasteCopiedDocs(
         })();
         const needMove = dup.notebook !== targetNotebookId || dupParent !== normalizedTargetParent;
         if (needMove) {
-            const destinationId = normalizedTargetParent === "/" ? targetNotebookId : targetDocId || targetNotebookId;
-            await moveDocsByID([dup.id], destinationId);
+            const fallbackTargetDocId = normalizedTargetParent === "/"
+                ? ""
+                : stripSyExt(normalizedTargetParent.split("/").filter(Boolean).pop() ?? "");
+            const destinationId = normalizedTargetParent === "/"
+                ? targetNotebookId
+                : targetDocId || fallbackTargetDocId;
+            if (!destinationId) {
+                await removeDocByID(dup.id).catch(() => {});
+                createdIds.pop();
+                throw new Error(`Unable to resolve destination document ID for ${normalizedTargetParent}`);
+            }
+            try {
+                await moveDocsByID([dup.id], destinationId);
+            } catch (moveErr) {
+                await removeDocByID(dup.id).catch(() => {});
+                createdIds.pop();
+                throw moveErr;
+            }
         }
 
         // 目标位置无重名文档时，去掉内核追加的副本后缀并恢复原始文档名
@@ -580,7 +608,7 @@ export async function listDocHistorySnapshots(
             page: 1,
         });
         const items = (itemsRes?.items ?? []).filter((it): it is HistoryItemPayload => Boolean(it?.path));
-        const match = items.find((it) => it.path?.endsWith(`/${docId}.sy`)) ?? items[0];
+        const match = items.find((it) => it.path?.replaceAll("\\", "/").endsWith(`/${docId}.sy`)) ?? items[0];
         if (match?.path) {
             snapshots.push({
                 created,

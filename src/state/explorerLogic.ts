@@ -160,8 +160,10 @@ export function getParentLocation(location: ExplorerLocation): ExplorerLocation 
             const parentId = stripSyExt(parentParts[parentParts.length - 1]);
             const parentPath = `/${parentParts.join("/")}.sy`;
             const hParts = location.hPath.split("/").filter(Boolean);
-            const parentHParts = hParts.slice(0, -1);
-            const parentName = parentHParts[parentHParts.length - 1] || parentId;
+            const hOffset = hParts.length >= parts.length ? 0 : parts.length - hParts.length;
+            const parentHIdx = parentParts.length - 1 - hOffset;
+            const parentHParts = parentHIdx >= 0 ? hParts.slice(0, parentHIdx + 1) : [];
+            const parentName = stripSyExt(parentHParts[parentHParts.length - 1] || parentId);
             return {
                 kind: "doc",
                 notebookId: location.notebookId,
@@ -169,7 +171,7 @@ export function getParentLocation(location: ExplorerLocation): ExplorerLocation 
                 docId: parentId,
                 docPath: parentPath,
                 docName: parentName,
-                hPath: `/${parentHParts.join("/")}`,
+                hPath: parentHParts.length > 0 ? `/${parentHParts.join("/")}` : `/${parentId}`,
             };
         }
     }
@@ -265,7 +267,7 @@ export function buildBreadcrumbSegments(
         for (let i = 0; i < pathParts.length; i++) {
             const segRaw = pathParts[i];
             const segId = stripSyExt(segRaw);
-            const segPath = `/${pathParts.slice(0, i + 1).map((p, idx) => (idx === i ? (p.endsWith(".sy") ? p : `${p}.sy`) : stripSyExt(p))).join("/")}`;
+            const segPath = `/${pathParts.slice(0, i + 1).map((p, idx) => (idx === i ? `${stripSyExt(p)}.sy` : stripSyExt(p))).join("/")}`;
             const hIdx = i - hOffset;
             const segHPath = hIdx >= 0 ? `/${hParts.slice(0, hIdx + 1).join("/")}` : `/${segId}`;
             const segName = (hIdx >= 0 ? hParts[hIdx] : "") || (i === pathParts.length - 1 ? location.docName : segId);
@@ -385,7 +387,7 @@ export function groupEntries(
     const nowDate = new Date(nowMs);
     const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
     const dayOfWeek = (nowDate.getDay() + 6) % 7; // 周一为 0
-    const startOfWeek = startOfToday - dayOfWeek * 86_400_000;
+    const startOfWeek = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - dayOfWeek).getTime();
     const startOfMonth = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
 
     for (const item of entries) {
@@ -455,11 +457,11 @@ export function buildRecursiveSearchSql(
     for (const token of tokens) {
         const escaped = escapeSqlLikePattern(token);
         conditions.push(
-            `(content LIKE '%${escaped}%' ESCAPE '\\' OR hpath LIKE '%${escaped}%' ESCAPE '\\' OR alias LIKE '%${escaped}%' ESCAPE '\\' OR tag LIKE '%${escaped}%' ESCAPE '\\')`,
+            `(content LIKE '%${escaped}%' ESCAPE '\\' OR hpath LIKE '%${escaped}%' ESCAPE '\\' OR alias LIKE '%${escaped}%' ESCAPE '\\' OR memo LIKE '%${escaped}%' ESCAPE '\\' OR tag LIKE '%${escaped}%' ESCAPE '\\')`,
         );
     }
 
-    const safeLimit = Math.min(500, Math.max(1, Math.round(limit)));
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number.isFinite(limit) ? limit : 200)));
     return `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE ${conditions.join(" AND ")} ORDER BY updated DESC LIMIT ${safeLimit}`;
 }
 
@@ -498,33 +500,36 @@ export function isInvalidMoveTarget(
         return true;
     }
     const normalizedTargetPath = normalizeDocPath(targetDocPath);
-    const targetPrefix = normalizedTargetPath === "/" ? "/" : `${stripSyExt(normalizedTargetPath)}/`;
+    const targetStem = normalizedTargetPath === "/" ? "/" : stripSyExt(normalizedTargetPath);
+    const targetPrefix = targetStem === "/" ? "/" : `${targetStem}/`;
+    let allAlreadyInTarget = true;
 
     for (const item of sourceItems) {
         if (item.kind !== "doc") {
             return true;
         }
         if (item.notebookId !== targetNotebookId) {
+            allAlreadyInTarget = false;
             continue;
         }
         const sourcePath = normalizeDocPath(item.path);
         const sourceStem = stripSyExt(sourcePath);
         // 目标就是源文档本身
-        if (sourcePath === normalizedTargetPath) {
+        if (sourceStem === targetStem) {
             return true;
         }
         // 目标位于源文档的子孙路径内
         if (targetPrefix.startsWith(`${sourceStem}/`)) {
             return true;
         }
-        // 目标就是源文档当前的直接父目录（无需移动）
+        // 检查是否已在目标直接父目录下
         const sourceParent = sourcePath.slice(0, sourcePath.lastIndexOf("/")) || "/";
-        const sourceParentPath = sourceParent === "/" ? "/" : `${sourceParent}.sy`;
-        if (sourceParentPath === normalizedTargetPath) {
-            return true;
+        const sourceParentStem = sourceParent === "/" ? "/" : stripSyExt(sourceParent);
+        if (sourceParentStem !== targetStem) {
+            allAlreadyInTarget = false;
         }
     }
-    return false;
+    return allAlreadyInTarget;
 }
 
 export type ParsedAddressInput =
