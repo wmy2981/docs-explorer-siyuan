@@ -97,6 +97,8 @@ export interface ExplorerEntry {
     encrypted?: boolean;
     /** 当前条目所在的父级文档路径（仅用于树形移动校验）。 */
     parentPath?: string;
+    /** 视图内唯一选区键（主页跨分区出现同一文档时用于隔离选中状态）。 */
+    selectionKey?: string;
 }
 
 /** 左侧快速访问与主页固定项。 */
@@ -157,9 +159,11 @@ export interface ExplorerTabState {
     searchRecursive: boolean;
     selectedIds: string[];
     selectionAnchorId: string | null;
+    selectionFocusId?: string | null;
     entries: ExplorerEntry[];
     homeData: HomeData | null;
     loading: boolean;
+    loaded?: boolean;
     error: string | null;
 }
 

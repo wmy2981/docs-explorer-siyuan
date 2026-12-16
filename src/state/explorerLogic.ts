@@ -5,7 +5,7 @@ import type {
     SortField,
     SortOrder,
 } from "../types";
-import {escapeSqlString, normalizeDocPath, stripSyExt} from "../utils/format";
+import {escapeSqlLikePattern, escapeSqlString, normalizeDocPath, stripSyExt} from "../utils/format";
 
 export interface BreadcrumbSegment {
     label: string;
@@ -43,6 +43,40 @@ export interface LocationLabels {
 }
 
 const COLLATOR = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+
+/** 获取条目在当前视图内的唯一选区键（主页不同分区中的同一文档相互隔离）。 */
+export function getEntrySelectionKey(entry: Pick<ExplorerEntry, "id" | "selectionKey">): string {
+    return entry.selectionKey || entry.id;
+}
+
+/**
+ * 裁剪批量文档操作中已被祖先覆盖的冗余子孙文档，并按 id 去重。
+ * 保证复制、剪贴或移动同时选中父子文档时维持完整层级、避免重复复制或拆散子文档。
+ */
+export function pruneDescendantEntries(items: readonly ExplorerEntry[]): ExplorerEntry[] {
+    const unique: ExplorerEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of items) {
+        if (!seen.has(item.id)) {
+            seen.add(item.id);
+            unique.push(item);
+        }
+    }
+    const docItems = unique.filter((item) => item.kind === "doc");
+    return unique.filter((item) => {
+        if (item.kind !== "doc") {
+            return true;
+        }
+        const itemPath = normalizeDocPath(item.path);
+        return !docItems.some((other) => {
+            if (other.id === item.id || other.notebookId !== item.notebookId) {
+                return false;
+            }
+            const otherStem = stripSyExt(normalizeDocPath(other.path));
+            return itemPath.startsWith(`${otherStem}/`);
+        });
+    });
+}
 
 /** 判断两个定位对象是否指向同一视图。 */
 export function isSameLocation(a: ExplorerLocation, b: ExplorerLocation): boolean {
@@ -126,8 +160,10 @@ export function getParentLocation(location: ExplorerLocation): ExplorerLocation 
             const parentId = stripSyExt(parentParts[parentParts.length - 1]);
             const parentPath = `/${parentParts.join("/")}.sy`;
             const hParts = location.hPath.split("/").filter(Boolean);
-            const parentHParts = hParts.slice(0, -1);
-            const parentName = parentHParts[parentHParts.length - 1] || parentId;
+            const hOffset = hParts.length >= parts.length ? 0 : parts.length - hParts.length;
+            const parentHIdx = parentParts.length - 1 - hOffset;
+            const parentHParts = parentHIdx >= 0 ? hParts.slice(0, parentHIdx + 1) : [];
+            const parentName = stripSyExt(parentHParts[parentHParts.length - 1] || parentId);
             return {
                 kind: "doc",
                 notebookId: location.notebookId,
@@ -135,7 +171,7 @@ export function getParentLocation(location: ExplorerLocation): ExplorerLocation 
                 docId: parentId,
                 docPath: parentPath,
                 docName: parentName,
-                hPath: `/${parentHParts.join("/")}`,
+                hPath: parentHParts.length > 0 ? `/${parentHParts.join("/")}` : `/${parentId}`,
             };
         }
     }
@@ -226,12 +262,15 @@ export function buildBreadcrumbSegments(
     if (location.kind === "doc") {
         const pathParts = normalizeDocPath(location.docPath).split("/").filter(Boolean);
         const hParts = location.hPath.split("/").filter(Boolean);
+        // hPath 段数少于 docPath（例如父路径读取失败退化为仅叶标题）时按尾部对齐，避免把叶标题误贴到根祖先段
+        const hOffset = hParts.length >= pathParts.length ? 0 : pathParts.length - hParts.length;
         for (let i = 0; i < pathParts.length; i++) {
             const segRaw = pathParts[i];
             const segId = stripSyExt(segRaw);
-            const segPath = `/${pathParts.slice(0, i + 1).map((p, idx) => (idx === i ? (p.endsWith(".sy") ? p : `${p}.sy`) : stripSyExt(p))).join("/")}`;
-            const segHPath = `/${hParts.slice(0, i + 1).join("/")}`;
-            const segName = hParts[i] || (i === pathParts.length - 1 ? location.docName : segId);
+            const segPath = `/${pathParts.slice(0, i + 1).map((p, idx) => (idx === i ? `${stripSyExt(p)}.sy` : stripSyExt(p))).join("/")}`;
+            const hIdx = i - hOffset;
+            const segHPath = hIdx >= 0 ? `/${hParts.slice(0, hIdx + 1).join("/")}` : `/${segId}`;
+            const segName = (hIdx >= 0 ? hParts[hIdx] : "") || (i === pathParts.length - 1 ? location.docName : segId);
             const isLast = i === pathParts.length - 1;
             segments.push({
                 label: stripSyExt(segName),
@@ -339,13 +378,16 @@ export function groupEntries(
                 addToBucket("docs", labels.docs, item);
             }
         }
-        return [...buckets.values()];
+        const kindOrder = ["notebooks", "folders", "docs"];
+        return kindOrder
+            .map((key) => buckets.get(key))
+            .filter((group): group is EntryGroup => Boolean(group));
     }
 
     const nowDate = new Date(nowMs);
     const startOfToday = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
     const dayOfWeek = (nowDate.getDay() + 6) % 7; // 周一为 0
-    const startOfWeek = startOfToday - dayOfWeek * 86_400_000;
+    const startOfWeek = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() - dayOfWeek).getTime();
     const startOfMonth = new Date(nowDate.getFullYear(), nowDate.getMonth(), 1).getTime();
 
     for (const item of entries) {
@@ -362,7 +404,10 @@ export function groupEntries(
             addToBucket("earlier", labels.earlier, item);
         }
     }
-    return [...buckets.values()];
+    const timeOrder = ["today", "week", "month", "earlier", "unknown"];
+    return timeOrder
+        .map((key) => buckets.get(key))
+        .filter((group): group is EntryGroup => Boolean(group));
 }
 
 /** 在当前层内存中按标题、路径、别名或标签进行快速筛选。 */
@@ -404,17 +449,19 @@ export function buildRecursiveSearchSql(
     } else if (scope.kind === "doc") {
         conditions.push(`box = '${escapeSqlString(scope.notebookId)}'`);
         const dirPrefix = `${stripSyExt(normalizeDocPath(scope.docPath))}/`;
-        conditions.push(`(path LIKE '${escapeSqlString(dirPrefix)}%' OR id = '${escapeSqlString(scope.docId)}')`);
-    }
-
-    for (const token of tokens) {
-        const escaped = escapeSqlString(token);
         conditions.push(
-            `(content LIKE '%${escaped}%' OR hpath LIKE '%${escaped}%' OR alias LIKE '%${escaped}%' OR tag LIKE '%${escaped}%')`,
+            `(path LIKE '${escapeSqlLikePattern(dirPrefix)}%' ESCAPE '\\' OR id = '${escapeSqlString(scope.docId)}')`,
         );
     }
 
-    const safeLimit = Math.min(500, Math.max(1, Math.round(limit)));
+    for (const token of tokens) {
+        const escaped = escapeSqlLikePattern(token);
+        conditions.push(
+            `(content LIKE '%${escaped}%' ESCAPE '\\' OR hpath LIKE '%${escaped}%' ESCAPE '\\' OR alias LIKE '%${escaped}%' ESCAPE '\\' OR memo LIKE '%${escaped}%' ESCAPE '\\' OR tag LIKE '%${escaped}%' ESCAPE '\\')`,
+        );
+    }
+
+    const safeLimit = Math.min(500, Math.max(1, Math.round(Number.isFinite(limit) ? limit : 200)));
     return `SELECT id, box, path, hpath, content, created, updated, ial, tag, alias, memo FROM blocks WHERE ${conditions.join(" AND ")} ORDER BY updated DESC LIMIT ${safeLimit}`;
 }
 
@@ -453,33 +500,36 @@ export function isInvalidMoveTarget(
         return true;
     }
     const normalizedTargetPath = normalizeDocPath(targetDocPath);
-    const targetPrefix = normalizedTargetPath === "/" ? "/" : `${stripSyExt(normalizedTargetPath)}/`;
+    const targetStem = normalizedTargetPath === "/" ? "/" : stripSyExt(normalizedTargetPath);
+    const targetPrefix = targetStem === "/" ? "/" : `${targetStem}/`;
+    let allAlreadyInTarget = true;
 
     for (const item of sourceItems) {
         if (item.kind !== "doc") {
             return true;
         }
         if (item.notebookId !== targetNotebookId) {
+            allAlreadyInTarget = false;
             continue;
         }
         const sourcePath = normalizeDocPath(item.path);
         const sourceStem = stripSyExt(sourcePath);
         // 目标就是源文档本身
-        if (sourcePath === normalizedTargetPath) {
+        if (sourceStem === targetStem) {
             return true;
         }
         // 目标位于源文档的子孙路径内
         if (targetPrefix.startsWith(`${sourceStem}/`)) {
             return true;
         }
-        // 目标就是源文档当前的直接父目录（无需移动）
+        // 检查是否已在目标直接父目录下
         const sourceParent = sourcePath.slice(0, sourcePath.lastIndexOf("/")) || "/";
-        const sourceParentPath = sourceParent === "/" ? "/" : `${sourceParent}.sy`;
-        if (sourceParentPath === normalizedTargetPath) {
-            return true;
+        const sourceParentStem = sourceParent === "/" ? "/" : stripSyExt(sourceParent);
+        if (sourceParentStem !== targetStem) {
+            allAlreadyInTarget = false;
         }
     }
-    return false;
+    return allAlreadyInTarget;
 }
 
 export type ParsedAddressInput =
@@ -507,8 +557,9 @@ export function parseAddressInput(
     }
 
     const strippedLead = normalized.replace(/^\/+/, "");
-    if (DOC_BLOCK_ID_RE.test(strippedLead)) {
-        return {kind: "doc-id", docId: strippedLead};
+    const strippedDocId = stripSyExt(strippedLead);
+    if (DOC_BLOCK_ID_RE.test(strippedDocId)) {
+        return {kind: "doc-id", docId: strippedDocId};
     }
 
     const lower = normalized.toLowerCase();
@@ -538,7 +589,7 @@ export function parseAddressInput(
             return {kind: "workspace"};
         }
         parts.shift();
-    } else if (parts[0].toLowerCase() === homeLower && parts.length === 1) {
+    } else if ((firstLower === "home" || (homeLower && firstLower === homeLower)) && parts.length === 1) {
         return {kind: "home"};
     }
 

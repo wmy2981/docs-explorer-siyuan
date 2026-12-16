@@ -127,6 +127,40 @@ describe("SettingsStore", () => {
         expect(store.get().defaultViewMode).toBe(DEFAULT_SETTINGS.defaultViewMode);
     });
 
+    it("rejects non-zero saveData code, stale disk read-back mismatch, and preserves state on empty reload", async () => {
+        const disk = new Map<string, unknown>([
+            [SETTINGS_STORAGE_KEY, {...DEFAULT_SETTINGS, defaultViewMode: "list"}],
+        ]);
+        const onSaveFailed = vi.fn();
+        const host: SettingsHost = {
+            data: {},
+            async loadData(key) {
+                return disk.get(key) ?? "";
+            },
+            async saveData() {
+                return {code: 403, msg: "readonly"};
+            },
+            onSaveFailed,
+        };
+        const store = new SettingsStore(host);
+        await store.load();
+        expect(store.get().defaultViewMode).toBe("list");
+
+        // saveData 返回非 0 code 时回滚并报错
+        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow("readonly");
+        expect(store.get().defaultViewMode).toBe("list");
+
+        // saveData 静默未写盘导致读回旧对象时，比对失败并回滚
+        host.saveData = async () => ({code: 0});
+        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow(/mismatch/);
+        expect(store.get().defaultViewMode).toBe("list");
+
+        // onDataChanged 遇到瞬态空读取时保留内存态，不清空配置
+        disk.delete(SETTINGS_STORAGE_KEY);
+        const kept = await store.load({preserveOnEmpty: true});
+        expect(kept.defaultViewMode).toBe("list");
+    });
+
     it("preserves valid configuration fields, deduplicates pinned items, and serializes concurrent updates", async () => {
         const normalized = normalizeSettings({
             defaultContainer: "dialog",
@@ -276,5 +310,25 @@ describe("SettingsStore", () => {
         expect(updated.docOpenModes.tab).toEqual({primary: "current-tab", secondary: "preview"});
         updated.docOpenModes.tab.primary = "new-tab";
         expect(store.get().docOpenModes.tab.primary).toBe("current-tab");
+    });
+
+    it("preserves current settings when preserveOnEmpty reload returns an empty object", async () => {
+        let diskValue: unknown = {compactMode: true};
+        const store = new SettingsStore({
+            data: {},
+            async loadData() {
+                return diskValue;
+            },
+            async saveData(_key, content) {
+                diskValue = content;
+                return {code: 0};
+            },
+        });
+        await store.load();
+        expect(store.get().compactMode).toBe(true);
+
+        diskValue = {};
+        const reloaded = await store.load({preserveOnEmpty: true});
+        expect(reloaded.compactMode).toBe(true);
     });
 });

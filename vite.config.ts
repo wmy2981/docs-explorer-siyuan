@@ -56,7 +56,7 @@ function packageFiles(): {source: string; name: string;}[] {
 
 /** 把目录内全部文件按相对路径写入扁平 zip（不含外层 dist/ 目录）。 */
 function writePackageZip(source: string, target: string): void {
-    const files: Record<string, Uint8Array> = {};
+    const entries: Array<[string, Uint8Array]> = [];
     const collect = (directory: string): void => {
         for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
             const full = path.join(directory, entry.name);
@@ -64,10 +64,12 @@ function writePackageZip(source: string, target: string): void {
                 collect(full);
                 continue;
             }
-            files[path.relative(source, full).split(path.sep).join("/")] = fs.readFileSync(full);
+            entries.push([path.relative(source, full).split(path.sep).join("/"), fs.readFileSync(full)]);
         }
     };
     collect(source);
+    entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const files: Record<string, Uint8Array> = Object.fromEntries(entries);
     fs.writeFileSync(target, zipSync(files, {level: 9}));
 }
 
@@ -102,7 +104,12 @@ function buildArtifacts(options: {production: boolean; outDir: string; banner?: 
             const i18nTarget = path.join(outDir, "i18n");
             fs.rmSync(i18nTarget, {recursive: true, force: true});
             if (fs.existsSync(i18nSource)) {
-                fs.cpSync(i18nSource, i18nTarget, {recursive: true});
+                fs.mkdirSync(i18nTarget, {recursive: true});
+                for (const entry of fs.readdirSync(i18nSource, {withFileTypes: true})) {
+                    if (entry.isFile() && entry.name.endsWith(".json")) {
+                        fs.copyFileSync(path.join(i18nSource, entry.name), path.join(i18nTarget, entry.name));
+                    }
+                }
             }
             const indexCss = path.join(outDir, "index.css");
             if (!fs.existsSync(indexCss)) {

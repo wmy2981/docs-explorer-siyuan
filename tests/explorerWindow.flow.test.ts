@@ -14,7 +14,7 @@ import {
 import en from "../src/i18n/en.json";
 import {DEFAULT_SETTINGS, SettingsStore, type SettingsHost} from "../src/state/settings";
 import {ExplorerWindow} from "../src/ui/explorerWindow";
-import type {ExplorerLocation} from "../src/types";
+import type {ExplorerLocation, ExplorerSessionState} from "../src/types";
 import {mockDialogs, mockMenus, resetAllSiyuanMocks} from "./mocks/siyuan";
 
 interface FakeDocNode {
@@ -357,8 +357,9 @@ function createFakeBackend() {
 }
 
 async function mountExplorer(options?: {
-    mode?: "tab" | "dialog";
+    mode?: "tab" | "dialog" | "window";
     initialLocation?: ExplorerLocation;
+    initialSession?: ExplorerSessionState;
     settingsPatch?: Record<string, unknown>;
     onRequestClose?: () => void;
 }) {
@@ -386,11 +387,14 @@ async function mountExplorer(options?: {
         store,
         i18n: en,
         mode: options?.mode ?? "tab",
-        initialLocation: options?.initialLocation ?? {
-            kind: "notebook",
-            notebookId: "nb-1",
-            notebookName: "Notes",
-        },
+        initialLocation: options?.initialSession
+            ? options.initialLocation
+            : (options?.initialLocation ?? {
+                kind: "notebook",
+                notebookId: "nb-1",
+                notebookName: "Notes",
+            }),
+        initialSession: options?.initialSession,
         onRequestClose: options?.onRequestClose,
         onOpenSettings: vi.fn(),
     });
@@ -696,22 +700,24 @@ describe("ExplorerWindow user interaction flows", () => {
                 container.querySelectorAll<HTMLButtonElement>('.de-selectable[data-entry-id="d-leaf"] .de-row-actions__btn'),
             ).find((btn) => btn.title === en.locateInFileTree)!;
 
-            // 文档树停靠页未激活：激活并展开，然后正常定位、关闭对话框
+            // 文档树停靠页未激活：通过 toggleModel("file", true) 激活并展开，绝不调用 showDock(true) 破坏固定侧栏布局
             revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
             await flushAsync(20);
-            expect(toggleModel).toHaveBeenCalledWith("file", false, false);
-            expect(togglePanel).toHaveBeenCalledWith(true);
-            expect(showDock).toHaveBeenCalledWith(true);
+            expect(toggleModel).toHaveBeenCalledWith("file", true);
+            expect(showDock).not.toHaveBeenCalledWith(true);
             expect(expandDocTree).toHaveBeenCalledWith({id: "d-leaf", isSetCurrent: true});
             expect(onRequestClose).toHaveBeenCalledTimes(1);
 
-            // 文档树已激活时再次定位，不能把它收起
+            // 文档树已激活时再次定位：不能收起，也不能传 showDock(true) 强制偏移固定侧栏
             dockItem.classList.add("dock__item--active");
             toggleModel.mockClear();
+            showDock.mockClear();
             revealBtn.dispatchEvent(new MouseEvent("click", {bubbles: true}));
             await flushAsync(20);
             expect(toggleModel).not.toHaveBeenCalled();
             expect(togglePanel).toHaveBeenCalledWith(true);
+            expect(showDock).toHaveBeenCalledWith(false);
+            expect(showDock).not.toHaveBeenCalledWith(true);
         } finally {
             dockBar.remove();
             win.siyuan = previousSiyuan;
@@ -1144,5 +1150,437 @@ describe("ExplorerWindow user interaction flows", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("handles Alt+ArrowUp goUp, avoids hijacking Enter on focused buttons, escapes history menu labels, and loads restored inactive tabs", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialSession: {
+                tabs: [
+                    {
+                        location: {
+                            kind: "doc",
+                            notebookId: "nb-1",
+                            notebookName: "Notes",
+                            docId: "d-folder",
+                            docPath: "/d-folder.sy",
+                            docName: "Folder <script>",
+                            hPath: "/Folder <script>",
+                        },
+                        history: [
+                            {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+                            {
+                                kind: "doc",
+                                notebookId: "nb-1",
+                                notebookName: "Notes",
+                                docId: "d-folder",
+                                docPath: "/d-folder.sy",
+                                docName: "Folder <script>",
+                                hPath: "/Folder <script>",
+                            },
+                        ],
+                        historyIndex: 1,
+                        viewMode: "details",
+                        compactMode: false,
+                        sortField: "sort",
+                        sortOrder: "asc",
+                        groupBy: "none",
+                        searchQuery: "",
+                        searchRecursive: true,
+                    },
+                    {
+                        location: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+                        history: [{kind: "notebook", notebookId: "nb-1", notebookName: "Notes"}],
+                        historyIndex: 0,
+                        viewMode: "details",
+                        compactMode: false,
+                        sortField: "sort",
+                        sortOrder: "asc",
+                        groupBy: "none",
+                        searchQuery: "",
+                        searchRecursive: true,
+                    },
+                ],
+                activeTabIndex: 0,
+                showDetailsPane: false,
+                workspaceExpanded: true,
+                expandedNotebookIds: [],
+                expandedDocNodes: [],
+                homeCollapsedSections: [],
+                dialogMaximized: false,
+            },
+        });
+        activeExplorers.push(explorer);
+        const shell = getShell(container);
+
+        // 1) 历史菜单标签应对用户文档标题做 HTML 转义，防止 XSS
+        const historyBtn = container.querySelector<HTMLButtonElement>('.de-navbar__btn[data-menu="true"]')!;
+        historyBtn.click();
+        await flushAsync(40);
+        expect(mockMenus).toHaveLength(1);
+        expect(mockMenus[0].items.map((item) => item.label)).toContain("Folder &lt;script&gt;");
+
+        // 2) Alt+ArrowUp 应正常触发返回上一级（从子文档返回笔记本）
+        shell.dispatchEvent(new KeyboardEvent("keydown", {key: "ArrowUp", altKey: true, bubbles: true, cancelable: true}));
+        await flushAsync(40);
+        expect(explorer.exportSessionState().tabs[0].location.kind).toBe("notebook");
+
+        // 3) 焦点位于按钮上按 Enter 不应拦截并打开当前选中的文档
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        vi.mocked(openTab).mockClear();
+        const refreshBtn = container.querySelector<HTMLButtonElement>(`.de-navbar__btn[title="${en.refresh} (F5)"]`)!;
+        refreshBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        expect(openTab).not.toHaveBeenCalled();
+
+        // 4) 切换到会话恢复时的未激活标签页，应自动触发加载而不是显示空文件夹
+        const tabEls = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabEls).toHaveLength(2);
+        tabEls[1].click();
+        await flushAsync(40);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"]')).not.toBeNull();
+    });
+
+    it("主页跨分区出现同一文档时，选中一个不会同时高亮另一个", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            initialLocation: {kind: "home"},
+            settingsPatch: {
+                pinnedItems: [
+                    {
+                        kind: "doc",
+                        id: "d-leaf",
+                        notebookId: "nb-1",
+                        notebookName: "Notes",
+                        name: "LeafNote",
+                        path: "/d-leaf.sy",
+                        hPath: "/LeafNote",
+                        icon: "1f4c4",
+                    },
+                ],
+            },
+        });
+        activeExplorers.push(explorer);
+
+        const duplicatedRows = Array.from(
+            container.querySelectorAll<HTMLElement>('.de-home-row[data-entry-id="d-leaf"]'),
+        );
+        expect(duplicatedRows).toHaveLength(2);
+
+        duplicatedRows[0].click();
+        await flushAsync(20);
+
+        const selectedRows = container.querySelectorAll<HTMLElement>(".de-home-row.is-selected");
+        expect(selectedRows).toHaveLength(1);
+        expect(selectedRows[0]).toBe(duplicatedRows[0]);
+        expect(duplicatedRows[1].classList.contains("is-selected")).toBe(false);
+    });
+
+    it("详情面板中文档与笔记本 ID 显示为行内代码并带右侧纯图标复制按钮，笔记本显示笔记本 ID 文案", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            initialLocation: {kind: "workspace"},
+            settingsPatch: {showDetailsPane: true},
+        });
+        activeExplorers.push(explorer);
+
+        const nbRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-1"]')!;
+        nbRow.click();
+        await flushAsync(30);
+
+        const dts = Array.from(container.querySelectorAll<HTMLElement>(".de-details__props dt")).map((el) => el.textContent);
+        expect(dts).toContain(en.detailsNotebookId);
+        expect(dts).not.toContain(en.detailsDocId);
+
+        const codeEl = container.querySelector<HTMLElement>(".de-details__props code.de-inline-code");
+        expect(codeEl?.textContent).toBe("nb-1");
+        const copyBtn = container.querySelector<HTMLButtonElement>(".de-details__props .de-prop-copy-btn");
+        expect(copyBtn).not.toBeNull();
+        expect(copyBtn?.textContent?.trim()).toBe("");
+        expect(copyBtn?.querySelector("svg")).not.toBeNull();
+    });
+
+    it("弹窗模式页签栏与单个页签支持完整右键菜单（复制、移动、关闭其他/左右、重新打开）", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const triggerMenuItem = (item?: {click?: (el: HTMLElement, ev: MouseEvent) => void}): void => {
+            item?.click?.(document.createElement("button"), new MouseEvent("click"));
+        };
+
+        // 先通过页签右键菜单“复制标签页”和“新建标签页”制造 3 个页签
+        const firstTab = container.querySelector<HTMLElement>(".de-tabbar__tab")!;
+        firstTab.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        const dupItem = mockMenus[0].items.find((i) => i.label === en.duplicateTab);
+        expect(dupItem).toBeDefined();
+        triggerMenuItem(dupItem);
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+
+        // 在页签栏空白处右键新建标签页
+        mockMenus.length = 0;
+        const dragSpacer = container.querySelector<HTMLElement>(".de-tabbar__drag")!;
+        dragSpacer.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 200, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        triggerMenuItem(mockMenus[0].items.find((i) => i.label === en.newTab));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(3);
+
+        // 对中间页签右键：关闭右侧
+        mockMenus.length = 0;
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        tabs[1].dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 80, clientY: 12}));
+        expect(mockMenus).toHaveLength(1);
+        triggerMenuItem(mockMenus[0].items.find((i) => i.label === en.closeRightTabs));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+
+        // 在空白处右键重新打开刚刚关闭的标签页
+        mockMenus.length = 0;
+        container.querySelector<HTMLElement>(".de-tabbar__drag")!
+            .dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 200, clientY: 12}));
+        const reopenItem = mockMenus[0].items.find((i) => i.label === en.reopenClosedTab);
+        expect(reopenItem?.disabled).toBe(false);
+        triggerMenuItem(reopenItem);
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(3);
+    });
+
+    it("弹窗与独立窗口页签栏渲染笔记本与文档的自定义图标", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        // nb-1 的自定义图标为 1f4d6 (📖)
+        const nbTabIcon = container.querySelector<HTMLElement>(".de-tabbar__tab .de-tabbar__node-icon");
+        expect(nbTabIcon).not.toBeNull();
+        expect(nbTabIcon?.textContent).toContain("📖");
+
+        // 新建打开文档 d-leaf（自定义图标 1f4c4 📄）的页签，应异步补全并渲染其图标
+        explorer.openNewExplorerTab({
+            kind: "doc",
+            notebookId: "nb-1",
+            notebookName: "Notes",
+            docId: "d-leaf",
+            docPath: "/d-leaf.sy",
+            docName: "LeafNote",
+            hPath: "/LeafNote",
+        });
+        await flushAsync(40);
+
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabs).toHaveLength(2);
+        const docTabIcon = tabs[1].querySelector<HTMLElement>(".de-tabbar__node-icon");
+        expect(docTabIcon?.textContent).toContain("📄");
+    });
+
+    it("右键菜单打开后，选中其他文档、滚轮滚动外部或按 Esc 均自动关闭菜单", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+
+        // 1) 右键打开 folderRow 菜单后，左键选中 leafRow，菜单必须立即关闭
+        folderRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 40}));
+        expect(mockMenus).toHaveLength(1);
+        const firstMenu = mockMenus[0];
+        leafRow.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));
+        leafRow.click();
+        expect(firstMenu.close).toHaveBeenCalledTimes(1);
+        expect(leafRow.classList.contains("is-selected")).toBe(true);
+
+        // 2) 再次打开菜单后，在菜单外按 Escape 也自动关闭
+        mockMenus.length = 0;
+        leafRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 60}));
+        expect(mockMenus).toHaveLength(1);
+        document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+
+        // 3) 再次打开菜单后，在菜单外触发滚轮滚动也自动关闭
+        mockMenus.length = 0;
+        leafRow.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 60}));
+        expect(mockMenus).toHaveLength(1);
+        container.dispatchEvent(new Event("wheel", {bubbles: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+    });
+
+    it("进入重命名与完成重命名后均保持列表滚动位置，不会蹿动或跳回顶部", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const contentBefore = container.querySelector<HTMLElement>(".de-content")!;
+        contentBefore.scrollTop = 420;
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        await flushAsync(10);
+
+        // 按 F2 进入原地重命名：滚动位置必须保持 420 且不跳回顶部
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const contentDuringRename = container.querySelector<HTMLElement>(".de-content")!;
+        expect(contentDuringRename.scrollTop).toBe(420);
+
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        expect(renameInput).not.toBeNull();
+        renameInput.value = "LeafNote Renamed";
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        // 重命名完成后滚动位置仍保持 420，且新标题已生效
+        const contentAfter = container.querySelector<HTMLElement>(".de-content")!;
+        expect(contentAfter.scrollTop).toBe(420);
+        expect(container.querySelector('.de-selectable[data-entry-id="d-leaf"] .de-item-name')?.textContent).toBe(
+            "LeafNote Renamed",
+        );
+    });
+
+    it("页签右键菜单打开时标记 de-menu-open，点击页签栏空白处或窗口失焦后自动收起", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "window",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const tabEl = container.querySelector<HTMLElement>(".de-tabbar__tab")!;
+        const dragSpacer = container.querySelector<HTMLElement>(".de-tabbar__drag")!;
+
+        // 1) 右键打开页签菜单后，documentElement 带有 de-menu-open（解除独立窗口拖拽区拦截）
+        tabEl.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 24, clientY: 16}));
+        expect(mockMenus).toHaveLength(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(true);
+
+        // 点击页签栏空白处后菜单关闭并移除 de-menu-open
+        dragSpacer.dispatchEvent(new MouseEvent("mousedown", {bubbles: true, cancelable: true}));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(false);
+
+        // 2) 再次打开页签菜单后，窗口失焦也自动关闭并清理标记
+        mockMenus.length = 0;
+        tabEl.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 24, clientY: 16}));
+        expect(mockMenus).toHaveLength(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(true);
+        window.dispatchEvent(new Event("blur"));
+        expect(mockMenus[0].close).toHaveBeenCalledTimes(1);
+        expect(document.documentElement.classList.contains("de-menu-open")).toBe(false);
+    });
+
+    it("页签栏下拉切换按钮展示全部页签并支持一键切换与关闭", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        explorer.openNewExplorerTab({kind: "home"});
+        explorer.openNewExplorerTab({kind: "workspace"});
+        await flushAsync(20);
+
+        const moreBtn = container.querySelector<HTMLButtonElement>(".de-tabbar__more")!;
+        expect(moreBtn).not.toBeNull();
+
+        mockMenus.length = 0;
+        moreBtn.click();
+        expect(mockMenus).toHaveLength(1);
+        const listMenu = mockMenus[0];
+        expect(listMenu.items).toHaveLength(3);
+        expect(listMenu.items.map((item) => item.label)).toEqual(["Notes", en.home, en.workspace]);
+        expect(listMenu.items[2].current).toBe(true);
+
+        // 点击第一项应切换到 Notes 页签
+        listMenu.items[0].element?.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        await flushAsync(20);
+        const tabsAfterSwitch = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabsAfterSwitch[0].classList.contains("de-tabbar__tab--active")).toBe(true);
+
+        // 点击第二项的关闭按钮应关闭对应页签
+        mockMenus.length = 0;
+        container.querySelector<HTMLButtonElement>(".de-tabbar__more")!.click();
+        const secondItemEl = mockMenus[0].items[1].element!;
+        const actionBtn = document.createElement("span");
+        actionBtn.className = "b3-menu__action";
+        secondItemEl.appendChild(actionBtn);
+        actionBtn.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        await flushAsync(20);
+        expect(container.querySelectorAll(".de-tabbar__tab")).toHaveLength(2);
+    });
+
+    it("右键菜单的撤销项仅展示简短操作类型，不带长文档名撑宽菜单", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "tab",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const veryLongName = "这是一个非常长非常长非常长非常长用于测试右键菜单不会被撑宽的文档标题名称";
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        renameInput.value = veryLongName;
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        mockMenus.length = 0;
+        const mainArea = container.querySelector<HTMLElement>(".de-content")!;
+        mainArea.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 40, clientY: 40}));
+        expect(mockMenus).toHaveLength(1);
+        const labels = mockMenus[0].items.map((item) => item.label);
+        expect(labels).toContain(en.undoMenuRename);
+        expect(labels.some((label) => typeof label === "string" && label.includes(veryLongName))).toBe(false);
+    });
+
+    it("打开与关闭页签时应用一致的入场与退出幽灵过渡动画并在结束后清理", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "home"},
+        });
+        activeExplorers.push(explorer);
+
+        explorer.openNewExplorerTab({kind: "workspace"});
+        const tabs = container.querySelectorAll<HTMLElement>(".de-tabbar__tab");
+        expect(tabs).toHaveLength(2);
+        expect(tabs[1].classList.contains("de-tabbar__tab--enter")).toBe(true);
+        expect(tabs[1].dataset.tabId).toBeTruthy();
+
+        // 模拟真实布局几何尺寸，触发关闭页签时的退出幽灵动画
+        const tabbarEl = container.querySelector<HTMLElement>(".de-tabbar")!;
+        vi.spyOn(tabbarEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 36));
+        vi.spyOn(tabs[0], "getBoundingClientRect").mockReturnValue(new DOMRect(8, 5, 240, 30));
+        vi.spyOn(tabs[1], "getBoundingClientRect").mockReturnValue(new DOMRect(252, 5, 240, 31));
+
+        const closeBtn = tabs[1].querySelector<HTMLButtonElement>(".de-tabbar__close")!;
+        closeBtn.click();
+
+        expect(container.querySelectorAll(".de-tabbar__tab[data-tab-id]")).toHaveLength(1);
+        const ghost = tabbarEl.querySelector<HTMLElement>(".de-tabbar__tab-ghost");
+        expect(ghost).not.toBeNull();
+        expect(ghost?.style.width).toBe("240px");
+
+        ghost!.dispatchEvent(new Event("animationend"));
+        expect(tabbarEl.querySelector(".de-tabbar__tab-ghost")).toBeNull();
     });
 });

@@ -15,9 +15,35 @@ import type {
     TopBarPosition,
     ViewMode,
 } from "../types";
+import {normalizeDocPath, stripSyExt} from "../utils/format";
 import {logger} from "../utils/logger";
 
 export const SETTINGS_STORAGE_KEY = "settings.json";
+const STORAGE_IO_TIMEOUT_MS = 10_000;
+
+function withStorageTimeout<T>(promise: Promise<T>, label: string, timeoutMs = STORAGE_IO_TIMEOUT_MS): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+        }
+    });
+}
+
+function assertSaveDataOk(result: unknown): void {
+    if (result && typeof result === "object" && "code" in result) {
+        const res = result as {code?: unknown; msg?: unknown};
+        if (typeof res.code === "number" && res.code !== 0) {
+            throw new Error(typeof res.msg === "string" && res.msg ? res.msg : `saveData failed with code ${res.code}`);
+        }
+    }
+}
 
 const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog", "window"]);
 const VALID_TOP_BAR_POSITIONS = new Set<TopBarPosition>(["left", "right"]);
@@ -138,7 +164,8 @@ export const DETAIL_COLUMN_LIMITS: Record<
 
 export function clampDetailColumnWidth(key: DetailColumnKey, width: number): number {
     const limit = DETAIL_COLUMN_LIMITS[key];
-    return Math.round(Math.min(limit.max, Math.max(limit.min, width)));
+    const safeWidth = Number.isFinite(width) ? width : limit.defaultWidth;
+    return Math.round(Math.min(limit.max, Math.max(limit.min, safeWidth)));
 }
 
 export function normalizeDetailColumnWidths(raw: unknown): DetailColumnWidths {
@@ -219,8 +246,8 @@ function normalizePinnedItems(raw: unknown): PinnedItem[] {
             id,
             notebookId,
             notebookName: typeof record.notebookName === "string" ? record.notebookName : "",
-            name: typeof record.name === "string" ? record.name : id,
-            path: typeof record.path === "string" && record.path ? record.path : "/",
+            name: stripSyExt(typeof record.name === "string" ? record.name : id) || id,
+            path: typeof record.path === "string" && record.path ? normalizeDocPath(record.path) : "/",
             hPath: typeof record.hPath === "string" ? record.hPath : "",
             icon: typeof record.icon === "string" ? record.icon : "",
         });
@@ -327,12 +354,22 @@ export class SettingsStore {
         };
     }
 
-    public async load(): Promise<PluginSettings> {
-        delete this.host.data[SETTINGS_STORAGE_KEY];
-        const raw = await this.host.loadData(SETTINGS_STORAGE_KEY);
-        const normalized = normalizeSettings(raw);
-        this.current = normalized;
-        return this.get();
+    public async load(options?: {preserveOnEmpty?: boolean}): Promise<PluginSettings> {
+        const nextPromise = this.writeQueue.then(async () => {
+            delete this.host.data[SETTINGS_STORAGE_KEY];
+            const raw = await withStorageTimeout(this.host.loadData(SETTINGS_STORAGE_KEY), "settings loadData");
+            if (
+                options?.preserveOnEmpty
+                && (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw as Record<string, unknown>).length === 0)
+            ) {
+                return this.get();
+            }
+            const normalized = normalizeSettings(raw);
+            this.current = normalized;
+            return this.get();
+        });
+        this.writeQueue = nextPromise.catch(() => this.get());
+        return nextPromise;
     }
 
     public async update(patch: Partial<PluginSettings>): Promise<PluginSettings> {
@@ -343,14 +380,24 @@ export class SettingsStore {
                 ...patch,
             });
             try {
-                await this.host.saveData(SETTINGS_STORAGE_KEY, merged);
-                // 清除内存会话缓存后读回，确保真正落盘
+                const saveResult = await withStorageTimeout(
+                    this.host.saveData(SETTINGS_STORAGE_KEY, merged),
+                    "settings saveData",
+                );
+                assertSaveDataOk(saveResult);
+                // 清除内存会话缓存后读回并比对归一化内容，确保真正落盘
                 delete this.host.data[SETTINGS_STORAGE_KEY];
-                const readBack = await this.host.loadData(SETTINGS_STORAGE_KEY);
+                const readBack = await withStorageTimeout(
+                    this.host.loadData(SETTINGS_STORAGE_KEY),
+                    "settings read-back loadData",
+                );
                 if (!readBack || typeof readBack !== "object") {
                     throw new Error("settings read-back verification failed");
                 }
                 const verified = normalizeSettings(readBack);
+                if (JSON.stringify(verified) !== JSON.stringify(merged)) {
+                    throw new Error("settings read-back verification failed: persisted content mismatch");
+                }
                 this.current = verified;
                 return this.get();
             } catch (error) {

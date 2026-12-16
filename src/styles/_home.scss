@@ -1,0 +1,114 @@
+/* 主页三分区 */
+.de-home {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+
+    &__section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__header {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: none;
+        background: transparent;
+        color: var(--b3-theme-on-background);
+        font-size: 13.5px;
+        font-weight: 600;
+        padding: 4px 6px;
+        border-radius: var(--b3-border-radius);
+        cursor: pointer;
+        align-self: flex-start;
+
+        &:hover {
+            background-color: var(--b3-list-hover);
+        }
+    }
+
+    &__chevron {
+        display: block;
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        fill: currentColor;
+        color: var(--b3-theme-on-surface);
+        transition: transform var(--de-dur-fast) var(--de-ease-out);
+
+        &.is-expanded {
+            transform: rotate(90deg);
+        }
+    }
+
+    &__body--enter {
+        animation: deSectionReveal var(--de-dur-normal) var(--de-ease-out);
+    }
+
+    &__empty {
+        padding: 6px 10px;
+        color: var(--b3-empty-color);
+        font-size: 12.5px;
+    }
+
+    &__rows {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+}
+
+.de-home-row {
+    display: grid;
+    grid-template-columns: 20px minmax(120px, 1.3fr) minmax(96px, 2fr) 124px auto;
+    align-items: center;
+    gap: 10px;
+    min-height: var(--b3-ui-list-height, 28px);
+    padding: 2px 10px;
+    cursor: pointer;
+
+    &__icon {
+        width: 16px;
+        height: 16px;
+        font-size: 14px;
+        justify-self: center;
+    }
+
+    &__name {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        font-weight: 500;
+        font-size: 13.5px;
+        color: var(--b3-theme-on-background);
+    }
+
+    &__name-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        flex: 1 1 0;
+        min-width: 0;
+    }
+
+    &__path,
+    &__time {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+        color: var(--b3-theme-on-surface);
+    }
+}
+
+/* 鼠标框选 */
+.de-marquee {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    border: 1px solid var(--b3-theme-primary);
+    background-color: var(--b3-theme-primary-lightest);
+    border-radius: 2px;
+}

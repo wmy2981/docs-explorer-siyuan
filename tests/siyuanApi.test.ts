@@ -244,10 +244,64 @@ describe("siyuanApi wrappers", () => {
             {historyPath: "/nb1/d1/c1.sy"},
         ]);
 
-        // duplicateDoc falls back when duplicateDocTree fails, and pasteCopiedDocs moves only when parent differs
+        // setNotebookConf 读取现有配置失败时拒绝写回，防止空对象清空原配置
+        mockFetchSyncPost.mockResolvedValueOnce({code: 1, msg: "read failed", data: null});
+        await expect(api.setNotebookConf("nb1", {sortMode: 2})).rejects.toThrow(/Failed to read existing notebook configuration/);
+
+        // rollbackDeletedDoc 跨分页收集全部子文档历史
         mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: {histories: ["1700000300"]}})
+            .mockResolvedValueOnce({code: 0, msg: "", data: {items: [{path: "1700000300/nb1/p1.sy"}]}})
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {pageCount: 2, items: [{path: "1700000300/nb1/p1/c1.sy"}]},
+            })
+            .mockResolvedValueOnce({
+                code: 0,
+                msg: "",
+                data: {pageCount: 2, items: [{path: "1700000300/nb1/p1/c2.sy"}]},
+            })
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null})
+            .mockResolvedValueOnce({code: 0, msg: "", data: null});
+        const pagedRollback = await api.rollbackDeletedDoc("p1", "nb1", "/p1.sy", 1_700_000_300_000);
+        expect(pagedRollback.restoredCount).toBe(3);
+
+        // createDoc 仅由斜杠组成的标题回退为 Untitled
+        mockFetchSyncPost.mockResolvedValueOnce({code: 0, msg: "", data: "new-doc-id"});
+        await api.createDoc("nb1", "/", "///");
+        expect(mockFetchSyncPost).toHaveBeenLastCalledWith("/api/filetree/createDocWithMd", {
+            notebook: "nb1",
+            path: "/Untitled",
+            markdown: "",
+        });
+
+        // mapSqlDocRow 空字符串 row.tag 正确回退到 ial.tags
+        mockFetchSyncPost.mockResolvedValueOnce({
+            code: 0,
+            msg: "",
+            data: [{
+                id: "d-tag",
+                box: "nb1",
+                path: "/d-tag.sy",
+                hpath: "/TagDoc",
+                content: "TagDoc",
+                created: "20260101100000",
+                updated: "20260101120000",
+                ial: 'tags="Alpha,Beta"',
+                tag: "",
+            }],
+        });
+        const [tagRow] = await api.getRecentDocs(5, new Map([["nb1", "NB"]]));
+        expect(tagRow.tags).toEqual(["Alpha", "Beta"]);
+
+        // duplicateDoc falls back when duplicateDocTree & snapshot fail, and pasteCopiedDocs moves only when parent differs
+        mockFetchSyncPost
+            .mockResolvedValueOnce({code: 0, msg: "", data: {files: [{id: "existing", name: "D1.sy"}]}})
             .mockResolvedValueOnce({code: 500, msg: "unsupported", data: null})
-            .mockResolvedValueOnce({code: 0, msg: "", data: {id: "copy-1", notebook: "nb1", path: "/copy-1.sy", hPath: "/Copy"}})
+            .mockRejectedValueOnce(new Error("list failed"))
+            .mockResolvedValueOnce({code: 0, msg: "", data: {id: "copy-1", notebook: "nb1", path: "/copy-1.sy", hPath: "/D1 (Duplicated)"}})
             .mockResolvedValueOnce({code: 0, msg: "", data: null});
 
         const pasted = await api.pasteCopiedDocs(
@@ -450,5 +504,97 @@ describe("siyuanApi wrappers", () => {
         } finally {
             globalThis.fetch = originalFetch;
         }
+    });
+
+    it("粘贴无重名文档时恢复原始名，且 duplicateDocTree 不可用时递归复制完整子文档层级", async () => {
+        const makeEntry = (id: string, name: string, path: string, subFileCount = 0) => ({
+            id,
+            kind: "doc" as const,
+            notebookId: "nb1",
+            notebookName: "NB1",
+            name,
+            path,
+            hPath: `/${name}`,
+            icon: "",
+            subFileCount,
+            size: 0,
+            hSize: "",
+            mtime: 0,
+            ctime: 0,
+            hMtime: "",
+            hCtime: "",
+            sort: 0,
+            alias: "",
+            memo: "",
+            bookmark: "",
+            tags: [],
+        });
+
+        const calls: Array<{endpoint: string; payload: Record<string, unknown>}> = [];
+        let seq = 0;
+        mockFetchSyncPost.mockImplementation(async (endpoint: string, payload: Record<string, unknown> = {}) => {
+            calls.push({endpoint, payload});
+            if (endpoint === "/api/filetree/listDocsByPath") {
+                if (payload.notebook === "nb2" && payload.path === "/") {
+                    return {code: 0, msg: "", data: {files: [{id: "other", name: "Other.sy"}]}};
+                }
+                if (payload.notebook === "nb1" && payload.path === "/p1.sy") {
+                    return {
+                        code: 0,
+                        msg: "",
+                        data: {files: [{id: "c1", name: "Child.sy", path: "/p1/c1.sy", subFileCount: 1}]},
+                    };
+                }
+                if (payload.notebook === "nb1" && payload.path === "/p1/c1.sy") {
+                    return {
+                        code: 0,
+                        msg: "",
+                        data: {files: [{id: "g1", name: "GrandChild.sy", path: "/p1/c1/g1.sy", subFileCount: 0}]},
+                    };
+                }
+                return {code: 0, msg: "", data: {files: []}};
+            }
+            if (endpoint === "/api/filetree/duplicateDocTree") {
+                return {code: 500, msg: "unsupported", data: null};
+            }
+            if (endpoint === "/api/filetree/duplicateDoc") {
+                seq += 1;
+                const newId = `dup-${seq}`;
+                return {
+                    code: 0,
+                    msg: "",
+                    data: {id: newId, notebook: "nb1", path: `/${newId}.sy`, hPath: `/Copy ${seq}`},
+                };
+            }
+            return {code: 0, msg: "", data: null};
+        });
+
+        // 同时传入父文档 p1 和其子文档 c1，应自动裁剪冗余子文档 c1，只复制一次整棵子树
+        const res = await api.pasteCopiedDocs(
+            [
+                makeEntry("p1", "Parent", "/p1.sy", 1),
+                makeEntry("c1", "Child", "/p1/c1.sy", 1),
+            ],
+            "nb2",
+            "/",
+        );
+
+        expect(res).toEqual({createdIds: ["dup-1"], childrenSkipped: false});
+        const moves = calls.filter((c) => c.endpoint === "/api/filetree/moveDocsByID").map((c) => c.payload);
+        expect(moves).toEqual([
+            {fromIDs: ["dup-2"], toID: "dup-1"},
+            {fromIDs: ["dup-3"], toID: "dup-2"},
+            {fromIDs: ["dup-1"], toID: "nb2"},
+        ]);
+        const renames = calls.filter((c) => c.endpoint === "/api/filetree/renameDocByID").map((c) => c.payload);
+        expect(renames).toEqual([
+            {id: "dup-2", title: "Child"},
+            {id: "dup-3", title: "GrandChild"},
+            {id: "dup-1", title: "Parent"},
+        ]);
+
+        // duplicateDocTree 必须以 process=false 静默调用，防止内核报 invalid or duplicate source block ID 时弹宿主全局错误提示
+        const dupTreeCall = mockFetchSyncPost.mock.calls.find(([ep]) => ep === "/api/filetree/duplicateDocTree");
+        expect(dupTreeCall).toEqual(["/api/filetree/duplicateDocTree", {id: "p1"}, undefined, false]);
     });
 });

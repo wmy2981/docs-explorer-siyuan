@@ -24,7 +24,8 @@ describe("format utilities", () => {
         expect(stripSyExt("My Document.sy")).toBe("My Document");
         expect(stripSyExt("NoSuffix")).toBe("NoSuffix");
         expect(normalizeDocPath("")).toBe("/");
-        expect(normalizeDocPath("a/b/c/")).toBe("/a/b/c");
+        expect(normalizeDocPath("///")).toBe("/");
+        expect(normalizeDocPath("a//b/c/")).toBe("/a/b/c");
         expect(formatFullHPath("To Do", "/进行中")).toBe("To Do/进行中");
         expect(formatFullHPath("To Do/", "进行中")).toBe("To Do/进行中");
         expect(formatFullHPath("To Do", "")).toBe("/To Do");
@@ -66,10 +67,50 @@ describe("format utilities", () => {
         expect(parseTagList(null)).toEqual([]);
     });
 
-    it("extracts readable markdown summary", () => {
-        const md = "---\ntitle: Test\n---\n# Heading\n- **Bold** item [link](https://example.com){: id=\"1\"}";
+    it("extracts readable plain-text markdown summary without custom/non-readable blocks", () => {
+        const md = "---\ntitle: Test\n---\n# Heading\n- **Bold** *italic* ~~del~~ ==mark== item [link](https://example.com){: id=\"1\"}";
         const summary = extractMarkdownSummary(md, 100);
-        expect(summary).toBe("Heading\n**Bold** item link");
+        expect(summary).toBe("Heading\nBold italic del mark item link");
+
+        const richMd = [
+            "![image](assets/cover.png)",
+            "",
+            "```;;;button-in-siyuan/button",
+            '{"text":"移动已完成待办","icon":"iconMove","action":{"type":"script"}}',
+            "```",
+            "",
+            ";;;custom-plugin/widget",
+            '{"foo":"bar"}',
+            ";;;",
+            "",
+            "```mermaid",
+            "graph TD; A-->B;",
+            "```",
+            "",
+            '{{select * from blocks where content like "%todo%"}}',
+            '<iframe src="/widgets/calendar/" data-subtype="widget"></iframe>',
+            '<div data-type="NodeAttributeView" data-av-id="20260101-abc"></div>',
+            "{{{col",
+            "> [!NOTE]",
+            "> 真正的用户正文，包含 ((20260101120000-abcdefg \"引用标题\")) 与 #效率# 标签",
+            "}}}",
+            "- [x] 已完成事项",
+            "| 列A | 列B |",
+            "| --- | --- |",
+            "| 值1 | 值2 |",
+        ].join("\n");
+
+        const richSummary = extractMarkdownSummary(richMd, 400);
+        expect(richSummary).not.toContain("[image]");
+        expect(richSummary).not.toContain("button-in-siyuan");
+        expect(richSummary).not.toContain("custom-plugin");
+        expect(richSummary).not.toContain("graph TD");
+        expect(richSummary).not.toContain("select * from blocks");
+        expect(richSummary).not.toContain("iframe");
+        expect(richSummary).not.toContain("NodeAttributeView");
+        expect(richSummary).not.toContain("{{{col");
+        expect(richSummary).not.toContain("[!NOTE]");
+        expect(richSummary).toBe("真正的用户正文，包含 引用标题 与 效率 标签\n已完成事项\n列A 列B\n值1 值2");
     });
 
     it("preserves de-item-icon base class on rendered icon wrappers", () => {
@@ -104,6 +145,12 @@ describe("format utilities", () => {
 
         const el3 = renderItemIconElement(fakeDoc, "", "iconFile");
         expect(el3.className).toBe("de-item-icon");
+
+        // Rejects path traversal in custom icon values and falls back to SVG
+        const traversalEl = renderItemIconElement(fakeDoc, "../api/secret.png", "iconFile") as unknown as {
+            children: Array<{className?: string; attributes?: Record<string, string>}>;
+        };
+        expect(traversalEl.children[0]?.attributes?.class).toBe("de-item-icon__svg");
     });
 
     it("resolves fallback SVG symbol IDs when older icon packs miss newer icons", () => {
@@ -154,7 +201,15 @@ describe("format utilities", () => {
 
         expect(extractMarkdownSummary("")).toBe("");
         const longMd = "---\ntitle: X\n---\n# Title\n- item {: id=\"1\"}\n![img](a.png) [link](https://example.com) `code`";
-        expect(extractMarkdownSummary(longMd, 200)).toBe("Title\nitem \n[img] link code");
+        expect(extractMarkdownSummary(longMd, 200)).toBe("Title\nitem\nlink code");
         expect(extractMarkdownSummary("abcdefghij", 5)).toBe("abcde…");
+        // 正文中的两条 --- 分割线不得被误判为 YAML frontmatter 删掉
+        const hrMd = "Intro\n---\nKeep middle\n---\nOutro";
+        expect(extractMarkdownSummary(hrMd, 200)).toContain("Keep middle");
+        // IAL 属性中的 HTML 实体应正确解码
+        expect(parseIalAttributes('bookmark="R&amp;D &quot;A&quot;" tags="A&lt;B"')).toEqual({
+            bookmark: 'R&D "A"',
+            tags: "A<B",
+        });
     });
 });

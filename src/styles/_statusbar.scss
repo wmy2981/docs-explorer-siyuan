@@ -1,0 +1,66 @@
+/* ==================== 7. 底部状态栏 ==================== */
+.de-statusbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 28px;
+    padding: 0 12px;
+    background-color: var(--b3-theme-surface);
+    border-top: 1px solid var(--b3-border-color);
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    flex-shrink: 0;
+    gap: 8px;
+
+    &__left {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__right {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex-shrink: 0;
+    }
+
+    &__view-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: none;
+        border-radius: var(--b3-border-radius-s);
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out),
+            transform var(--de-dur-fast) var(--de-ease-out);
+
+        &:hover {
+            background-color: var(--b3-list-hover);
+        }
+
+        &:active {
+            transform: scale(0.92);
+        }
+
+        &.is-active {
+            background-color: var(--b3-list-icon-hover);
+            color: var(--b3-theme-on-background);
+        }
+    }
+
+    &__icon {
+        display: block;
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+}

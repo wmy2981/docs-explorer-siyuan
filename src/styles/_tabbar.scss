@@ -1,0 +1,307 @@
+/* ==================== 1. 顶部多标签栏（对齐思源原生表面与标签样式） ==================== */
+.de-tabbar {
+    display: flex;
+    align-items: flex-end;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    height: 36px;
+    padding: 4px 8px 0;
+    background-color: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    flex-shrink: 0;
+    gap: 4px;
+    position: relative;
+    z-index: 1;
+
+    &__strip {
+        display: flex;
+        align-items: flex-end;
+        align-self: stretch;
+        flex: 0 1 auto;
+        min-width: 0;
+        margin-bottom: -1px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        touch-action: pan-x;
+        -webkit-overflow-scrolling: touch;
+        gap: 4px;
+        scrollbar-width: none;
+
+        &::-webkit-scrollbar {
+            display: none;
+        }
+    }
+
+    &__drag {
+        flex: 1 0 36px;
+        min-width: 36px;
+        height: 100%;
+        cursor: default;
+    }
+
+    &__window-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 8px;
+        font-weight: 500;
+        font-size: 13px;
+        color: var(--b3-theme-on-background);
+    }
+
+    &__tab {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        box-sizing: border-box;
+        height: 30px;
+        margin-bottom: 1px;
+        width: 240px;
+        min-width: 92px;
+        max-width: 240px;
+        padding: 0 8px 0 10px;
+        border-radius: var(--b3-border-radius) var(--b3-border-radius) 0 0;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out),
+            border-color var(--de-dur-fast) var(--de-ease-out),
+            transform var(--de-dur-fast) var(--de-ease-out);
+        flex: 1 1 240px;
+        position: relative;
+
+        &--enter {
+            animation: deTabEnter var(--de-dur-normal) var(--de-ease-spring);
+        }
+
+        &-ghost {
+            position: absolute;
+            margin: 0 !important;
+            pointer-events: none;
+            z-index: 0;
+            animation: deTabExit var(--de-dur-fast) var(--de-ease-out) forwards;
+        }
+
+        &:hover {
+            background-color: var(--b3-list-hover);
+            color: var(--b3-theme-on-background);
+        }
+
+        &--active {
+            height: 31px;
+            margin-bottom: 0;
+            background-color: var(--b3-theme-background);
+            color: var(--b3-theme-on-background);
+            font-weight: 500;
+            position: relative;
+            z-index: 1;
+            border: 1px solid var(--b3-border-color);
+            border-bottom: none;
+
+            &:hover {
+                background-color: var(--b3-theme-background);
+            }
+        }
+    }
+
+    &__icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+        color: var(--b3-theme-on-surface);
+    }
+
+    &__node-icon {
+        width: 16px;
+        height: 16px;
+        font-size: 14px;
+        line-height: 16px;
+        flex-shrink: 0;
+
+        .de-item-icon__svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        .de-item-icon__img {
+            width: 15px;
+            height: 15px;
+        }
+    }
+
+    &__title {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13px;
+    }
+
+    &__close,
+    &__add,
+    &__more,
+    &__win-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: none;
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        border-radius: var(--b3-border-radius);
+        padding: 0;
+        flex-shrink: 0;
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out),
+            transform var(--de-dur-fast) var(--de-ease-out);
+
+        &:hover {
+            background-color: var(--b3-list-icon-hover);
+            color: var(--b3-theme-on-background);
+        }
+
+        &:active {
+            transform: scale(0.93);
+        }
+    }
+
+    &__close {
+        width: 20px;
+        height: 20px;
+    }
+
+    &__close-icon {
+        display: block;
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+
+    &__add,
+    &__more {
+        width: 28px;
+        height: 28px;
+        align-self: center;
+        margin-bottom: 2px;
+    }
+
+    &__add-icon,
+    &__more-icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+    }
+
+    &__more-icon {
+        width: 12px;
+        height: 12px;
+    }
+
+    &__menu-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+
+        .de-tabbar__node-icon {
+            width: 14px;
+            height: 14px;
+            font-size: 13px;
+            line-height: 14px;
+        }
+    }
+
+    &__controls {
+        display: flex;
+        align-items: center;
+        align-self: center;
+        gap: 2px;
+        padding-bottom: 2px;
+        flex-shrink: 0;
+    }
+
+    &__win-btn {
+        width: 28px;
+        height: 28px;
+
+        &--active {
+            color: var(--b3-theme-primary);
+            background-color: var(--b3-theme-primary-lightest);
+
+            &:hover {
+                color: var(--b3-theme-primary);
+                background-color: var(--b3-theme-primary-lighter);
+            }
+        }
+
+        &--close:hover {
+            background-color: var(--b3-theme-error);
+            color: var(--b3-theme-on-error, var(--b3-theme-on-primary, #fff));
+        }
+    }
+
+    &__overlay-spacer {
+        width: var(--de-wco-right, 138px);
+        flex-shrink: 0;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    &--native {
+        height: 38px;
+        -webkit-app-region: drag;
+
+        .de-tabbar__strip,
+        .de-tabbar__tab,
+        .de-tabbar__close,
+        .de-tabbar__add,
+        .de-tabbar__more,
+        .de-tabbar__controls,
+        .de-tabbar__win-btn,
+        button,
+        input {
+            -webkit-app-region: no-drag;
+        }
+    }
+
+    &--native-overlay {
+        padding-right: 0;
+    }
+
+    &--native-mac {
+        padding-left: var(--b3-toolbar-left-mac, 76px);
+    }
+
+    &__win-icon {
+        display: block;
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+        fill: currentColor;
+
+        &--max {
+            width: 12px;
+            height: 12px;
+        }
+    }
+}
+
+body.body--fullscreen .de-tabbar--native-mac {
+    padding-left: 8px;
+}
+
+/* 右键/下拉菜单打开期间临时解除独立窗口标题栏拖拽区，避免点击页签栏空白处被系统拦截导致菜单不收起 */
+.de-menu-open .de-tabbar--native,
+.de-menu-open .de-tabbar__drag--native {
+    -webkit-app-region: no-drag;
+}

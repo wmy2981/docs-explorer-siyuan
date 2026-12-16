@@ -1,0 +1,221 @@
+/* ==================== 4. 三栏工作区 ==================== */
+.de-body {
+    display: flex;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: hidden;
+    background-color: var(--b3-theme-background);
+
+    &.de-body--resizing {
+        .de-nav,
+        .de-details,
+        .de-splitter {
+            transition: none !important;
+        }
+    }
+}
+
+.de-splitter {
+    position: relative;
+    width: 1px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    touch-action: none;
+    background-color: var(--b3-border-color);
+    transition:
+        background-color var(--de-dur-fast) var(--de-ease-out),
+        width var(--de-dur-pane) var(--de-ease-out),
+        opacity var(--de-dur-normal) var(--de-ease-out);
+
+    &.is-collapsed {
+        width: 0 !important;
+        opacity: 0;
+        pointer-events: none;
+        overflow: hidden;
+    }
+
+    &::before {
+        content: "";
+        position: absolute;
+        inset: 0 -5px;
+        z-index: 4;
+    }
+
+    &:hover,
+    &--dragging {
+        background-color: var(--b3-theme-primary);
+        box-shadow: 0 0 0 1px var(--b3-theme-primary-lighter);
+    }
+
+    &--dragging::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        width: 4px;
+        height: 36px;
+        border-radius: 2px;
+        background-color: var(--b3-theme-primary);
+        z-index: 5;
+    }
+}
+
+/* 左侧导航窗格（对齐思源文件树面板） */
+.de-nav {
+    flex-shrink: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    touch-action: pan-y;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding: 6px 4px;
+    background-color: var(--b3-theme-surface);
+    transition:
+        width var(--de-dur-pane) var(--de-ease-out),
+        padding var(--de-dur-pane) var(--de-ease-out),
+        opacity var(--de-dur-normal) var(--de-ease-out),
+        visibility 0s linear 0s;
+
+    &.is-collapsed {
+        width: 0 !important;
+        min-width: 0 !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        visibility: hidden;
+        transition:
+            width var(--de-dur-pane) var(--de-ease-out),
+            padding var(--de-dur-pane) var(--de-ease-out),
+            opacity var(--de-dur-normal) var(--de-ease-out),
+            visibility 0s linear var(--de-dur-pane);
+    }
+
+    &__children--enter {
+        animation: deTreeExpand var(--de-dur-normal) var(--de-ease-out);
+    }
+
+    &__section {
+        margin-bottom: 6px;
+    }
+
+    &__heading {
+        padding: 4px 10px 2px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--b3-theme-on-surface-light);
+        letter-spacing: 0.02em;
+    }
+
+    &__row {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        min-height: var(--b3-ui-list-height, 28px);
+        line-height: var(--b3-ui-list-height, 28px);
+        padding-right: 8px;
+        margin: 1px 4px 2px;
+        border-radius: var(--b3-border-radius);
+        cursor: pointer;
+        color: var(--b3-theme-on-background);
+        transition:
+            background-color var(--de-dur-fast) var(--de-ease-out),
+            box-shadow var(--de-dur-fast) var(--de-ease-out),
+            color var(--de-dur-fast) var(--de-ease-out);
+
+        &:hover {
+            background-color: var(--b3-list-hover);
+        }
+
+        &--active {
+            background-color: var(--b3-list-hover);
+            font-weight: 500;
+
+            &::before {
+                content: "";
+                position: absolute;
+                left: 2px;
+                top: 50%;
+                transform: translateY(-50%);
+                width: 3px;
+                height: 14px;
+                border-radius: 2px;
+                background-color: var(--b3-theme-primary);
+                animation: deActiveBarIn var(--de-dur-fast) var(--de-ease-out);
+            }
+        }
+
+        &.is-muted {
+            opacity: 0.6;
+        }
+
+        &.is-drop-target {
+            background-color: var(--b3-theme-primary-lightest);
+            box-shadow: inset 0 0 0 1px var(--b3-theme-primary-lighter);
+        }
+    }
+
+    &__expander {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+        border-radius: var(--b3-border-radius);
+        color: var(--b3-theme-on-surface-light);
+        transition: transform 0.15s cubic-bezier(0, 0, 0.2, 1), background-color 0.15s ease;
+
+        &:hover:not(:empty) {
+            color: var(--b3-theme-on-background);
+            background-color: var(--b3-list-icon-hover);
+        }
+
+        &.is-expanded .de-nav__expander-icon {
+            transform: rotate(90deg);
+        }
+    }
+
+    &__expander-icon {
+        display: block;
+        width: 12px;
+        height: 12px;
+        flex-shrink: 0;
+        fill: currentColor;
+        transition: transform 0.15s cubic-bezier(0, 0, 0.2, 1);
+    }
+
+    &__icon {
+        width: 18px;
+        height: 22px;
+        font-size: 14px;
+        font-family: "Emojis File Tree", var(--b3-font-family-emoji);
+        font-variant-emoji: emoji;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+
+        svg,
+        img,
+        .de-item-icon__svg,
+        .de-item-icon__img {
+            display: block;
+            width: 16px;
+            height: 16px;
+            color: var(--b3-theme-on-surface);
+        }
+    }
+
+    &__label {
+        flex: 1 1 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 13.5px;
+    }
+}

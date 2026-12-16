@@ -2,17 +2,27 @@ import "./index.scss";
 import {
     Dialog,
     Plugin,
-    expandDocTree,
     getFrontend,
     openTab,
-    openWindow,
     showMessage,
     type Custom,
     type IWebSocketData,
 } from "siyuan";
+import {createExplorerDialog} from "./plugin/dialogHost";
+import {
+    EXPLORER_TAB_TYPE,
+    FILETREE_WS_CMDS,
+    isOpenWindowSupported,
+    openDocInHost,
+    type SiyuanGlobalWindow,
+} from "./plugin/hostHelpers";
+import {
+    buildFallbackSessionWithBounds,
+    dispatchHostBridgeMessage,
+    mountStandaloneExplorerWindow,
+} from "./plugin/standaloneHost";
 import {SessionStore} from "./state/sessionState";
-import {SettingsStore, resolveEffectiveDocOpenMode} from "./state/settings";
-import {computeDialogMoveResizeRect, type DialogResizeDirection} from "./state/touchLogic";
+import {SettingsStore} from "./state/settings";
 import type {
     DocOpenMode,
     ExplorerLocation,
@@ -22,91 +32,18 @@ import type {
     PluginSettings,
     TopBarPosition,
 } from "./types";
+import {bindMenuHoverCleanup, cleanupAllMenuHoverListeners} from "./ui/contextMenu";
 import {ExplorerWindow} from "./ui/explorerWindow";
-import {bindMenuHoverCleanup} from "./ui/contextMenu";
-import {openExplorerSettingsDialog, type I18nMap} from "./ui/settingsDialog";
+import {openExplorerSettingsDialog, type I18nMap, type SettingsDialogHandle} from "./ui/settingsDialog";
 import {resolveAvailableIconId} from "./utils/format";
 import {logger} from "./utils/logger";
 import {
     ExplorerWindowBridge,
     NativeWindowManager,
-    createStandaloneWindowController,
     parseStandaloneWindowParams,
     type ExplorerBridgeMessage,
     type StandaloneWindowController,
 } from "./utils/nativeWindow";
-
-const EXPLORER_TAB_TYPE = "docs-explorer-tab";
-
-const FILETREE_WS_CMDS = new Set([
-    "create",
-    "removeDoc",
-    "rename",
-    "move",
-    "reloadFiletree",
-    "boxDocFeatureChanged",
-    "notebookIconChanged",
-    "renamenotebook",
-    "reloadNotebookInfo",
-    "createnotebook",
-    "mount",
-    "closeBox",
-    "removeBox",
-    "createdailynote",
-    "li2doc",
-]);
-
-function computeMaximizedTopOffset(doc: Document): number {
-    let maxBottom = 0;
-    for (const selector of ["#toolbar", "#windowControls"]) {
-        const el = doc.querySelector<HTMLElement>(selector);
-        if (!el) {
-            continue;
-        }
-        const rect = el.getBoundingClientRect();
-        if (rect.height > 0 && rect.bottom > maxBottom) {
-            maxBottom = rect.bottom;
-        }
-    }
-    return Math.min(64, Math.max(0, Math.round(maxBottom)));
-}
-
-interface SiyuanDockLike {
-    data?: Record<string, unknown>;
-    toggleModel?: (type: string, show?: boolean, close?: boolean) => void;
-    togglePanel?: (visible?: boolean) => void;
-    showDock?: (reset?: boolean) => void;
-}
-
-interface SiyuanGlobalWindow {
-    siyuan?: {
-        isReady?: boolean;
-        layout?: {
-            leftDock?: SiyuanDockLike;
-            rightDock?: SiyuanDockLike;
-            bottomDock?: SiyuanDockLike;
-        };
-    };
-}
-
-function ensureHostFileTreeDockOpen(doc: Document): void {
-    try {
-        const win = doc.defaultView as (Window & SiyuanGlobalWindow) | null;
-        const layout = win?.siyuan?.layout;
-        const dock = [layout?.leftDock, layout?.rightDock, layout?.bottomDock].find((item) => item?.data?.file);
-        if (!dock) {
-            return;
-        }
-        const dockItem = doc.querySelector<HTMLElement>('.dock__item[data-type="file"]');
-        if (dockItem && !dockItem.classList.contains("dock__item--active")) {
-            dock.toggleModel?.("file", false, false);
-        }
-        dock.togglePanel?.(true);
-        dock.showDock?.(true);
-    } catch (error) {
-        logger.warn("Failed to open main file tree dock:", error);
-    }
-}
 
 export default class DocsExplorerPlugin extends Plugin {
     private store!: SettingsStore;
@@ -114,17 +51,22 @@ export default class DocsExplorerPlugin extends Plugin {
     private activeWindows = new Set<ExplorerWindow>();
     private tabWindows = new WeakMap<Custom, ExplorerWindow>();
     private activeDialog: Dialog | null = null;
+    private activeSettingsHandle: SettingsDialogHandle | null = null;
     private currentTopBarPosition: TopBarPosition | null = null;
+    private topBarEl: HTMLElement | null = null;
     private refreshTimer: number | null = null;
     private wsHandler: ((event: CustomEvent<IWebSocketData>) => void) | null = null;
     private nativeWindowManager: NativeWindowManager | null = null;
     private windowBridge: ExplorerWindowBridge | null = null;
     private bridgeUnsubscribe: (() => void) | null = null;
     private lastNativeWindowBounds: NativeWindowBounds | null = null;
+    private readonly hostWindowId = `de-host-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
     // 独立原生窗口模式运行态
     private isStandaloneHost = false;
+    private standaloneOwnerHostId?: string;
     private standaloneInitialLocation?: ExplorerLocation;
+    private pendingExternalNavigate: ExplorerLocation | null = null;
     private standaloneMounted = false;
     private standaloneRootEl: HTMLElement | null = null;
     private standaloneExplorer: ExplorerWindow | null = null;
@@ -157,7 +99,9 @@ export default class DocsExplorerPlugin extends Plugin {
 
         const standaloneParams = parseStandaloneWindowParams(window.location.search);
         this.isStandaloneHost = standaloneParams.isStandalone;
+        this.standaloneOwnerHostId = standaloneParams.hostId;
         this.standaloneInitialLocation = standaloneParams.initialLocation;
+        this.pendingExternalNavigate = null;
 
         this.windowBridge = new ExplorerWindowBridge();
         this.bridgeUnsubscribe = this.windowBridge.subscribe((msg) => {
@@ -219,11 +163,11 @@ export default class DocsExplorerPlugin extends Plugin {
                         custom.tab.updateTitle(title || i18n.pluginTitle || "Docs Explorer");
                     },
                     onStateChange: (snapshot) => {
-                        if (!plugin.store.get().rememberSession) {
+                        if (!plugin.store.get().rememberSession || !plugin.initialDataReady) {
                             return;
                         }
-                        const merged = plugin.mergeSessionSnapshot(snapshot);
-                        custom.data = {savedState: merged};
+                        const merged = plugin.mergeSessionSnapshot(snapshot, "tab");
+                        custom.data = {savedState: snapshot};
                         plugin.sessionStore.scheduleSave(merged);
                     },
                     onOpenInNewWorkspaceTab: (loc) => {
@@ -246,55 +190,12 @@ export default class DocsExplorerPlugin extends Plugin {
         });
 
         this.registerTopBar(this.store.get().topBarPosition);
-
-        this.addCommand({
-            langKey: "openExplorer",
-            langText: i18n.openExplorer || "Open Docs Explorer",
-            hotkey: "⌥⌘E",
-            callback: () => {
-                this.openByMode(this.store.get().defaultContainer);
-            },
-        });
-
-        this.addCommand({
-            langKey: "openExplorerTab",
-            langText: i18n.openExplorerTab || "Open in Workspace Tab",
-            hotkey: "",
-            callback: () => {
-                this.openInTab();
-            },
-        });
-
-        this.addCommand({
-            langKey: "openExplorerDialog",
-            langText: i18n.openExplorerDialog || "Open in Floating Window",
-            hotkey: "⇧⌥E",
-            callback: () => {
-                this.openInDialog();
-            },
-        });
-
-        if (this.nativeWindowManager.isSupported()) {
-            this.addCommand({
-                langKey: "openExplorerWindow",
-                langText: i18n.openExplorerWindow || "Open in Independent Window",
-                hotkey: "",
-                callback: () => {
-                    this.openInNativeWindow();
-                },
-            });
-        }
-
-        this.addCommand({
-            langKey: "openSettings",
-            langText: i18n.openSettings || "Explorer Settings",
-            hotkey: "",
-            callback: () => {
-                this.openSetting();
-            },
-        });
+        this.registerCommands(i18n);
 
         await this.loadInitialData();
+        if (this.unloaded) {
+            return;
+        }
         this.initialDataReady = true;
 
         logger.info("Docs Explorer loaded");
@@ -309,11 +210,12 @@ export default class DocsExplorerPlugin extends Plugin {
 
     public openSetting(): void {
         const i18n = this.i18n as I18nMap;
-        const openWindowSupported = this.isStandaloneHost || (
-            typeof openWindow === "function"
-            && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop")
-        );
-        openExplorerSettingsDialog({
+        const openWindowSupported = this.isStandaloneHost || isOpenWindowSupported();
+        if (this.activeSettingsHandle) {
+            this.activeSettingsHandle.close();
+            this.activeSettingsHandle = null;
+        }
+        this.activeSettingsHandle = openExplorerSettingsDialog({
             plugin: this,
             store: this.store,
             i18n,
@@ -326,21 +228,31 @@ export default class DocsExplorerPlugin extends Plugin {
             onResetSession: async () => {
                 this.lastNativeWindowBounds = null;
                 await this.sessionStore.clear();
+                this.windowBridge?.post({type: "session-reset"});
                 showMessage(i18n.msgSessionReset || "Saved explorer state cleared", 2500);
+            },
+            onClosed: () => {
+                this.activeSettingsHandle = null;
             },
         });
     }
 
     public async onDataChanged(): Promise<void> {
+        if (this.unloaded) {
+            return;
+        }
         try {
-            const next = await this.store.load();
+            const next = await this.store.load({preserveOnEmpty: true});
+            if (this.unloaded) {
+                return;
+            }
             this.applyGlobalSettings(next);
         } catch (error) {
             logger.warn("onDataChanged reload failed:", error);
         }
     }
 
-    public onunload(): void {
+    public async onunload(): Promise<void> {
         this.unloaded = true;
         if (this.refreshTimer !== null) {
             window.clearTimeout(this.refreshTimer);
@@ -382,6 +294,10 @@ export default class DocsExplorerPlugin extends Plugin {
             this.nativeWindowManager.dispose();
             this.nativeWindowManager = null;
         }
+        if (this.activeSettingsHandle) {
+            this.activeSettingsHandle.close();
+            this.activeSettingsHandle = null;
+        }
         if (this.activeDialog) {
             this.activeDialog.destroy();
             this.activeDialog = null;
@@ -390,7 +306,21 @@ export default class DocsExplorerPlugin extends Plugin {
             win.destroy();
         }
         this.activeWindows.clear();
-        void this.sessionStore.flush();
+        cleanupAllMenuHoverListeners();
+        // 在思源销毁实例前限时落盘挂起的会话快照，避免异步 saveData 撞上 410 且不超过 5s 拆除预算
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+            await Promise.race([
+                this.sessionStore.flush(),
+                new Promise<void>((resolve) => {
+                    flushTimer = setTimeout(resolve, 1500);
+                }),
+            ]);
+        } finally {
+            if (flushTimer !== null) {
+                clearTimeout(flushTimer);
+            }
+        }
         logger.info("Docs Explorer unloaded");
     }
 
@@ -398,11 +328,63 @@ export default class DocsExplorerPlugin extends Plugin {
         // 保留 data/storage/petal/docs-explorer-siyuan/ 中的用户配置与固定项
     }
 
+    private registerCommands(i18n: I18nMap): void {
+        this.addCommand({
+            langKey: "openExplorer",
+            langText: i18n.openExplorer || "Open Docs Explorer",
+            hotkey: "⌥⌘E",
+            callback: () => {
+                this.openByMode(this.store.get().defaultContainer);
+            },
+        });
+
+        this.addCommand({
+            langKey: "openExplorerTab",
+            langText: i18n.openExplorerTab || "Open in Workspace Tab",
+            hotkey: "",
+            callback: () => {
+                this.openInTab();
+            },
+        });
+
+        this.addCommand({
+            langKey: "openExplorerDialog",
+            langText: i18n.openExplorerDialog || "Open in Floating Window",
+            hotkey: "⇧⌥E",
+            callback: () => {
+                this.openInDialog();
+            },
+        });
+
+        if (this.nativeWindowManager?.isSupported()) {
+            this.addCommand({
+                langKey: "openExplorerWindow",
+                langText: i18n.openExplorerWindow || "Open in Independent Window",
+                hotkey: "",
+                callback: () => {
+                    this.openInNativeWindow();
+                },
+            });
+        }
+
+        this.addCommand({
+            langKey: "openSettings",
+            langText: i18n.openSettings || "Explorer Settings",
+            hotkey: "",
+            callback: () => {
+                this.openSetting();
+            },
+        });
+    }
+
     private async loadInitialData(): Promise<void> {
         const [settingsRes, sessionRes] = await Promise.allSettled([
             this.store.load(),
             this.sessionStore.load(),
         ]);
+        if (this.unloaded) {
+            return;
+        }
         if (settingsRes.status === "fulfilled") {
             this.applyGlobalSettings(settingsRes.value);
         } else {
@@ -415,15 +397,29 @@ export default class DocsExplorerPlugin extends Plugin {
         }
     }
 
-    private mergeSessionSnapshot(snapshot: ExplorerSessionState): ExplorerSessionState {
-        const bounds = this.lastNativeWindowBounds ?? this.sessionStore.get()?.nativeWindowBounds;
-        if (bounds && !snapshot.nativeWindowBounds) {
-            return {
-                ...snapshot,
-                nativeWindowBounds: bounds,
-            };
+    private mergeSessionSnapshot(
+        snapshot: ExplorerSessionState,
+        sourceMode: OpenContainerMode,
+    ): ExplorerSessionState {
+        const existing = this.sessionStore.get();
+        const bounds = snapshot.nativeWindowBounds ?? this.lastNativeWindowBounds ?? existing?.nativeWindowBounds;
+        const merged: ExplorerSessionState = {
+            ...snapshot,
+            ...(bounds ? {nativeWindowBounds: bounds} : {}),
+        };
+        // 非浮动弹窗形态不覆盖浮动弹窗自身的最大化状态
+        if (sourceMode !== "dialog") {
+            merged.dialogMaximized = existing?.dialogMaximized ?? false;
         }
-        return snapshot;
+        // 工作区页签仅持有单标签；合并写回共享会话时保留浮窗/独立窗已有的多标签页列表
+        if (sourceMode === "tab" && existing && existing.tabs.length > 1 && snapshot.tabs.length === 1) {
+            const nextTabs = existing.tabs.map((tab) => ({...tab, history: [...tab.history]}));
+            const targetIdx = Math.min(nextTabs.length - 1, Math.max(0, existing.activeTabIndex));
+            nextTabs[targetIdx] = snapshot.tabs[0];
+            merged.tabs = nextTabs;
+            merged.activeTabIndex = targetIdx;
+        }
+        return merged;
     }
 
     private persistNativeWindowBounds(bounds: NativeWindowBounds, closing: boolean): void {
@@ -432,7 +428,7 @@ export default class DocsExplorerPlugin extends Plugin {
             return;
         }
         // 运行中将几何交由独立窗口与自身最新标签状态合并落盘，避免主窗旧快照覆盖子窗标签
-        if (!closing && this.windowBridge?.post({type: "window-bounds-updated", bounds})) {
+        if (!closing && this.windowBridge?.post({type: "window-bounds-updated", bounds, hostId: this.hostWindowId})) {
             return;
         }
         void this.persistNativeWindowBoundsFromDisk(bounds);
@@ -459,33 +455,7 @@ export default class DocsExplorerPlugin extends Plugin {
             await this.sessionStore.flush();
             return;
         }
-        const settings = this.store.get();
-        const startLoc: ExplorerLocation =
-            settings.defaultStartLocation === "workspace" ? {kind: "workspace"} : {kind: "home"};
-        this.sessionStore.scheduleSave({
-            tabs: [
-                {
-                    location: startLoc,
-                    history: [startLoc],
-                    historyIndex: 0,
-                    viewMode: settings.defaultViewMode,
-                    compactMode: settings.compactMode,
-                    sortField: settings.defaultSortField,
-                    sortOrder: settings.defaultSortOrder,
-                    groupBy: settings.defaultGroupBy,
-                    searchQuery: "",
-                    searchRecursive: settings.defaultSearchRecursive,
-                },
-            ],
-            activeTabIndex: 0,
-            showDetailsPane: settings.showDetailsPane,
-            workspaceExpanded: true,
-            expandedNotebookIds: [],
-            expandedDocNodes: [],
-            homeCollapsedSections: [],
-            dialogMaximized: false,
-            nativeWindowBounds: bounds,
-        });
+        this.sessionStore.scheduleSave(buildFallbackSessionWithBounds(this.store.get(), bounds));
         await this.sessionStore.flush();
     }
 
@@ -517,13 +487,25 @@ export default class DocsExplorerPlugin extends Plugin {
             : null;
         const opened = manager.openOrFocus({
             title: i18n.pluginTitle || "Docs Explorer",
+            hostId: this.hostWindowId,
             initialLocation,
             savedBounds,
             onBoundsChange: (bounds, closing) => {
                 this.persistNativeWindowBounds(bounds, closing);
             },
             onFocusNavigate: (location) => {
-                this.windowBridge?.post({type: "navigate", location});
+                this.windowBridge?.post({type: "navigate", location, hostId: this.hostWindowId});
+            },
+            onLoadFailed: () => {
+                if (this.unloaded) {
+                    return;
+                }
+                showMessage(
+                    i18n.msgNativeWindowFallback
+                        || "Independent native window is unavailable here; opened in a workspace tab instead",
+                    3500,
+                );
+                this.openInTab(initialLocation);
             },
         });
         if (!opened) {
@@ -541,116 +523,33 @@ export default class DocsExplorerPlugin extends Plugin {
             return;
         }
         this.standaloneMounted = true;
-        const i18n = this.i18n as I18nMap;
-        const baseTitle = i18n.pluginTitle || "Docs Explorer";
-
-        const root = document.createElement("div");
-        root.className = "de-native-window-root";
-        document.body.appendChild(root);
-        this.standaloneRootEl = root;
-
-        let explorer: ExplorerWindow | null = null;
-        const controller = createStandaloneWindowController({
-            win: window,
-            onChromeStateChange: () => {
-                explorer?.syncWindowChromeState();
-            },
-        });
-        this.standaloneController = controller;
-
-        const canRestore = this.store.get().rememberSession;
-        const initialSession = !canRestore || this.standaloneInitialLocation ? null : this.sessionStore.get();
-
-        explorer = new ExplorerWindow({
-            container: root,
+        const mounted = mountStandaloneExplorerWindow({
             plugin: this,
             store: this.store,
-            i18n,
-            mode: "window",
-            nativeTitleBarMode: controller.titleBarMode,
-            initialLocation: this.standaloneInitialLocation,
-            initialSession,
-            onTitleChange: (title) => {
-                document.title = title && title !== baseTitle ? `${title} - ${baseTitle}` : baseTitle;
-            },
-            onRequestClose: () => {
-                controller.close();
-            },
-            onMinimizeWindow: () => {
-                controller.minimize();
-            },
-            onToggleMaximize: () => {
-                controller.toggleMaximize();
-            },
-            isMaximized: () => controller.isMaximized(),
-            onToggleAlwaysOnTop: () => controller.toggleAlwaysOnTop(),
-            isAlwaysOnTop: () => controller.isAlwaysOnTop(),
-            onOpenDoc: (docId, mode) => {
-                this.forwardOpenDocFromStandalone(docId, mode);
-            },
-            onRevealInDocTree: (id) => {
-                this.windowBridge?.post({type: "reveal-in-tree", id});
-            },
-            onOpenScopedSearch: (params) => {
-                this.windowBridge?.post({
-                    type: "open-scoped-search",
-                    idPath: params.idPath,
-                    hPath: params.hPath,
-                    hasReplace: params.hasReplace,
-                });
-            },
-            onOpenFlashcardReview: (params) => {
-                this.windowBridge?.post({
-                    type: "open-flashcard-review",
-                    targetType: params.type,
-                    id: params.id,
-                    title: params.title,
-                });
-            },
-            onStateChange: (snapshot) => {
-                if (!this.store.get().rememberSession) {
-                    return;
-                }
-                this.sessionStore.scheduleSave(this.mergeSessionSnapshot(snapshot));
-            },
+            sessionStore: this.sessionStore,
+            i18n: this.i18n as I18nMap,
+            initialLocation: this.pendingExternalNavigate ?? this.standaloneInitialLocation,
+            ownerHostId: this.standaloneOwnerHostId,
+            windowBridge: this.windowBridge,
+            mergeSessionSnapshot: (snapshot) => this.mergeSessionSnapshot(snapshot, "window"),
             onOpenSettings: () => this.openSetting(),
+            onForwardOpenDoc: (docId, mode) => this.forwardOpenDocFromStandalone(docId, mode),
+            onBeforeUnloadCleanup: () => {
+                if (this.standaloneExplorer) {
+                    this.activeWindows.delete(this.standaloneExplorer);
+                    this.standaloneExplorer.destroy();
+                    this.standaloneExplorer = null;
+                }
+                this.standaloneController?.dispose();
+                this.standaloneController = null;
+            },
         });
-
-        this.standaloneExplorer = explorer;
-        this.activeWindows.add(explorer);
-        controller.syncOverlay();
-
-        this.standaloneBeforeUnloadHandler = () => {
-            void this.sessionStore.flush();
-            if (this.standaloneExplorer) {
-                this.activeWindows.delete(this.standaloneExplorer);
-                this.standaloneExplorer.destroy();
-                this.standaloneExplorer = null;
-            }
-            this.standaloneController?.dispose();
-            this.standaloneController = null;
-        };
-        window.addEventListener("beforeunload", this.standaloneBeforeUnloadHandler);
-    }
-
-    private openDocInHost(docId: string, mode: DocOpenMode): DocOpenMode {
-        const canOpenWin = typeof openWindow === "function"
-            && (typeof getFrontend !== "function" || getFrontend() !== "browser-desktop");
-        const effectiveMode = resolveEffectiveDocOpenMode(mode, canOpenWin);
-        if (effectiveMode === "new-window") {
-            openWindow({doc: {id: docId}});
-        } else if (effectiveMode === "current-tab") {
-            void openTab({app: this.app, doc: {id: docId}, removeCurrentTab: true});
-        } else if (effectiveMode === "preview") {
-            void openTab({app: this.app, doc: {id: docId, mode: "preview"}, removeCurrentTab: false});
-        } else if (effectiveMode === "split-right") {
-            void openTab({app: this.app, doc: {id: docId}, position: "right"});
-        } else if (effectiveMode === "split-bottom") {
-            void openTab({app: this.app, doc: {id: docId}, position: "bottom"});
-        } else {
-            void openTab({app: this.app, doc: {id: docId}, removeCurrentTab: false});
-        }
-        return effectiveMode;
+        this.pendingExternalNavigate = null;
+        this.standaloneRootEl = mounted.rootEl;
+        this.standaloneExplorer = mounted.explorer;
+        this.standaloneController = mounted.controller;
+        this.standaloneBeforeUnloadHandler = mounted.beforeUnloadHandler;
+        this.activeWindows.add(mounted.explorer);
     }
 
     private forwardOpenDocFromStandalone(docId: string, mode: DocOpenMode): void {
@@ -659,9 +558,10 @@ export default class DocsExplorerPlugin extends Plugin {
             docId,
             mode,
             focusMain: mode !== "new-window",
+            ...(this.standaloneOwnerHostId ? {hostId: this.standaloneOwnerHostId} : {}),
         });
         if (!sent) {
-            this.openDocInHost(docId, mode);
+            openDocInHost(this.app, docId, mode);
         }
     }
 
@@ -673,13 +573,25 @@ export default class DocsExplorerPlugin extends Plugin {
             void this.onDataChanged();
             return;
         }
+        if (msg.type === "session-reset") {
+            this.lastNativeWindowBounds = null;
+            void this.sessionStore.load().catch(() => {});
+            return;
+        }
         if (this.isStandaloneHost) {
-            if (msg.type === "navigate" && this.standaloneExplorer) {
-                void this.standaloneExplorer.navigateExternal(msg.location);
+            if (msg.hostId && this.standaloneOwnerHostId && msg.hostId !== this.standaloneOwnerHostId) {
+                return;
+            }
+            if (msg.type === "navigate") {
+                if (this.standaloneExplorer) {
+                    void this.standaloneExplorer.navigateExternal(msg.location);
+                } else {
+                    this.pendingExternalNavigate = msg.location;
+                }
             } else if (msg.type === "window-bounds-updated") {
                 this.lastNativeWindowBounds = msg.bounds;
                 if (this.store.get().rememberSession && this.standaloneExplorer) {
-                    const snapshot = this.standaloneExplorer.exportSessionState();
+                    const snapshot = this.mergeSessionSnapshot(this.standaloneExplorer.exportSessionState(), "window");
                     snapshot.nativeWindowBounds = msg.bounds;
                     this.sessionStore.scheduleSave(snapshot);
                 }
@@ -687,57 +599,20 @@ export default class DocsExplorerPlugin extends Plugin {
             return;
         }
 
-        switch (msg.type) {
-            case "open-doc": {
-                const effectiveMode = this.openDocInHost(msg.docId, msg.mode);
-                if (effectiveMode === "new-window") {
-                    return;
-                }
-                if (msg.focusMain !== false || msg.mode === "new-window") {
-                    this.nativeWindowManager?.focusCurrentHostWindow();
-                }
-                break;
+        // 仅由创建该独立窗口的宿主窗口（或未显式指定 hostId 时的主窗口）处理主机侧桥接消息，避免分离文档窗口重复触发
+        if ("hostId" in msg && msg.hostId) {
+            if (msg.hostId !== this.hostWindowId) {
+                return;
             }
-            case "reveal-in-tree": {
-                ensureHostFileTreeDockOpen(document);
-                void expandDocTree({id: msg.id, isSetCurrent: true});
-                this.nativeWindowManager?.focusCurrentHostWindow();
-                break;
-            }
-            case "open-scoped-search": {
-                void openTab({
-                    app: this.app,
-                    search: {
-                        k: "",
-                        hasReplace: msg.hasReplace,
-                        idPath: msg.idPath,
-                        hPath: msg.hPath,
-                        page: 1,
-                    },
-                });
-                this.nativeWindowManager?.focusCurrentHostWindow();
-                break;
-            }
-            case "open-flashcard-review": {
-                void openTab({
-                    app: this.app,
-                    card: {
-                        type: msg.targetType,
-                        id: msg.id,
-                        title: msg.title,
-                    },
-                });
-                this.nativeWindowManager?.focusCurrentHostWindow();
-                break;
-            }
-            case "open-in-workspace-tab": {
-                this.openInTab(msg.location);
-                this.nativeWindowManager?.focusCurrentHostWindow();
-                break;
-            }
-            default:
-                break;
+        } else if (typeof getFrontend === "function" && getFrontend() === "desktop-window") {
+            return;
         }
+
+        dispatchHostBridgeMessage(msg, {
+            app: this.app,
+            nativeWindowManager: this.nativeWindowManager,
+            openInTab: (location) => this.openInTab(location),
+        });
     }
 
     private openInTab(initialLocation?: ExplorerLocation): void {
@@ -760,306 +635,27 @@ export default class DocsExplorerPlugin extends Plugin {
             this.activeDialog = null;
         }
 
-        const i18n = this.i18n as I18nMap;
-        const canRestore = this.store.get().rememberSession;
-        const initialSession = !canRestore || initialLocation ? null : this.sessionStore.get();
-        let explorer: ExplorerWindow | null = null;
-        let maximized = Boolean(initialSession?.dialogMaximized);
-        let resizeBound = false;
-
-        let containerEl: HTMLElement | null = null;
-        let dialogWrapperEl: HTMLElement | null = null;
-        let maximizeAnimTimer: number | null = null;
-        let savedRect: {
-            wrapperDisplay: string;
-            left: string;
-            top: string;
-            width: string;
-            height: string;
-            maxWidth: string;
-            maxHeight: string;
-        } | null = null;
-
-        const syncMaximizedOffset = (): void => {
-            if (!containerEl || !maximized) {
-                return;
-            }
-            const topOffset = computeMaximizedTopOffset(containerEl.ownerDocument);
-            containerEl.style.setProperty("--de-maximized-top", `${topOffset}px`);
-        };
-
-        const unbindResize = (): void => {
-            if (resizeBound) {
-                window.removeEventListener("resize", syncMaximizedOffset);
-                resizeBound = false;
-            }
-        };
-
-        const applyMaximized = (nextMaximized: boolean, animate = true): void => {
-            if (!containerEl) {
-                return;
-            }
-            if (maximizeAnimTimer !== null) {
-                window.clearTimeout(maximizeAnimTimer);
-                maximizeAnimTimer = null;
-            }
-            if (animate) {
-                containerEl.classList.add("de-dialog--animating");
-                maximizeAnimTimer = window.setTimeout(() => {
-                    maximizeAnimTimer = null;
-                    containerEl?.classList.remove("de-dialog--animating");
-                }, 260);
-            } else {
-                containerEl.classList.remove("de-dialog--animating");
-            }
-            maximized = nextMaximized;
-            if (nextMaximized) {
-                if (!savedRect) {
-                    savedRect = {
-                        wrapperDisplay: dialogWrapperEl?.style.display || "",
-                        left: containerEl.style.left,
-                        top: containerEl.style.top,
-                        width: containerEl.style.width,
-                        height: containerEl.style.height,
-                        maxWidth: containerEl.style.maxWidth,
-                        maxHeight: containerEl.style.maxHeight,
-                    };
-                }
-                syncMaximizedOffset();
-                containerEl.classList.add("de-dialog--maximized");
-                if (!resizeBound) {
-                    window.addEventListener("resize", syncMaximizedOffset);
-                    resizeBound = true;
-                }
-            } else {
-                unbindResize();
-                containerEl.classList.remove("de-dialog--maximized");
-                containerEl.style.removeProperty("--de-maximized-top");
-                if (savedRect) {
-                    if (dialogWrapperEl) {
-                        dialogWrapperEl.style.display = savedRect.wrapperDisplay;
-                    }
-                    containerEl.style.left = savedRect.left;
-                    containerEl.style.top = savedRect.top;
-                    containerEl.style.width = savedRect.width;
-                    containerEl.style.height = savedRect.height;
-                    containerEl.style.maxWidth = savedRect.maxWidth;
-                    containerEl.style.maxHeight = savedRect.maxHeight;
-                }
-            }
-        };
-
-        const bindDialogTouchMoveResize = (): (() => void) | null => {
-            if (!containerEl) {
-                return null;
-            }
-            const container = containerEl;
-            const onTouchStart = (ev: TouchEvent): void => {
-                const target = ev.target as HTMLElement | null;
-                if (!target) {
-                    return;
-                }
-                const resizeHandle = target.closest<HTMLElement>(
-                    ".de-tabbar__drag.resize__move, .b3-dialog__container > [class^='resize__']",
-                );
-                if (resizeHandle && container.contains(resizeHandle)) {
-                    ev.stopPropagation();
-                }
-            };
-
-            const onPointerDown = (ev: PointerEvent): void => {
-                if ((ev.pointerType !== "touch" && ev.pointerType !== "pen") || !ev.isPrimary || maximized) {
-                    return;
-                }
-                const target = ev.target as HTMLElement | null;
-                if (!target) {
-                    return;
-                }
-                if (target.closest("button, input, textarea, select, .de-tabbar__tab")) {
-                    return;
-                }
-                const moveEl = target.closest<HTMLElement>(".de-tabbar__drag.resize__move");
-                const resizeEl = !moveEl
-                    ? target.closest<HTMLElement>(".b3-dialog__container > [class^='resize__']")
-                    : null;
-                const handleEl = moveEl || resizeEl;
-                if (!handleEl || !container.contains(handleEl)) {
-                    return;
-                }
-
-                const dirClass = Array.from(handleEl.classList).find((cls) => cls.startsWith("resize__"));
-                const rawDir = dirClass?.slice("resize__".length) as DialogResizeDirection | undefined;
-                if (!rawDir) {
-                    return;
-                }
-
-                ev.preventDefault();
-                ev.stopPropagation();
-                const pointerId = ev.pointerId;
-                const doc = container.ownerDocument;
-                const win = doc.defaultView;
-                const rect = container.getBoundingClientRect();
-                const startRect = {
-                    left: rect.left,
-                    top: rect.top,
-                    width: rect.width,
-                    height: rect.height,
-                };
-                if (dialogWrapperEl && dialogWrapperEl.style.display !== "block") {
-                    dialogWrapperEl.style.display = "block";
-                    container.style.left = `${rect.left}px`;
-                    container.style.top = `${rect.top}px`;
-                    container.style.width = `${rect.width}px`;
-                    container.style.height = `${rect.height}px`;
-                    container.style.transform = "none";
-                }
-                container.style.maxWidth = "none";
-                container.style.maxHeight = "";
-                container.classList.add("de-resize-active");
-
-                try {
-                    handleEl.setPointerCapture(pointerId);
-                } catch {
-                    // 忽略不支持指针捕获的宿主环境
-                }
-
-                const startPoint = {x: ev.clientX, y: ev.clientY};
-                const topOffset = computeMaximizedTopOffset(doc);
-
-                const onPointerMove = (moveEv: PointerEvent): void => {
-                    if (moveEv.pointerId !== pointerId) {
-                        return;
-                    }
-                    moveEv.preventDefault();
-                    const nextRect = computeDialogMoveResizeRect(
-                        rawDir,
-                        startRect,
-                        startPoint,
-                        {x: moveEv.clientX, y: moveEv.clientY},
-                        {
-                            width: win?.innerWidth || window.innerWidth,
-                            height: win?.innerHeight || window.innerHeight,
-                            topOffset,
-                        },
-                    );
-                    container.style.left = `${nextRect.left}px`;
-                    container.style.top = `${nextRect.top}px`;
-                    container.style.width = `${nextRect.width}px`;
-                    container.style.height = `${nextRect.height}px`;
-                };
-
-                let done = false;
-                const finish = (endEv?: PointerEvent): void => {
-                    if (endEv && endEv.pointerId !== pointerId) {
-                        return;
-                    }
-                    if (done) {
-                        return;
-                    }
-                    done = true;
-                    container.classList.remove("de-resize-active");
-                    try {
-                        if (handleEl.hasPointerCapture(pointerId)) {
-                            handleEl.releasePointerCapture(pointerId);
-                        }
-                    } catch {
-                        // 忽略释放失败
-                    }
-                    doc.removeEventListener("pointermove", onPointerMove);
-                    doc.removeEventListener("pointerup", finish);
-                    doc.removeEventListener("pointercancel", finish);
-                    handleEl.removeEventListener("lostpointercapture", finish);
-                };
-
-                doc.addEventListener("pointermove", onPointerMove, {passive: false});
-                doc.addEventListener("pointerup", finish);
-                doc.addEventListener("pointercancel", finish);
-                handleEl.addEventListener("lostpointercapture", finish);
-            };
-
-            container.addEventListener("touchstart", onTouchStart, {passive: true});
-            container.addEventListener("pointerdown", onPointerDown);
-            return () => {
-                container.removeEventListener("touchstart", onTouchStart);
-                container.removeEventListener("pointerdown", onPointerDown);
-            };
-        };
-
-        let unbindTouchDialogResize: (() => void) | null = null;
-
-        const dialog = new Dialog({
-            positionId: "docs-explorer-dialog",
-            width: "84vw",
-            height: "82vh",
-            hideCloseIcon: true,
-            containerClassName: "de-dialog-container",
-            content: '<div class="de-tab-root"></div>',
-            destroyCallback: () => {
-                if (maximizeAnimTimer !== null) {
-                    window.clearTimeout(maximizeAnimTimer);
-                    maximizeAnimTimer = null;
-                }
-                unbindResize();
-                unbindTouchDialogResize?.();
-                unbindTouchDialogResize = null;
-                if (explorer) {
-                    this.activeWindows.delete(explorer);
-                    explorer.destroy();
-                    explorer = null;
-                }
-                void this.sessionStore.flush();
-                if (this.activeDialog === dialog) {
+        const dialog = createExplorerDialog({
+            plugin: this,
+            store: this.store,
+            sessionStore: this.sessionStore,
+            i18n: this.i18n as I18nMap,
+            initialLocation,
+            canPersistSession: () => this.initialDataReady && this.store.get().rememberSession,
+            mergeSessionSnapshot: (snapshot) => this.mergeSessionSnapshot(snapshot, "dialog"),
+            onOpenSettings: () => this.openSetting(),
+            onExplorerMounted: (explorer) => {
+                this.activeWindows.add(explorer);
+            },
+            onExplorerDestroyed: (explorer) => {
+                this.activeWindows.delete(explorer);
+            },
+            onDialogClosed: (closedDialog) => {
+                if (this.activeDialog === closedDialog) {
                     this.activeDialog = null;
                 }
             },
         });
-
-        dialogWrapperEl = dialog.element.querySelector<HTMLElement>(".b3-dialog");
-        containerEl = dialog.element.querySelector<HTMLElement>(".b3-dialog__container");
-        containerEl?.classList.add("de-dialog--enter");
-        unbindTouchDialogResize = bindDialogTouchMoveResize();
-        const mountEl = dialog.element.querySelector<HTMLElement>(".de-tab-root");
-        if (!mountEl) {
-            dialog.destroy();
-            return;
-        }
-
-        if (maximized) {
-            applyMaximized(true, false);
-        }
-
-        explorer = new ExplorerWindow({
-            container: mountEl,
-            plugin: this,
-            store: this.store,
-            i18n,
-            mode: "dialog",
-            initialLocation,
-            initialSession,
-            onRequestClose: () => {
-                dialog.destroy();
-            },
-            onToggleMaximize: () => {
-                applyMaximized(!maximized);
-                if (explorer && this.store.get().rememberSession) {
-                    const snapshot = this.mergeSessionSnapshot(explorer.exportSessionState());
-                    snapshot.dialogMaximized = maximized;
-                    this.sessionStore.scheduleSave(snapshot);
-                }
-            },
-            isMaximized: () => maximized,
-            onStateChange: (snapshot) => {
-                if (!this.store.get().rememberSession) {
-                    return;
-                }
-                const merged = this.mergeSessionSnapshot(snapshot);
-                merged.dialogMaximized = maximized;
-                this.sessionStore.scheduleSave(merged);
-            },
-            onOpenSettings: () => this.openSetting(),
-        });
-
-        this.activeWindows.add(explorer);
         this.activeDialog = dialog;
     }
 
@@ -1068,8 +664,23 @@ export default class DocsExplorerPlugin extends Plugin {
             return;
         }
         const i18n = this.i18n as I18nMap;
+        if (this.currentTopBarPosition !== null) {
+            let removed = false;
+            if (typeof this.removeTopBar === "function") {
+                try {
+                    this.removeTopBar("docs-explorer-topbar");
+                    removed = true;
+                } catch {
+                    // 忽略旧版宿主不支持移除顶栏条目的情况
+                }
+            }
+            if (!removed && this.topBarEl?.isConnected) {
+                this.topBarEl.remove();
+            }
+            this.topBarEl = null;
+        }
         this.currentTopBarPosition = position;
-        this.addTopBar({
+        this.topBarEl = this.addTopBar({
             id: "docs-explorer-topbar",
             icon: "iconFolder",
             title: i18n.openExplorer || "Docs Explorer",
@@ -1103,19 +714,23 @@ export default class DocsExplorerPlugin extends Plugin {
                     click: () => this.openSetting(),
                 });
             },
-        });
+        }) ?? null;
     }
 
     private applyGlobalSettings(next: PluginSettings): void {
         if (!this.isStandaloneHost) {
             this.registerTopBar(next.topBarPosition);
         }
+        this.activeSettingsHandle?.sync(next);
         for (const win of this.activeWindows) {
             win.applySettings(next);
         }
     }
 
     private scheduleRefreshAll(): void {
+        if (this.unloaded || this.activeWindows.size === 0) {
+            return;
+        }
         if (this.refreshTimer !== null) {
             window.clearTimeout(this.refreshTimer);
         }
