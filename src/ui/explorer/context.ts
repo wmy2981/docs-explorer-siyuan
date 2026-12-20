@@ -127,7 +127,7 @@ export interface ExplorerContext {
     createTabState(location: ExplorerLocation): ExplorerTabState;
     emitStateChange(): void;
     applyPaneWidths(): void;
-    reloadNotebooks(): Promise<boolean>;
+    reloadNotebooks(options?: {render?: boolean}): Promise<boolean>;
     invalidateNavTree(reloadExpanded?: boolean): void;
     cancelSearchDebounce(): void;
     loadTabContent(tab: ExplorerTabState, options?: {silent?: boolean}): Promise<void>;

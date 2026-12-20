@@ -1892,4 +1892,62 @@ describe("ExplorerWindow user interaction flows", () => {
             paths: ["/d-leaf.sy", "/d-folder.sy"],
         });
     });
+
+    it("does not flash loading placeholder or collapse expanded nav tree on write ops and ws-main refresh", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        // 先展开左侧树中的笔记本节点
+        const nbExpander = Array.from(container.querySelectorAll<HTMLElement>(".de-nav__row"))
+            .find((row) => row.textContent?.includes("Notes"))!
+            .querySelector<HTMLElement>(".de-nav__expander")!;
+        nbExpander.click();
+        await flushAsync(40);
+        expect(container.querySelectorAll(".de-nav__row").length).toBeGreaterThanOrEqual(5);
+
+        let sawLoadingPlaceholder = false;
+        let sawCollapsedNavTree = false;
+        const origRenderMain = explorer.renderMainPane.bind(explorer);
+        const origRenderNav = explorer.renderNavPane.bind(explorer);
+        vi.spyOn(explorer, "renderMainPane").mockImplementation(() => {
+            origRenderMain();
+            if (container.querySelector(".de-empty--loading")) {
+                sawLoadingPlaceholder = true;
+            }
+        });
+        vi.spyOn(explorer, "renderNavPane").mockImplementation(() => {
+            origRenderNav();
+            if (!Array.from(container.querySelectorAll(".de-nav__row")).some((r) => r.textContent?.includes("LeafNote"))) {
+                sawCollapsedNavTree = true;
+            }
+        });
+
+        // 1) 执行写入操作（原地重命名）：主窗格不出现加载占位，左侧树已展开节点不塌陷
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        getShell(container).focus();
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        renameInput.value = "LeafNoteRenamed";
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        expect(sawLoadingPlaceholder).toBe(false);
+        expect(sawCollapsedNavTree).toBe(false);
+
+        // 2) 模拟随后 ws-main 回流触发的 refreshAll：数据一致时主窗格与左侧树 DOM 均原位保留不重建
+        const mainContentBefore = container.querySelector(".de-content");
+        const navFirstSectionBefore = container.querySelector(".de-nav__section");
+        await explorer.refreshAll();
+        await flushAsync(40);
+
+        expect(sawLoadingPlaceholder).toBe(false);
+        expect(container.querySelector(".de-content")).toBe(mainContentBefore);
+        expect(container.querySelector(".de-nav__section")).toBe(navFirstSectionBefore);
+    });
 });

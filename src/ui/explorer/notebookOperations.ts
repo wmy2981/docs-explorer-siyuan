@@ -213,7 +213,7 @@ export async function openClosedNotebooks(ctx: ExplorerContext, entries: Explore
                 notebookName: opened[0].notebookName,
             });
         } else {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     }
     if (firstError) {
@@ -345,10 +345,10 @@ export function deleteNotebooksWithConfirm(ctx: ExplorerContext, entries: Explor
                 }
                 if (activeAffected) {
                     ctx.emitStateChange();
-                    await ctx.loadTabContent(activeTab);
+                    await ctx.loadTabContent(activeTab, {silent: true});
                 } else {
                     ctx.renderTabBar();
-                    await ctx.loadTabContent(activeTab);
+                    await ctx.loadTabContent(activeTab, {silent: true});
                 }
                 if (!firstError) {
                     showMessage(ctx.t("msgNotebookDeleted", {count: deletedIds.size}), 2500);

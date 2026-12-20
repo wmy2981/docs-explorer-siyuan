@@ -136,7 +136,7 @@ export async function setDocSortModeAction(
         await api.setDocSortMode(entry.id, sortMode);
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgDocSortUpdated"), 2000);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
     }
@@ -162,7 +162,7 @@ export async function setNotebooksSortModeAction(
         await ctx.reloadNotebooks();
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgNotebookSortUpdated"), 2000);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
     }
@@ -385,7 +385,7 @@ export async function openDocHistoryDialog(ctx: ExplorerContext, entry: Explorer
                     dialog.destroy();
                     showMessage(ctx.t("msgDocHistoryRolledBack"), 2500);
                     ctx.invalidateNavTree(true);
-                    await ctx.loadTabContent(ctx.getActiveTab());
+                    await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 },
             });
         });
@@ -522,7 +522,7 @@ export async function pinEntriesBatch(ctx: ExplorerContext, entries: ExplorerEnt
         ctx.renderCommandBar();
         ctx.renderNavPane();
         if (ctx.getActiveTab().location.kind === "home") {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     } catch {
         // 写盘失败已在 SettingsStore 提示

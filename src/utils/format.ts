@@ -292,6 +292,14 @@ interface SiyuanRuntimeIconsWindow {
     };
 }
 
+/** 返回当前思源默认图标配置签名，用于判断图标外观设置是否发生变化。 */
+export function getSiYuanIconConfigSig(doc: Document): string {
+    const win = doc.defaultView as SiyuanRuntimeIconsWindow | null;
+    const useSvg = win?.siyuan?.config?.fileTree?.useSVGDefaultIcon === true ? "1" : "0";
+    const localImages = win?.siyuan?.storage?.["local-images"];
+    return `${useSvg}|${localImages?.file ?? ""}|${localImages?.folder ?? ""}|${localImages?.note ?? ""}`;
+}
+
 /** 读取思源运行时默认文档树图标配置，与宿主文档树表现保持完全一致。 */
 function resolveSiYuanDefaultFileTreeIcon(
     doc: Document,

@@ -17,6 +17,7 @@ import type {
 import {
     createSvgIcon,
     formatFullHPath,
+    getSiYuanIconConfigSig,
     renderFileTreeIconElement,
     type FileTreeDefaultIconKind,
 } from "../../utils/format";
@@ -24,9 +25,56 @@ import type {ExplorerContext} from "./context";
 import {hydrateMissingDocIcons} from "./tabBarRenderer";
 import {DEFAULT_DETAIL_COL_ORDER} from "./types";
 
+function buildEntrySig(entry: ExplorerEntry): string {
+    return `${getEntrySelectionKey(entry)}|${entry.id}|${entry.kind}|${entry.name}|${entry.path}|${entry.hPath}|${entry.icon}|${entry.subFileCount}|${entry.size}|${entry.hSize}|${entry.mtime}|${entry.hMtime}|${entry.sort}|${entry.closed ? 1 : 0}|${entry.encrypted ? 1 : 0}|${entry.alias}|${entry.memo}|${entry.bookmark}|${entry.tags.join(",")}`;
+}
+
+function buildMainPaneRenderSig(ctx: ExplorerContext, tab: ExplorerTabState, locationKey: string): string {
+    const primaryOpen = ctx.getPrimaryOpenMeta();
+    const secondaryOpen = ctx.getSecondaryOpenMeta();
+    const cutIds = ctx.clipboard?.mode === "cut" ? ctx.clipboard.items.map((item) => item.id).sort() : [];
+    const parentIcon = tab.location.kind === "doc" ? (ctx.docIconCache.get(tab.location.docId) ?? "") : "";
+    const homeCollapsed = tab.location.kind === "home" ? [...ctx.homeCollapsedSections].sort() : [];
+    const visibleEntries = tab.loading || tab.error ? [] : ctx.getAllVisibleEntries(tab);
+    return JSON.stringify({
+        tabId: tab.id,
+        locationKey,
+        loading: tab.loading,
+        loaded: Boolean(tab.loaded),
+        error: tab.error,
+        viewMode: tab.viewMode,
+        compactMode: tab.compactMode,
+        sortField: tab.sortField,
+        sortOrder: tab.sortOrder,
+        groupBy: tab.groupBy,
+        searchQuery: tab.searchQuery,
+        renamingId: ctx.renamingId,
+        cutIds,
+        parentIcon,
+        iconSig: getSiYuanIconConfigSig(ctx.doc),
+        openModes: `${primaryOpen.mode}:${secondaryOpen.mode}`,
+        colWidths: tab.viewMode === "details" ? ctx.detailColumnWidths : null,
+        homeCollapsed,
+        entries: visibleEntries.map(buildEntrySig),
+    });
+}
+
 export function renderMainPane(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
     const locationKey = JSON.stringify(tab.location);
+    const renderSig = buildMainPaneRenderSig(ctx, tab, locationKey);
+
+    // 写入后的静默/WS 回流刷新若数据与视图状态完全一致，跳过重建 DOM，避免主窗格闪烁
+    if (
+        ctx.pendingContentTransition === "none"
+        && !ctx.lastExpandedHomeSectionKey
+        && ctx.mainEl.childElementCount > 0
+        && ctx.mainEl.dataset.renderSig === renderSig
+    ) {
+        ctx.syncSelectionClasses();
+        return;
+    }
+    ctx.mainEl.dataset.renderSig = renderSig;
 
     // 在重建 DOM 前记录当前真实内容区的滚动位置，防止重命名或同位置刷新跳回顶部
     const prevContent = ctx.mainEl.querySelector<HTMLElement>(".de-content");

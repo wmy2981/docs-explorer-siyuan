@@ -110,7 +110,7 @@ function promptCreateDocAt(ctx: ExplorerContext, notebookId: string, parentPath:
                 ctx.invalidateNavTree(true);
                 showMessage(ctx.t("msgCreatedDoc", {name: title}), 2500);
                 invalidateInactiveTabs(ctx);
-                await ctx.loadTabContent(ctx.getActiveTab());
+                await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 ctx.focusShellSafely();
             } catch (error) {
                 showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -125,7 +125,7 @@ export async function createDailyNoteForNotebook(ctx: ExplorerContext, entry: Ex
         ctx.openDocById(id, ctx.getPrimaryOpenMode());
         ctx.invalidateNavTree(true);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
     }
@@ -331,7 +331,7 @@ export function deleteDocs(ctx: ExplorerContext, entries: ExplorerEntry[]): void
                 } else {
                     ctx.renderTabBar();
                 }
-                await ctx.loadTabContent(tab);
+                await ctx.loadTabContent(tab, {silent: true});
             }
             if (firstError) {
                 throw firstError;
@@ -436,7 +436,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
         }
         ctx.invalidateNavTree(true);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(activeTab);
+        await ctx.loadTabContent(activeTab, {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -468,7 +468,7 @@ export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEn
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgMoved", {count: docs.length}), 2500);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -755,7 +755,7 @@ export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEn
             );
         }
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         ctx.focusShellSafely();
     }
     if (firstError) {
@@ -1057,7 +1057,7 @@ export function changeEntryIcon(ctx: ExplorerContext, entry: ExplorerEntry, posi
                     ctx.invalidateNavTree(true);
                     showMessage(ctx.t("msgIconUpdated"), 2000);
                     invalidateInactiveTabs(ctx);
-                await ctx.loadTabContent(ctx.getActiveTab());
+                await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 } catch (error) {
                     showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
                 }
@@ -1107,7 +1107,7 @@ export async function togglePin(ctx: ExplorerContext, entry: ExplorerEntry): Pro
         ctx.renderCommandBar();
         ctx.renderNavPane();
         if (ctx.getActiveTab().location.kind === "home") {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     } catch {
         // 写盘失败已在 SettingsStore 提示
@@ -1282,7 +1282,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
         }
         showMessage(ctx.t("msgUndone", {action: action.label}), 2500);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (msg === "NO_DELETE_HISTORY") {
@@ -1292,7 +1292,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
         }
         // 批量撤销中途失败时刷新界面，避免已部分回滚的条目与视图状态脱节
         ctx.invalidateNavTree(true);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } finally {
         ctx.undoing = false;
         ctx.renderCommandBar();

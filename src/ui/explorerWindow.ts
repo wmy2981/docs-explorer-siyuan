@@ -362,9 +362,9 @@ export class ExplorerWindow implements ExplorerContext {
             return;
         }
         try {
-            await this.reloadNotebooks();
+            await this.reloadNotebooks({render: false});
             this.invalidateNavTree(true);
-            await this.loadTabContent(this.getActiveTab());
+            await this.loadTabContent(this.getActiveTab(), {silent: true});
         } catch (error) {
             logger.warn("Background refresh failed:", error);
         }
@@ -688,7 +688,7 @@ export class ExplorerWindow implements ExplorerContext {
     }
 
     /** @internal */
-    public async reloadNotebooks(): Promise<boolean> {
+    public async reloadNotebooks(options?: {render?: boolean}): Promise<boolean> {
         try {
             const list = await api.listNotebooks();
             if (this.destroyed) {
@@ -696,7 +696,9 @@ export class ExplorerWindow implements ExplorerContext {
             }
             this.notebooks = list.sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name));
             this.notebookNames = new Map(this.notebooks.map((nb) => [nb.id, nb.name]));
-            this.renderNavPane();
+            if (options?.render !== false) {
+                this.renderNavPane();
+            }
             return true;
         } catch (error) {
             logger.error("Failed to load notebooks:", error);
@@ -722,8 +724,8 @@ export class ExplorerWindow implements ExplorerContext {
             }
         }
         this.navTreeEpoch += 1;
-        this.navTreeState.clear();
         if (reloadExpanded && (this.expandedNotebookIds.size > 0 || expandedDocs.length > 0)) {
+            // 保留已展开子树缓存直至后台刷新完成后原子替换，避免写入操作时左侧树瞬间折叠再展开导致闪烁
             this.pendingExpandedDocNodes = expandedDocs;
             void this.restoreExpandedNavNodes().then(() => {
                 if (!this.destroyed) {
@@ -731,6 +733,7 @@ export class ExplorerWindow implements ExplorerContext {
                 }
             });
         } else {
+            this.navTreeState.clear();
             this.pendingExpandedDocNodes = [];
         }
     }
@@ -754,19 +757,27 @@ export class ExplorerWindow implements ExplorerContext {
         const isCurrentRequest = (): boolean =>
             !this.destroyed && this.tabLoadSeq.get(tab.id) === seq && this.tabs.includes(tab);
 
+        const currentLocationKey = JSON.stringify(tab.location);
+        const contentEl = tab.id === this.activeTabId
+            ? this.mainEl?.querySelector<HTMLElement>(".de-content")
+            : null;
+        const isSameLocationReload = Boolean(
+            tab.loaded
+            && contentEl
+            && !contentEl.querySelector(".de-empty--loading")
+            && contentEl.dataset.locationKey === currentLocationKey,
+        );
+
         // 刷新前先保存当前滚动位置，避免加载中占位清空导致刷新后跳回顶部
-        if (tab.id === this.activeTabId && !tab.loading) {
-            const contentEl = this.mainEl?.querySelector<HTMLElement>(".de-content");
-            if (contentEl) {
-                this.tabScrollPositions.set(tab.id, {
-                    locationKey: JSON.stringify(tab.location),
-                    top: contentEl.scrollTop,
-                    left: contentEl.scrollLeft,
-                });
-            }
+        if (tab.id === this.activeTabId && !tab.loading && contentEl) {
+            this.tabScrollPositions.set(tab.id, {
+                locationKey: currentLocationKey,
+                top: contentEl.scrollTop,
+                left: contentEl.scrollLeft,
+            });
         }
 
-        const silent = Boolean(options?.silent && tab.loaded);
+        const silent = Boolean((options?.silent && tab.loaded) || isSameLocationReload);
         if (!silent) {
             tab.loading = true;
             tab.error = null;
@@ -1132,9 +1143,9 @@ export class ExplorerWindow implements ExplorerContext {
     public async refreshActiveTab(): Promise<void> {
         this.editingAddress = false;
         this.editingAddressDraft = null;
-        await this.reloadNotebooks();
+        await this.reloadNotebooks({render: false});
         this.invalidateNavTree(true);
-        await this.loadTabContent(this.getActiveTab());
+        await this.loadTabContent(this.getActiveTab(), {silent: true});
     }
 
     /** @internal */
