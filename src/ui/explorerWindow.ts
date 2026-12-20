@@ -62,6 +62,7 @@ import {
     performUndo as performUndoOp,
     promptCreateDoc as promptCreateDocOp,
     promptCreateSiblingDoc as promptCreateSiblingDocOp,
+    reorderEntries as reorderEntriesOp,
     startRename as startRenameOp,
     togglePin as togglePinOp,
 } from "./explorer/docOperations";
@@ -214,6 +215,8 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public renamingRendered = false;
     /** @internal */ public tabScrollPositions = new Map<string, {locationKey: string; top: number; left: number}>();
     /** @internal */ public dragSelectionIds: string[] = [];
+    /** @internal */ public dragEntryKind: "doc" | "notebook" | null = null;
+    /** @internal */ public dragTipEl: HTMLElement | null = null;
     /** @internal */ public searchDebounceTimer: number | null = null;
     /** @internal */ public addressNavSeq = 0;
     /** @internal */ public detailRequestSeq = 0;
@@ -777,6 +780,7 @@ export class ExplorerWindow implements ExplorerContext {
         try {
             const loc = tab.location;
             if (loc.kind === "home") {
+                tab.effectiveSortMode = undefined;
                 const homeData = await this.fetchHomeData();
                 if (!isCurrentRequest()) {
                     return;
@@ -784,6 +788,7 @@ export class ExplorerWindow implements ExplorerContext {
                 tab.homeData = homeData;
                 tab.entries = [];
             } else if (loc.kind === "workspace") {
+                tab.effectiveSortMode = undefined;
                 tab.homeData = null;
                 tab.entries = this.notebooks.map(api.notebookToEntry);
             } else if (loc.kind === "notebook") {
@@ -791,6 +796,7 @@ export class ExplorerWindow implements ExplorerContext {
                 const nb = this.notebooks.find((n) => n.id === loc.notebookId);
                 if (nb?.closed) {
                     tab.entries = [];
+                    tab.effectiveSortMode = undefined;
                     tab.error = this.t("notebookClosedTip");
                 } else {
                     const res = await api.listDocsByPath(
@@ -803,6 +809,7 @@ export class ExplorerWindow implements ExplorerContext {
                         return;
                     }
                     tab.entries = res.entries;
+                    tab.effectiveSortMode = res.effectiveSortMode;
                     for (const item of res.entries) {
                         if (item.kind === "doc") {
                             this.docIconCache.set(item.id, item.icon || "");
@@ -821,12 +828,14 @@ export class ExplorerWindow implements ExplorerContext {
                     return;
                 }
                 tab.entries = res.entries;
+                tab.effectiveSortMode = res.effectiveSortMode;
                 for (const item of res.entries) {
                     if (item.kind === "doc") {
                         this.docIconCache.set(item.id, item.icon || "");
                     }
                 }
             } else if (loc.kind === "search") {
+                tab.effectiveSortMode = undefined;
                 tab.homeData = null;
                 if (loc.recursive) {
                     const entries = await api.searchDocsRecursive(loc.query, loc.scope, this.notebookNames);
@@ -978,6 +987,13 @@ export class ExplorerWindow implements ExplorerContext {
             tab.location.kind !== "search" && tab.searchQuery.trim()
                 ? filterEntriesLocal(tab.entries, tab.searchQuery)
                 : tab.entries;
+        // 文档树顺序直接沿用思源内核返回的原生文档树/笔记本顺序（升序原序、降序反序），保证与文档树侧一一对应
+        if (
+            tab.sortField === "sort"
+            && (tab.location.kind === "notebook" || tab.location.kind === "doc" || tab.location.kind === "workspace")
+        ) {
+            return tab.sortOrder === "desc" ? [...filtered].reverse() : [...filtered];
+        }
         return sortEntries(filtered, tab.sortField, tab.sortOrder, this.settings.foldersFirst);
     }
 
@@ -1214,6 +1230,7 @@ export class ExplorerWindow implements ExplorerContext {
     /** @internal */ public deleteDocs(entries: ExplorerEntry[]): void { deleteDocsOp(this, entries); }
     /** @internal */ public pasteItems(targetEntry?: ExplorerEntry): Promise<void> { return pasteItemsOp(this, targetEntry); }
     /** @internal */ public moveDocsToTarget(sources: ExplorerEntry[], targetId: string): Promise<void> { return moveDocsToTargetOp(this, sources, targetId); }
+    /** @internal */ public reorderEntries(sourceIds: string[], targetId: string, position: "before" | "after"): Promise<void> { return reorderEntriesOp(this, sourceIds, targetId, position); }
     /** @internal */ public duplicateEntries(entries: ExplorerEntry[], withSubTree: boolean): Promise<void> { return duplicateEntriesOp(this, entries, withSubTree); }
     /** @internal */ public openMoveTargetDialog(entries: ExplorerEntry[]): void { openMoveTargetDialogOp(this, entries); }
     /** @internal */ public changeEntryIcon(entry: ExplorerEntry, position: {x: number; y: number}): void { changeEntryIconOp(this, entry, position); }

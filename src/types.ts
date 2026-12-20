@@ -161,6 +161,7 @@ export interface ExplorerTabState {
     selectionAnchorId: string | null;
     selectionFocusId?: string | null;
     entries: ExplorerEntry[];
+    effectiveSortMode?: number;
     homeData: HomeData | null;
     loading: boolean;
     loaded?: boolean;

@@ -282,6 +282,29 @@ function createFakeBackend() {
             }
             return {code: 0, msg: "", data: null};
         }
+        if (endpoint === "/api/filetree/changeSort") {
+            const box = String(payload.notebook || "");
+            const paths = (payload.paths as string[]) || [];
+            const orderMap = new Map(paths.map((p, idx) => [p, idx]));
+            const matching = docs.filter((d) => d.box === box && orderMap.has(d.path));
+            matching.sort((a, b) => (orderMap.get(a.path) ?? 0) - (orderMap.get(b.path) ?? 0));
+            let cursor = 0;
+            for (let i = 0; i < docs.length; i++) {
+                if (docs[i].box === box && orderMap.has(docs[i].path)) {
+                    docs[i] = matching[cursor++];
+                }
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/notebook/changeSortNotebook") {
+            const ids = (payload.notebooks as string[]) || [];
+            const orderMap = new Map(ids.map((id, idx) => [id, idx]));
+            notebooks.sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
+            notebooks.forEach((nb, idx) => {
+                nb.sort = idx + 1;
+            });
+            return {code: 0, msg: "", data: null};
+        }
         if (endpoint === "/api/filetree/removeDocByID") {
             const id = String(payload.id || "");
             const idx = docs.findIndex((d) => d.id === id);
@@ -1744,5 +1767,122 @@ describe("ExplorerWindow user interaction flows", () => {
                 Reflect.deleteProperty(navigator, "clipboard");
             }
         }
+    });
+
+    it("supports SiYuan-style drag-and-drop sorting in doc tree sort mode and syncs to SiYuan kernel", async () => {
+        const backend = createFakeBackend();
+        backend.notebooks[0].sortMode = 6;
+        backend.notebooks[0].conf.sortMode = 6;
+
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const getRowIds = (): string[] =>
+            Array.from(container.querySelectorAll<HTMLElement>(".de-selectable[data-entry-id]")).map(
+                (el) => el.dataset.entryId || "",
+            );
+        expect(getRowIds()).toEqual(["d-folder", "d-leaf"]);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRow, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+
+        // 1) 在「文档树顺序」下拖动 d-leaf 到 d-folder 顶部（前 25% 区域）-> 显示上方插线并调用 /api/filetree/changeSort
+        leafRow.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        const dragOverTop = new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 103});
+        folderRow.dispatchEvent(dragOverTop);
+        expect(folderRow.classList.contains("is-drop-before")).toBe(true);
+        expect(container.querySelector(".de-drag-tip")?.textContent).toContain("Folder");
+
+        folderRow.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 103}));
+        await flushAsync(40);
+
+        const sortCall = backend.calls.find((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCall?.payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-leaf.sy", "/d-folder.sy"],
+        });
+        expect(getRowIds()).toEqual(["d-leaf", "d-folder"]);
+
+        // 2) Ctrl+Z 撤销拖动排序 -> 恢复原始顺序并同步至内核
+        await explorer.performUndo();
+        await flushAsync(40);
+        const sortCalls = backend.calls.filter((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCalls[sortCalls.length - 1].payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-folder.sy", "/d-leaf.sy"],
+        });
+        expect(getRowIds()).toEqual(["d-folder", "d-leaf"]);
+
+        // 3) 切换为按名称排序后，不再触发拖动排序，仅保持原有移入子级交互
+        const tab = explorer.getActiveTab();
+        tab.sortField = "name";
+        explorer.renderMainPane();
+        const leafRowNameMode = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRowNameMode = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRowNameMode, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+        leafRowNameMode.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        folderRowNameMode.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 103}));
+        expect(folderRowNameMode.classList.contains("is-drop-before")).toBe(false);
+        expect(folderRowNameMode.classList.contains("is-drop-target")).toBe(true);
+        leafRowNameMode.dispatchEvent(new Event("dragend", {bubbles: true}));
+
+        // 4) 工作空间视图在「文档树顺序」下支持拖动笔记本排序并调用 /api/notebook/changeSortNotebook
+        await explorer.navigateTo({kind: "workspace"});
+        tab.sortField = "sort";
+        explorer.renderMainPane();
+        const nb1Row = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-1"]')!;
+        const nb2Row = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-2"]')!;
+        expect(nb2Row.draggable).toBe(true);
+        vi.spyOn(nb1Row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+        nb2Row.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        nb1Row.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 105}));
+        expect(nb1Row.classList.contains("is-drop-before")).toBe(true);
+        nb1Row.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 105}));
+        await flushAsync(40);
+
+        const nbSortCall = backend.calls.find((c) => c.endpoint === "/api/notebook/changeSortNotebook");
+        expect(nbSortCall?.payload).toEqual({notebooks: ["nb-2", "nb-1"]});
+        expect(getRowIds()).toEqual(["nb-2", "nb-1"]);
+    });
+
+    it("prompts to switch notebook to custom sort when dragging in a non-custom-sorted notebook", async () => {
+        const backend = createFakeBackend();
+        backend.notebooks[0].sortMode = 0; // Name ASC (non-custom)
+        backend.notebooks[0].conf.sortMode = 0;
+
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRow, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+
+        leafRow.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        folderRow.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 102}));
+        folderRow.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 102}));
+        await flushAsync(20);
+
+        // 应弹出切换自定义排序确认弹窗，未确认前不调用 changeSort
+        expect(backend.calls.some((c) => c.endpoint === "/api/filetree/changeSort")).toBe(false);
+        const okBtn = document.querySelector<HTMLButtonElement>("#deSortSwitchOkBtn");
+        expect(okBtn).not.toBeNull();
+        okBtn!.click();
+        await flushAsync(40);
+
+        // 确认后先将笔记本切换为自定义排序(6)，再调用 /api/filetree/changeSort
+        const confCall = backend.calls.find((c) => c.endpoint === "/api/notebook/setNotebookConf");
+        expect((confCall?.payload.conf as Record<string, unknown>)?.sortMode).toBe(6);
+        const sortCall = backend.calls.find((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCall?.payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-leaf.sy", "/d-folder.sy"],
+        });
     });
 });

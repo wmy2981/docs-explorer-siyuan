@@ -76,6 +76,17 @@ export type ExplorerUndoAction =
         notebookId: string;
         previousIcon: string;
         label: string;
+    }
+    | {
+        kind: "reorder-docs";
+        notebookId: string;
+        previousPaths: string[];
+        label: string;
+    }
+    | {
+        kind: "reorder-notebooks";
+        previousNotebookIds: string[];
+        label: string;
     };
 
 /**

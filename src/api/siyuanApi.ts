@@ -1,5 +1,6 @@
 export {notebookToEntry} from "./client";
 export {
+    changeNotebookSort,
     closeNotebook,
     createDailyNote,
     createNotebook,
@@ -17,6 +18,7 @@ export {
 export {
     addDocsToAttributeView,
     addDocsToFlashcard,
+    changeFileTreeSort,
     createDoc,
     duplicateDoc,
     getDocHistoryContent,

@@ -38,10 +38,10 @@ export async function listDocsByPath(
     notebookName: string,
     docPath: string,
     showHidden = false,
-): Promise<{entries: ExplorerEntry[]; parentHPath: string}> {
+): Promise<{entries: ExplorerEntry[]; parentHPath: string; effectiveSortMode?: number}> {
     const normalizedPath = normalizeDocPath(docPath);
     const [listData, parentHPath] = await Promise.all([
-        postApi<{files?: Array<FileTreeFile | null> | null}>("/api/filetree/listDocsByPath", {
+        postApi<{files?: Array<FileTreeFile | null> | null; effectiveSortMode?: number}>("/api/filetree/listDocsByPath", {
             notebook: notebookId,
             path: normalizedPath,
             ignoreMaxListHint: true,
@@ -54,7 +54,10 @@ export async function listDocsByPath(
     const entries = files.map((file) =>
         mapFileTreeFile(file, notebookId, notebookName, parentHPath, normalizedPath),
     );
-    return {entries, parentHPath};
+    const effectiveSortMode = typeof listData?.effectiveSortMode === "number"
+        ? listData.effectiveSortMode
+        : undefined;
+    return {entries, parentHPath, effectiveSortMode};
 }
 
 /** 在指定笔记本与父文档路径下新建空白文档。 */
@@ -501,6 +504,17 @@ export async function pasteCopiedDocs(
 /** 设置文档的子文档排序方式（传 null 表示继承上级排序）。 */
 export async function setDocSortMode(id: string, sortMode: number | null): Promise<void> {
     await postApi("/api/filetree/setDocSortMode", {id, sortMode});
+}
+
+/** 更新指定笔记本下同级文档的自定义排序顺序并同步至思源文档树。 */
+export async function changeFileTreeSort(notebookId: string, paths: string[]): Promise<void> {
+    if (paths.length === 0) {
+        return;
+    }
+    await postApi("/api/filetree/changeSort", {
+        notebook: notebookId,
+        paths: paths.map((p) => normalizeDocPath(p)),
+    });
 }
 
 export interface AttributeViewCandidate {

@@ -1,5 +1,11 @@
 import {showMessage} from "siyuan";
-import {computeRangeSelection, getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
+import {
+    computeRangeSelection,
+    getEntrySelectionKey,
+    isInvalidMoveTarget,
+    resolveDropPlacement,
+    type DropPlacement,
+} from "../../state/explorerLogic";
 import {clampPaneWidth} from "../../state/touchLogic";
 import type {ExplorerEntry, ExplorerTabState} from "../../types";
 import {bindInputContextMenu, isTextEditableInput, showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
@@ -459,8 +465,12 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
         );
     });
 
-    // HTML5 拖拽移动（仅对文档开放，原地重命名期间禁用以免干扰划词）
-    if (entry.kind === "doc") {
+    // HTML5 拖拽：支持文档移动；在「文档树顺序」下同时支持同级文档与笔记本拖动排序
+    const tabForDrag = ctx.getActiveTab();
+    const canDragNotebook = entry.kind === "notebook"
+        && tabForDrag.location.kind === "workspace"
+        && canDragReorderInTab(tabForDrag);
+    if (entry.kind === "doc" || canDragNotebook) {
         el.draggable = ctx.renamingId !== selectionKey;
         el.addEventListener("dragstart", (ev) => {
             const target = ev.target as HTMLElement | null;
@@ -472,9 +482,19 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
             if (!tab.selectedIds.includes(selectionKey)) {
                 tab.selectedIds = [selectionKey];
                 tab.selectionAnchorId = selectionKey;
+                ctx.syncSelectionClasses();
             }
-            const selectedDocs = ctx.getSelectedEntries().filter((item) => item.kind === "doc");
-            ctx.dragSelectionIds = selectedDocs.map((item) => item.id);
+            const selectedSameKind = ctx.getSelectedEntries().filter((item) => item.kind === entry.kind);
+            const dragEntries = selectedSameKind.length > 0 ? selectedSameKind : [entry];
+            ctx.dragSelectionIds = dragEntries.map((item) => item.id);
+            ctx.dragEntryKind = entry.kind;
+            const dragKeys = new Set(dragEntries.map(getEntrySelectionKey));
+            ctx.mainEl.querySelectorAll<HTMLElement>(".de-selectable").forEach((node) => {
+                const nodeKey = node.dataset.selectionKey || node.dataset.entryId || "";
+                if (dragKeys.has(nodeKey)) {
+                    node.classList.add("is-dragging");
+                }
+            });
             if (ev.dataTransfer) {
                 ev.dataTransfer.effectAllowed = "move";
                 ev.dataTransfer.setData("text/plain", ctx.dragSelectionIds.join(","));
@@ -482,18 +502,228 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
         });
         el.addEventListener("dragend", () => {
             ctx.dragSelectionIds = [];
+            ctx.dragEntryKind = null;
             ctx.clearDropHighlights();
         });
     }
 
-    if (entry.kind === "doc" || (entry.kind === "notebook" && !entry.closed)) {
-        ctx.bindDropTarget(
-            el,
-            entry.notebookId,
-            entry.kind === "notebook" ? "/" : entry.path,
-            entry.kind === "notebook" ? entry.notebookId : entry.id,
-        );
+    if (entry.kind === "doc" || entry.kind === "notebook") {
+        bindMainEntryDropTarget(ctx, el, entry);
     }
+}
+
+const DROP_INDICATOR_CLASSES = [
+    "is-drop-target",
+    "is-drop-before",
+    "is-drop-after",
+    "is-drop-before-x",
+    "is-drop-after-x",
+] as const;
+
+function canDragReorderInTab(tab: ExplorerTabState): boolean {
+    if (tab.sortField !== "sort" || tab.groupBy !== "none" || tab.searchQuery.trim()) {
+        return false;
+    }
+    return (
+        tab.location.kind === "notebook"
+        || tab.location.kind === "doc"
+        || tab.location.kind === "workspace"
+    );
+}
+
+function getReorderAxis(tab: ExplorerTabState): "vertical" | "horizontal" {
+    return tab.viewMode === "details" || tab.viewMode === "content" ? "vertical" : "horizontal";
+}
+
+function updateDragTip(ctx: ExplorerContext, text: string, clientX: number, clientY: number): void {
+    if (!ctx.dragTipEl) {
+        const tip = ctx.doc.createElement("div");
+        tip.className = "de-drag-tip";
+        tip.setAttribute("aria-hidden", "true");
+        ctx.shellEl.appendChild(tip);
+        ctx.dragTipEl = tip;
+    }
+    ctx.dragTipEl.textContent = text;
+    ctx.dragTipEl.style.left = `${clientX + 14}px`;
+    ctx.dragTipEl.style.top = `${clientY + 14}px`;
+}
+
+function hideDragTip(ctx: ExplorerContext): void {
+    if (ctx.dragTipEl) {
+        ctx.dragTipEl.remove();
+        ctx.dragTipEl = null;
+    }
+}
+
+function clearElementDropClasses(el: HTMLElement): void {
+    el.classList.remove(...DROP_INDICATOR_CLASSES);
+}
+
+function clearOtherDropClasses(ctx: ExplorerContext, except: HTMLElement): void {
+    ctx.shellEl
+        .querySelectorAll<HTMLElement>(".is-drop-target, .is-drop-before, .is-drop-after, .is-drop-before-x, .is-drop-after-x")
+        .forEach((node) => {
+            if (node !== except) {
+                clearElementDropClasses(node);
+            }
+        });
+}
+
+function readPlacementFromElement(el: HTMLElement): DropPlacement | null {
+    if (el.classList.contains("is-drop-before") || el.classList.contains("is-drop-before-x")) {
+        return "before";
+    }
+    if (el.classList.contains("is-drop-after") || el.classList.contains("is-drop-after-x")) {
+        return "after";
+    }
+    if (el.classList.contains("is-drop-target")) {
+        return "inside";
+    }
+    return null;
+}
+
+function resolveMainEntryDrop(
+    ctx: ExplorerContext,
+    el: HTMLElement,
+    entry: ExplorerEntry,
+    ev: DragEvent,
+): {placement: DropPlacement; axis: "vertical" | "horizontal"} | null {
+    if (ctx.dragSelectionIds.length === 0) {
+        return null;
+    }
+    const tab = ctx.getActiveTab();
+    const reorderAllowed = canDragReorderInTab(tab);
+    const axis = getReorderAxis(tab);
+    const rect = el.getBoundingClientRect();
+    const pointerCoord = axis === "vertical" ? ev.clientY : ev.clientX;
+    const rectStart = axis === "vertical" ? rect.top : rect.left;
+    const rectSize = axis === "vertical" ? rect.height : rect.width;
+
+    // 1) 拖动笔记本：仅工作空间「文档树顺序」下允许调整笔记本前后顺序
+    if (ctx.dragEntryKind === "notebook") {
+        if (!reorderAllowed || tab.location.kind !== "workspace" || entry.kind !== "notebook") {
+            return null;
+        }
+        if (ctx.dragSelectionIds.includes(entry.id)) {
+            return null;
+        }
+        const placement = resolveDropPlacement({
+            pointerCoord,
+            rectStart,
+            rectSize,
+            allowInside: false,
+        });
+        return {placement, axis};
+    }
+
+    // 2) 拖动文档：在「文档树顺序」下允许同级排序（前后插线）与移入子级（整行高亮）
+    const canReorderDocsHere = reorderAllowed
+        && (tab.location.kind === "notebook" || tab.location.kind === "doc")
+        && entry.kind === "doc"
+        && !ctx.dragSelectionIds.includes(entry.id);
+
+    const targetNb = ctx.notebooks.find((n) => n.id === entry.notebookId);
+    if (targetNb?.closed || (entry.kind === "notebook" && entry.closed)) {
+        return null;
+    }
+
+    const targetDocPath = entry.kind === "notebook" ? "/" : entry.path;
+    const sources = ctx.resolveEntriesByIds(ctx.dragSelectionIds);
+    const canMoveInto = !isInvalidMoveTarget(sources, entry.notebookId, targetDocPath);
+
+    if (canReorderDocsHere) {
+        const placement = resolveDropPlacement({
+            pointerCoord,
+            rectStart,
+            rectSize,
+            allowInside: canMoveInto,
+        });
+        return {placement, axis};
+    }
+
+    if (!canMoveInto) {
+        return null;
+    }
+    return {placement: "inside", axis};
+}
+
+function bindMainEntryDropTarget(ctx: ExplorerContext, el: HTMLElement, entry: ExplorerEntry): void {
+    const targetDocPath = entry.kind === "notebook" ? "/" : entry.path;
+    const targetId = entry.kind === "notebook" ? entry.notebookId : entry.id;
+    if (entry.kind === "doc" || (entry.kind === "notebook" && !entry.closed)) {
+        el.dataset.dropNotebookId = entry.notebookId;
+        el.dataset.dropDocPath = targetDocPath;
+        el.dataset.dropTargetId = targetId;
+    }
+
+    el.addEventListener("dragover", (ev) => {
+        const resolved = resolveMainEntryDrop(ctx, el, entry, ev);
+        if (!resolved) {
+            clearElementDropClasses(el);
+            return;
+        }
+        ev.preventDefault();
+        if (ev.dataTransfer) {
+            ev.dataTransfer.dropEffect = "move";
+        }
+        clearOtherDropClasses(ctx, el);
+        clearElementDropClasses(el);
+        if (resolved.placement === "before") {
+            el.classList.add(resolved.axis === "vertical" ? "is-drop-before" : "is-drop-before-x");
+            updateDragTip(ctx, ctx.t("dragTipMoveBefore", {name: entry.name}), ev.clientX, ev.clientY);
+        } else if (resolved.placement === "after") {
+            el.classList.add(resolved.axis === "vertical" ? "is-drop-after" : "is-drop-after-x");
+            updateDragTip(ctx, ctx.t("dragTipMoveAfter", {name: entry.name}), ev.clientX, ev.clientY);
+        } else {
+            el.classList.add("is-drop-target");
+            updateDragTip(ctx, ctx.t("dragTipMoveChild", {name: entry.name}), ev.clientX, ev.clientY);
+        }
+    });
+
+    el.addEventListener("dragleave", (ev) => {
+        if (ev.relatedTarget instanceof Node && el.contains(ev.relatedTarget)) {
+            return;
+        }
+        clearElementDropClasses(el);
+        if (!ctx.shellEl.querySelector(".is-drop-target, .is-drop-before, .is-drop-after, .is-drop-before-x, .is-drop-after-x")) {
+            hideDragTip(ctx);
+        }
+    });
+
+    el.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const activePlacement = readPlacementFromElement(el) ?? resolveMainEntryDrop(ctx, el, entry, ev)?.placement ?? null;
+        const ids = [...ctx.dragSelectionIds];
+        const dragKind = ctx.dragEntryKind;
+        ctx.dragSelectionIds = [];
+        ctx.dragEntryKind = null;
+        ctx.clearDropHighlights();
+
+        if (ids.length === 0 || !activePlacement) {
+            return;
+        }
+
+        if (activePlacement === "before" || activePlacement === "after") {
+            void ctx.reorderEntries(ids, entry.id, activePlacement);
+            return;
+        }
+
+        if (dragKind === "notebook") {
+            return;
+        }
+        const targetNb = ctx.notebooks.find((n) => n.id === entry.notebookId);
+        if (targetNb?.closed || (entry.kind === "notebook" && entry.closed)) {
+            showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
+            return;
+        }
+        const sources = ctx.resolveEntriesByIds(ids);
+        if (isInvalidMoveTarget(sources, entry.notebookId, targetDocPath)) {
+            showMessage(ctx.t("msgMoveInvalid"), 3000, "error");
+            return;
+        }
+        void ctx.moveDocsToTarget(sources, targetId);
+    });
 }
 
 export function bindDropTarget(ctx: ExplorerContext, 
@@ -507,7 +737,7 @@ export function bindDropTarget(ctx: ExplorerContext,
     el.dataset.dropTargetId = targetId;
 
     el.addEventListener("dragover", (ev) => {
-        if (ctx.dragSelectionIds.length === 0) {
+        if (ctx.dragSelectionIds.length === 0 || ctx.dragEntryKind === "notebook") {
             return;
         }
         const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
@@ -522,6 +752,7 @@ export function bindDropTarget(ctx: ExplorerContext,
         if (ev.dataTransfer) {
             ev.dataTransfer.dropEffect = "move";
         }
+        clearOtherDropClasses(ctx, el);
         el.classList.add("is-drop-target");
     });
 
@@ -535,10 +766,12 @@ export function bindDropTarget(ctx: ExplorerContext,
     el.addEventListener("drop", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        el.classList.remove("is-drop-target");
         const ids = [...ctx.dragSelectionIds];
+        const dragKind = ctx.dragEntryKind;
         ctx.dragSelectionIds = [];
-        if (ids.length === 0) {
+        ctx.dragEntryKind = null;
+        ctx.clearDropHighlights();
+        if (ids.length === 0 || dragKind === "notebook") {
             return;
         }
         const targetNb = ctx.notebooks.find((n) => n.id === targetNotebookId);
@@ -556,9 +789,19 @@ export function bindDropTarget(ctx: ExplorerContext,
 }
 
 export function clearDropHighlights(ctx: ExplorerContext): void {
-    ctx.shellEl.querySelectorAll(".is-drop-target").forEach((node) => {
-        node.classList.remove("is-drop-target");
-    });
+    ctx.shellEl
+        .querySelectorAll(".is-drop-target, .is-drop-before, .is-drop-after, .is-drop-before-x, .is-drop-after-x, .is-dragging")
+        .forEach((node) => {
+            node.classList.remove(
+                "is-drop-target",
+                "is-drop-before",
+                "is-drop-after",
+                "is-drop-before-x",
+                "is-drop-after-x",
+                "is-dragging",
+            );
+        });
+    hideDragTip(ctx);
 }
 
 export function resolveEntriesByIds(ctx: ExplorerContext, ids: string[]): ExplorerEntry[] {
