@@ -75,7 +75,7 @@
         position: relative;
 
         &--enter {
-            animation: deTabEnter var(--de-dur-normal) var(--de-ease-spring);
+            animation: deTabEnter var(--de-dur-normal) var(--de-ease-out);
         }
 
         &-ghost {

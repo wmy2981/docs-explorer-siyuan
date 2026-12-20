@@ -1634,6 +1634,13 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(tabs[1].classList.contains("de-tabbar__tab--enter")).toBe(true);
         expect(tabs[1].dataset.tabId).toBeTruthy();
 
+        // 异步加载完成后二次 renderTabBar 应原位保留节点，不销毁重建打断入场动画导致标签栏跳动
+        const createdTabNode = tabs[1];
+        const addBtnNode = container.querySelector<HTMLButtonElement>(".de-tabbar__add");
+        await flushAsync(40);
+        expect(container.querySelectorAll<HTMLElement>(".de-tabbar__tab")[1]).toBe(createdTabNode);
+        expect(container.querySelector<HTMLButtonElement>(".de-tabbar__add")).toBe(addBtnNode);
+
         // 模拟真实布局几何尺寸，触发关闭页签时的退出幽灵动画
         const tabbarEl = container.querySelector<HTMLElement>(".de-tabbar")!;
         vi.spyOn(tabbarEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 36));
