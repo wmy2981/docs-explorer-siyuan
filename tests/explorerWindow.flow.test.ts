@@ -282,6 +282,29 @@ function createFakeBackend() {
             }
             return {code: 0, msg: "", data: null};
         }
+        if (endpoint === "/api/filetree/changeSort") {
+            const box = String(payload.notebook || "");
+            const paths = (payload.paths as string[]) || [];
+            const orderMap = new Map(paths.map((p, idx) => [p, idx]));
+            const matching = docs.filter((d) => d.box === box && orderMap.has(d.path));
+            matching.sort((a, b) => (orderMap.get(a.path) ?? 0) - (orderMap.get(b.path) ?? 0));
+            let cursor = 0;
+            for (let i = 0; i < docs.length; i++) {
+                if (docs[i].box === box && orderMap.has(docs[i].path)) {
+                    docs[i] = matching[cursor++];
+                }
+            }
+            return {code: 0, msg: "", data: null};
+        }
+        if (endpoint === "/api/notebook/changeSortNotebook") {
+            const ids = (payload.notebooks as string[]) || [];
+            const orderMap = new Map(ids.map((id, idx) => [id, idx]));
+            notebooks.sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
+            notebooks.forEach((nb, idx) => {
+                nb.sort = idx + 1;
+            });
+            return {code: 0, msg: "", data: null};
+        }
         if (endpoint === "/api/filetree/removeDocByID") {
             const id = String(payload.id || "");
             const idx = docs.findIndex((d) => d.id === id);
@@ -675,6 +698,51 @@ describe("ExplorerWindow user interaction flows", () => {
             const emojiIcons = await openHistoryMenu();
             expect(emojiIcons.some((html) => html.includes("📄"))).toBe(true);
             expect(emojiIcons.some((html) => html.includes("#iconFile"))).toBe(false);
+        } finally {
+            win.siyuan = previousSiyuan;
+        }
+    });
+
+    it("renders parent bar with real document icon and respects SiYuan default icon setting", async () => {
+        const win = window as unknown as {siyuan?: unknown};
+        const previousSiyuan = win.siyuan;
+        win.siyuan = {
+            config: {fileTree: {useSVGDefaultIcon: true}},
+            storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+        };
+        try {
+            createFakeBackend();
+            const {container, explorer} = await mountExplorer({mode: "dialog"});
+            activeExplorers.push(explorer);
+
+            // 1) 无自定义图标的父文档：开启 SVG 默认图标时回退到 #iconFileText
+            const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+            folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+            await flushAsync(40);
+            const folderIconSvg = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(folderIconSvg).not.toBeNull();
+            expect(folderIconSvg!.innerHTML).toContain("#iconFileText");
+
+            // 2) 关闭「默认图标使用 SVG」：同位置回退到思源配置的 folder Emoji
+            win.siyuan = {
+                config: {fileTree: {useSVGDefaultIcon: false}},
+                storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+            };
+            explorer.renderMainPane();
+            const folderIconEmoji = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(folderIconEmoji!.textContent).toContain("📁");
+            expect(folderIconEmoji!.innerHTML).not.toContain("#iconFileText");
+
+            // 3) 进入带有真实自定义图标的文档：优先展示真实图标
+            const shell = getShell(container);
+            dispatchKey(shell, "l", {ctrlKey: true});
+            const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+            addrInput.value = "/Notes/Folder/ChildNote";
+            dispatchKey(addrInput, "Enter");
+            await flushAsync(40);
+            const childIcon = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(childIcon).not.toBeNull();
+            expect(childIcon!.textContent).toContain("📝");
         } finally {
             win.siyuan = previousSiyuan;
         }
@@ -1566,6 +1634,13 @@ describe("ExplorerWindow user interaction flows", () => {
         expect(tabs[1].classList.contains("de-tabbar__tab--enter")).toBe(true);
         expect(tabs[1].dataset.tabId).toBeTruthy();
 
+        // 异步加载完成后二次 renderTabBar 应原位保留节点，不销毁重建打断入场动画导致标签栏跳动
+        const createdTabNode = tabs[1];
+        const addBtnNode = container.querySelector<HTMLButtonElement>(".de-tabbar__add");
+        await flushAsync(40);
+        expect(container.querySelectorAll<HTMLElement>(".de-tabbar__tab")[1]).toBe(createdTabNode);
+        expect(container.querySelector<HTMLButtonElement>(".de-tabbar__add")).toBe(addBtnNode);
+
         // 模拟真实布局几何尺寸，触发关闭页签时的退出幽灵动画
         const tabbarEl = container.querySelector<HTMLElement>(".de-tabbar")!;
         vi.spyOn(tabbarEl, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 36));
@@ -1582,5 +1657,297 @@ describe("ExplorerWindow user interaction flows", () => {
 
         ghost!.dispatchEvent(new Event("animationend"));
         expect(tabbarEl.querySelector(".de-tabbar__tab-ghost")).toBeNull();
+    });
+
+    it("provides native-style context menus on search, address, and inline rename inputs", async () => {
+        createFakeBackend();
+        const clipboardStore = {text: "PastedText"};
+        const writeText = vi.fn(async (text: string) => {
+            clipboardStore.text = text;
+        });
+        const readText = vi.fn(async () => clipboardStore.text);
+        const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+        Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {writeText, readText},
+        });
+
+        try {
+            const {container, explorer} = await mountExplorer({mode: "dialog"});
+            activeExplorers.push(explorer);
+
+            const clickMenuItem = (label: string): void => {
+                const item = mockMenus[0].items.find((entry) => entry.label === label);
+                expect(item).toBeDefined();
+                item!.click?.(document.createElement("button"), new MouseEvent("click"));
+            };
+
+            // 1) 搜索框右键菜单：全选、复制、粘贴、剪切、删除
+            const searchInput = container.querySelector<HTMLInputElement>(".de-search__input")!;
+            searchInput.value = "Hello World";
+            searchInput.focus();
+            searchInput.setSelectionRange(0, 5);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            expect(mockMenus).toHaveLength(1);
+            const searchLabels = mockMenus[0].items.map((item) => item.label);
+            expect(searchLabels).toEqual(
+                expect.arrayContaining([en.undo, en.redo, en.cut, en.copy, en.paste, en.delete, en.selectAll]),
+            );
+
+            // 点击复制 -> 写入选中的 "Hello"
+            clickMenuItem(en.copy);
+            await flushAsync(20);
+            expect(writeText).toHaveBeenCalledWith("Hello");
+
+            // 点击剪切 -> 删除选中区并写入剪贴板
+            searchInput.setSelectionRange(0, 5);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            clickMenuItem(en.cut);
+            await flushAsync(20);
+            expect(searchInput.value).toBe(" World");
+
+            // 点击粘贴 -> 插入剪贴板文本
+            clipboardStore.text = "SiYuan";
+            searchInput.setSelectionRange(0, 0);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(searchInput.value).toBe("SiYuan World");
+
+            // 清空搜索框并交还焦点给主容器
+            searchInput.value = "";
+            searchInput.dispatchEvent(new Event("input", {bubbles: true}));
+            searchInput.blur();
+            getShell(container).focus();
+            await flushAsync(40);
+
+            // 2) 地址栏输入框右键：失焦保护且可粘贴
+            dispatchKey(getShell(container), "l", {ctrlKey: true});
+            await flushAsync(10);
+            const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+            expect(addrInput).not.toBeNull();
+            addrInput.setSelectionRange(0, addrInput.value.length);
+            mockMenus.length = 0;
+            addrInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 25, clientY: 25}));
+            expect(mockMenus).toHaveLength(1);
+            expect(mockMenus[0].items.map((item) => item.label)).toContain(en.paste);
+            addrInput.dispatchEvent(new Event("blur"));
+            expect(container.querySelector(".de-address__input")).toBe(addrInput);
+            clipboardStore.text = "/Notes";
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(addrInput.value).toBe("/Notes");
+            dispatchKey(addrInput, "Escape");
+            await flushAsync(10);
+
+            // 3) 原地重命名输入框右键：弹出输入框菜单而非文档右键菜单，且失焦时不提前提交
+            const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+            leafRow.click();
+            getShell(container).focus();
+            dispatchKey(getShell(container), "F2");
+            await flushAsync(10);
+            const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+            expect(renameInput).not.toBeNull();
+            renameInput.setSelectionRange(0, renameInput.value.length);
+            mockMenus.length = 0;
+            renameInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 30}));
+            expect(mockMenus).toHaveLength(1);
+            expect(mockMenus[0].items.map((item) => item.label)).toContain(en.paste);
+            expect(mockMenus[0].items.map((item) => item.label)).not.toContain(en.openDoc);
+
+            // 打开菜单期间模拟 blur，重命名输入框必须保留在 DOM 中
+            renameInput.dispatchEvent(new Event("blur"));
+            expect(container.querySelector(".de-rename-input")).toBe(renameInput);
+
+            // 点击粘贴
+            clipboardStore.text = "RenamedViaMenu";
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(renameInput.value).toBe("RenamedViaMenu");
+        } finally {
+            if (origClipboard) {
+                Object.defineProperty(navigator, "clipboard", origClipboard);
+            } else {
+                Reflect.deleteProperty(navigator, "clipboard");
+            }
+        }
+    });
+
+    it("supports SiYuan-style drag-and-drop sorting in doc tree sort mode and syncs to SiYuan kernel", async () => {
+        const backend = createFakeBackend();
+        backend.notebooks[0].sortMode = 6;
+        backend.notebooks[0].conf.sortMode = 6;
+
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const getRowIds = (): string[] =>
+            Array.from(container.querySelectorAll<HTMLElement>(".de-selectable[data-entry-id]")).map(
+                (el) => el.dataset.entryId || "",
+            );
+        expect(getRowIds()).toEqual(["d-folder", "d-leaf"]);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRow, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+
+        // 1) 在「文档树顺序」下拖动 d-leaf 到 d-folder 顶部（前 25% 区域）-> 显示上方插线并调用 /api/filetree/changeSort
+        leafRow.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        const dragOverTop = new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 103});
+        folderRow.dispatchEvent(dragOverTop);
+        expect(folderRow.classList.contains("is-drop-before")).toBe(true);
+        expect(container.querySelector(".de-drag-tip")?.textContent).toContain("Folder");
+
+        folderRow.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 103}));
+        await flushAsync(40);
+
+        const sortCall = backend.calls.find((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCall?.payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-leaf.sy", "/d-folder.sy"],
+        });
+        expect(getRowIds()).toEqual(["d-leaf", "d-folder"]);
+
+        // 2) Ctrl+Z 撤销拖动排序 -> 恢复原始顺序并同步至内核
+        await explorer.performUndo();
+        await flushAsync(40);
+        const sortCalls = backend.calls.filter((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCalls[sortCalls.length - 1].payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-folder.sy", "/d-leaf.sy"],
+        });
+        expect(getRowIds()).toEqual(["d-folder", "d-leaf"]);
+
+        // 3) 切换为按名称排序后，不再触发拖动排序，仅保持原有移入子级交互
+        const tab = explorer.getActiveTab();
+        tab.sortField = "name";
+        explorer.renderMainPane();
+        const leafRowNameMode = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRowNameMode = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRowNameMode, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+        leafRowNameMode.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        folderRowNameMode.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 103}));
+        expect(folderRowNameMode.classList.contains("is-drop-before")).toBe(false);
+        expect(folderRowNameMode.classList.contains("is-drop-target")).toBe(true);
+        leafRowNameMode.dispatchEvent(new Event("dragend", {bubbles: true}));
+
+        // 4) 工作空间视图在「文档树顺序」下支持拖动笔记本排序并调用 /api/notebook/changeSortNotebook
+        await explorer.navigateTo({kind: "workspace"});
+        tab.sortField = "sort";
+        explorer.renderMainPane();
+        const nb1Row = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-1"]')!;
+        const nb2Row = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="nb-2"]')!;
+        expect(nb2Row.draggable).toBe(true);
+        vi.spyOn(nb1Row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+        nb2Row.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        nb1Row.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 105}));
+        expect(nb1Row.classList.contains("is-drop-before")).toBe(true);
+        nb1Row.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 105}));
+        await flushAsync(40);
+
+        const nbSortCall = backend.calls.find((c) => c.endpoint === "/api/notebook/changeSortNotebook");
+        expect(nbSortCall?.payload).toEqual({notebooks: ["nb-2", "nb-1"]});
+        expect(getRowIds()).toEqual(["nb-2", "nb-1"]);
+    });
+
+    it("prompts to switch notebook to custom sort when dragging in a non-custom-sorted notebook", async () => {
+        const backend = createFakeBackend();
+        backend.notebooks[0].sortMode = 0; // Name ASC (non-custom)
+        backend.notebooks[0].conf.sortMode = 0;
+
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+        vi.spyOn(folderRow, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 500, 32));
+
+        leafRow.dispatchEvent(new Event("dragstart", {bubbles: true, cancelable: true}));
+        folderRow.dispatchEvent(new MouseEvent("dragover", {bubbles: true, cancelable: true, clientX: 50, clientY: 102}));
+        folderRow.dispatchEvent(new MouseEvent("drop", {bubbles: true, cancelable: true, clientX: 50, clientY: 102}));
+        await flushAsync(20);
+
+        // 应弹出切换自定义排序确认弹窗，未确认前不调用 changeSort
+        expect(backend.calls.some((c) => c.endpoint === "/api/filetree/changeSort")).toBe(false);
+        const okBtn = document.querySelector<HTMLButtonElement>("#deSortSwitchOkBtn");
+        expect(okBtn).not.toBeNull();
+        okBtn!.click();
+        await flushAsync(40);
+
+        // 确认后先将笔记本切换为自定义排序(6)，再调用 /api/filetree/changeSort
+        const confCall = backend.calls.find((c) => c.endpoint === "/api/notebook/setNotebookConf");
+        expect((confCall?.payload.conf as Record<string, unknown>)?.sortMode).toBe(6);
+        const sortCall = backend.calls.find((c) => c.endpoint === "/api/filetree/changeSort");
+        expect(sortCall?.payload).toEqual({
+            notebook: "nb-1",
+            paths: ["/d-leaf.sy", "/d-folder.sy"],
+        });
+    });
+
+    it("does not flash loading placeholder or collapse expanded nav tree on write ops and ws-main refresh", async () => {
+        createFakeBackend();
+        const {container, explorer} = await mountExplorer({
+            mode: "dialog",
+            initialLocation: {kind: "notebook", notebookId: "nb-1", notebookName: "Notes"},
+        });
+        activeExplorers.push(explorer);
+
+        // 先展开左侧树中的笔记本节点
+        const nbExpander = Array.from(container.querySelectorAll<HTMLElement>(".de-nav__row"))
+            .find((row) => row.textContent?.includes("Notes"))!
+            .querySelector<HTMLElement>(".de-nav__expander")!;
+        nbExpander.click();
+        await flushAsync(40);
+        expect(container.querySelectorAll(".de-nav__row").length).toBeGreaterThanOrEqual(5);
+
+        let sawLoadingPlaceholder = false;
+        let sawCollapsedNavTree = false;
+        const origRenderMain = explorer.renderMainPane.bind(explorer);
+        const origRenderNav = explorer.renderNavPane.bind(explorer);
+        vi.spyOn(explorer, "renderMainPane").mockImplementation(() => {
+            origRenderMain();
+            if (container.querySelector(".de-empty--loading")) {
+                sawLoadingPlaceholder = true;
+            }
+        });
+        vi.spyOn(explorer, "renderNavPane").mockImplementation(() => {
+            origRenderNav();
+            if (!Array.from(container.querySelectorAll(".de-nav__row")).some((r) => r.textContent?.includes("LeafNote"))) {
+                sawCollapsedNavTree = true;
+            }
+        });
+
+        // 1) 执行写入操作（原地重命名）：主窗格不出现加载占位，左侧树已展开节点不塌陷
+        const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+        leafRow.click();
+        getShell(container).focus();
+        dispatchKey(getShell(container), "F2");
+        await flushAsync(10);
+        const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+        renameInput.value = "LeafNoteRenamed";
+        renameInput.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true, cancelable: true}));
+        await flushAsync(40);
+
+        expect(sawLoadingPlaceholder).toBe(false);
+        expect(sawCollapsedNavTree).toBe(false);
+
+        // 2) 模拟随后 ws-main 回流触发的 refreshAll：数据一致时主窗格与左侧树 DOM 均原位保留不重建
+        const mainContentBefore = container.querySelector(".de-content");
+        const navFirstSectionBefore = container.querySelector(".de-nav__section");
+        await explorer.refreshAll();
+        await flushAsync(40);
+
+        expect(sawLoadingPlaceholder).toBe(false);
+        expect(container.querySelector(".de-content")).toBe(mainContentBefore);
+        expect(container.querySelector(".de-nav__section")).toBe(navFirstSectionBefore);
     });
 });

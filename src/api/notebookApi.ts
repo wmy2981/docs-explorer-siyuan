@@ -44,6 +44,14 @@ export async function setNotebookIcon(notebook: string, icon: string): Promise<v
     await postApi("/api/notebook/setNotebookIcon", {notebook, icon});
 }
 
+/** 更新笔记本自定义排序顺序并同步至思源文档树。 */
+export async function changeNotebookSort(notebookIds: string[]): Promise<void> {
+    if (notebookIds.length === 0) {
+        return;
+    }
+    await postApi("/api/notebook/changeSortNotebook", {notebooks: notebookIds});
+}
+
 /** 创建指定笔记本的今日日记并返回其文档 ID。 */
 export async function createDailyNote(notebook: string): Promise<{id: string}> {
     const data = await postApi<{id?: string} | null>("/api/filetree/createDailyNote", {notebook});

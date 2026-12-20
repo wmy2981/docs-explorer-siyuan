@@ -1,10 +1,15 @@
 import {Dialog, openEmoji, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
-import {getEntrySelectionKey, isInvalidMoveTarget, pruneDescendantEntries} from "../../state/explorerLogic";
+import {
+    computeReorderedIds,
+    getEntrySelectionKey,
+    isInvalidMoveTarget,
+    pruneDescendantEntries,
+} from "../../state/explorerLogic";
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
-import {closeAllTrackedMenus} from "../contextMenu";
+import {bindInputContextMenu, closeAllTrackedMenus} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog, openSafeInputDialog} from "./notebookOperations";
 
@@ -105,7 +110,7 @@ function promptCreateDocAt(ctx: ExplorerContext, notebookId: string, parentPath:
                 ctx.invalidateNavTree(true);
                 showMessage(ctx.t("msgCreatedDoc", {name: title}), 2500);
                 invalidateInactiveTabs(ctx);
-                await ctx.loadTabContent(ctx.getActiveTab());
+                await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 ctx.focusShellSafely();
             } catch (error) {
                 showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -120,7 +125,7 @@ export async function createDailyNoteForNotebook(ctx: ExplorerContext, entry: Ex
         ctx.openDocById(id, ctx.getPrimaryOpenMode());
         ctx.invalidateNavTree(true);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
     }
@@ -326,7 +331,7 @@ export function deleteDocs(ctx: ExplorerContext, entries: ExplorerEntry[]): void
                 } else {
                     ctx.renderTabBar();
                 }
-                await ctx.loadTabContent(tab);
+                await ctx.loadTabContent(tab, {silent: true});
             }
             if (firstError) {
                 throw firstError;
@@ -431,7 +436,7 @@ export async function pasteItems(ctx: ExplorerContext, targetEntry?: ExplorerEnt
         }
         ctx.invalidateNavTree(true);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(activeTab);
+        await ctx.loadTabContent(activeTab, {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -463,7 +468,246 @@ export async function moveDocsToTarget(ctx: ExplorerContext, sources: ExplorerEn
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgMoved", {count: docs.length}), 2500);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
+        ctx.focusShellSafely();
+    } catch (error) {
+        showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+    }
+}
+
+const CUSTOM_SORT_MODE = 6;
+const FOLLOW_FILETREE_SORT_MODE = 15;
+
+interface SiyuanSortWindow {
+    siyuan?: {
+        config?: {
+            fileTree?: {
+                sort?: number;
+            };
+        };
+        layout?: {
+            leftDock?: {
+                data?: {
+                    file?: {
+                        onFiletreeSortChanged?: (data: unknown) => void;
+                        onNotebookSortChanged?: () => void;
+                        init?: (init?: boolean) => void;
+                    };
+                };
+            };
+        };
+    };
+}
+
+function getGlobalFileTreeSortMode(ctx: ExplorerContext): number | undefined {
+    const win = ctx.doc.defaultView as SiyuanSortWindow | null;
+    const mode = win?.siyuan?.config?.fileTree?.sort;
+    return typeof mode === "number" ? mode : undefined;
+}
+
+/** 兼容未内置排序 WS 推送的旧版思源：在缺乏原生推送处理函数时主动刷新左侧文档树。 */
+function refreshLegacyHostFileTree(ctx: ExplorerContext, kind: "doc" | "notebook"): void {
+    const win = ctx.doc.defaultView as SiyuanSortWindow | null;
+    const fileDock = win?.siyuan?.layout?.leftDock?.data?.file;
+    if (!fileDock || typeof fileDock.init !== "function") {
+        return;
+    }
+    const hasNativePushHandler = kind === "doc"
+        ? typeof fileDock.onFiletreeSortChanged === "function"
+        : typeof fileDock.onNotebookSortChanged === "function";
+    if (!hasNativePushHandler) {
+        try {
+            fileDock.init(false);
+        } catch {
+            // 忽略宿主文档树未初始化时的刷新异常
+        }
+    }
+}
+
+async function resolveEffectiveDocContainerSortMode(
+    ctx: ExplorerContext,
+    notebookId: string,
+    tabEffectiveSortMode: number | undefined,
+): Promise<number> {
+    if (typeof tabEffectiveSortMode === "number") {
+        return tabEffectiveSortMode;
+    }
+    const nb = ctx.notebooks.find((item) => item.id === notebookId);
+    let nbMode = nb?.sortMode;
+    if (nbMode === undefined) {
+        const conf = await api.getNotebookConf(notebookId).catch(() => null);
+        nbMode = conf?.sortMode;
+    }
+    if (nbMode === CUSTOM_SORT_MODE) {
+        return CUSTOM_SORT_MODE;
+    }
+    if (nbMode === undefined || nbMode === FOLLOW_FILETREE_SORT_MODE) {
+        return getGlobalFileTreeSortMode(ctx) ?? CUSTOM_SORT_MODE;
+    }
+    return nbMode;
+}
+
+function askSwitchToCustomSort(ctx: ExplorerContext): Promise<boolean> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            resolve(ok);
+        };
+        const dialog = new Dialog({
+            title: ctx.t("reorderSwitchCustomSortTitle"),
+            width: "460px",
+            content: `<div class="b3-dialog__content"><div class="ft__breakword"></div></div>
+<div class="b3-dialog__action de-dialog-action">
+<button type="button" class="b3-button b3-button--cancel b3-button--focus-visible" id="deSortSwitchCancelBtn"></button>
+<div class="fn__space"></div>
+<button type="button" class="b3-button b3-button--text b3-button--focus-visible" id="deSortSwitchOkBtn"></button>
+</div>`,
+            destroyCallback: () => finish(false),
+        });
+        const msgEl = dialog.element.querySelector<HTMLElement>(".ft__breakword");
+        if (msgEl) {
+            msgEl.textContent = ctx.t("reorderSwitchCustomSortMessage");
+        }
+        const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deSortSwitchCancelBtn");
+        const okBtn = dialog.element.querySelector<HTMLButtonElement>("#deSortSwitchOkBtn");
+        if (cancelBtn) {
+            cancelBtn.textContent = ctx.t("cancel");
+            cancelBtn.addEventListener("click", () => {
+                finish(false);
+                dialog.destroy();
+            });
+        }
+        if (okBtn) {
+            okBtn.textContent = ctx.t("reorderSwitchCustomSortConfirm");
+            okBtn.addEventListener("click", () => {
+                finish(true);
+                dialog.destroy();
+            });
+        }
+    });
+}
+
+/**
+ * 在「文档树顺序」视图下将选中文档或笔记本拖动排序，并实时持久化且同步至思源文档树侧。
+ */
+export async function reorderEntries(
+    ctx: ExplorerContext,
+    sourceIds: string[],
+    targetId: string,
+    visualPosition: "before" | "after",
+): Promise<void> {
+    const tab = ctx.getActiveTab();
+    if (tab.sortField !== "sort" || tab.groupBy !== "none" || tab.searchQuery.trim()) {
+        return;
+    }
+    const loc = tab.location;
+    const treePosition: "before" | "after" = tab.sortOrder === "desc"
+        ? (visualPosition === "before" ? "after" : "before")
+        : visualPosition;
+
+    if (loc.kind === "workspace") {
+        const currentIds = tab.entries.map((entry) => entry.id);
+        const nextIds = computeReorderedIds(currentIds, sourceIds, targetId, treePosition);
+        if (!nextIds) {
+            return;
+        }
+        try {
+            await api.changeNotebookSort(nextIds);
+            ctx.undoManager.push({
+                kind: "reorder-notebooks",
+                previousNotebookIds: currentIds,
+                label: ctx.t("undoActionReorder"),
+            });
+            refreshLegacyHostFileTree(ctx, "notebook");
+            const globalSort = getGlobalFileTreeSortMode(ctx);
+            if (globalSort !== undefined && globalSort !== CUSTOM_SORT_MODE) {
+                showMessage(ctx.t("msgNotebookReorderNeedsCustomSort"), 4000);
+            }
+            const byId = new Map(tab.entries.map((entry) => [entry.id, entry]));
+            tab.entries = nextIds
+                .map((id, idx) => {
+                    const entry = byId.get(id);
+                    return entry ? {...entry, sort: idx + 1} : null;
+                })
+                .filter((item): item is ExplorerEntry => Boolean(item));
+            await ctx.reloadNotebooks();
+            ctx.invalidateNavTree(true);
+            invalidateInactiveTabs(ctx);
+            await ctx.loadTabContent(tab, {silent: true});
+            ctx.focusShellSafely();
+        } catch (error) {
+            showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
+        }
+        return;
+    }
+
+    if (loc.kind !== "notebook" && loc.kind !== "doc") {
+        return;
+    }
+    const targetNb = ctx.notebooks.find((n) => n.id === loc.notebookId);
+    if (targetNb?.closed) {
+        showMessage(ctx.t("msgReadOnlyNotebookClosed"), 3500, "error");
+        return;
+    }
+
+    const currentIds = tab.entries.map((entry) => entry.id);
+    const nextIds = computeReorderedIds(currentIds, sourceIds, targetId, treePosition);
+    if (!nextIds) {
+        return;
+    }
+
+    const byId = new Map(tab.entries.map((entry) => [entry.id, entry]));
+    const previousPaths = tab.entries.map((entry) => entry.path);
+    const nextPaths = nextIds.map((id) => byId.get(id)!.path);
+
+    try {
+        const effectiveMode = await resolveEffectiveDocContainerSortMode(ctx, loc.notebookId, tab.effectiveSortMode);
+        if (effectiveMode !== CUSTOM_SORT_MODE) {
+            const confirmed = await askSwitchToCustomSort(ctx);
+            if (!confirmed) {
+                return;
+            }
+            if (loc.kind === "doc") {
+                try {
+                    await api.setDocSortMode(loc.docId, CUSTOM_SORT_MODE);
+                } catch {
+                    await api.setNotebookConf(loc.notebookId, {sortMode: CUSTOM_SORT_MODE});
+                    if (targetNb) {
+                        targetNb.sortMode = CUSTOM_SORT_MODE;
+                    }
+                }
+            } else {
+                await api.setNotebookConf(loc.notebookId, {sortMode: CUSTOM_SORT_MODE});
+                if (targetNb) {
+                    targetNb.sortMode = CUSTOM_SORT_MODE;
+                }
+            }
+            tab.effectiveSortMode = CUSTOM_SORT_MODE;
+        }
+
+        await api.changeFileTreeSort(loc.notebookId, nextPaths);
+        ctx.undoManager.push({
+            kind: "reorder-docs",
+            notebookId: loc.notebookId,
+            previousPaths,
+            label: ctx.t("undoActionReorder"),
+        });
+        refreshLegacyHostFileTree(ctx, "doc");
+
+        tab.entries = nextIds
+            .map((id, idx) => {
+                const entry = byId.get(id);
+                return entry ? {...entry, sort: idx + 1} : null;
+            })
+            .filter((item): item is ExplorerEntry => Boolean(item));
+        ctx.renderMainPane();
+        ctx.invalidateNavTree(true);
+        invalidateInactiveTabs(ctx);
+        await ctx.loadTabContent(tab, {silent: true});
         ctx.focusShellSafely();
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 5000, "error");
@@ -511,7 +755,7 @@ export async function duplicateEntries(ctx: ExplorerContext, entries: ExplorerEn
             );
         }
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         ctx.focusShellSafely();
     }
     if (firstError) {
@@ -587,6 +831,7 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
     });
 
     const filterInput = dialog.element.querySelector<HTMLInputElement>("#deMoveFilterInput");
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
     const listEl = dialog.element.querySelector<HTMLElement>("#deMoveList");
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveCancelBtn");
     const confirmBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveConfirmBtn");
@@ -812,7 +1057,7 @@ export function changeEntryIcon(ctx: ExplorerContext, entry: ExplorerEntry, posi
                     ctx.invalidateNavTree(true);
                     showMessage(ctx.t("msgIconUpdated"), 2000);
                     invalidateInactiveTabs(ctx);
-                await ctx.loadTabContent(ctx.getActiveTab());
+                await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 } catch (error) {
                     showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
                 }
@@ -862,7 +1107,7 @@ export async function togglePin(ctx: ExplorerContext, entry: ExplorerEntry): Pro
         ctx.renderCommandBar();
         ctx.renderNavPane();
         if (ctx.getActiveTab().location.kind === "home") {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     } catch {
         // 写盘失败已在 SettingsStore 提示
@@ -903,6 +1148,9 @@ export function getUndoMenuLabel(ctx: ExplorerContext): string {
             return ctx.t("undoMenuCloseNotebook");
         case "open-notebook":
             return ctx.t("undoMenuOpenNotebook");
+        case "reorder-docs":
+        case "reorder-notebooks":
+            return ctx.t("undoMenuReorder");
         default:
             return ctx.t("undo");
     }
@@ -1018,10 +1266,23 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
                 ctx.invalidateNavTree(true);
                 break;
             }
+            case "reorder-docs": {
+                await api.changeFileTreeSort(action.notebookId, action.previousPaths);
+                refreshLegacyHostFileTree(ctx, "doc");
+                ctx.invalidateNavTree(true);
+                break;
+            }
+            case "reorder-notebooks": {
+                await api.changeNotebookSort(action.previousNotebookIds);
+                refreshLegacyHostFileTree(ctx, "notebook");
+                await ctx.reloadNotebooks();
+                ctx.invalidateNavTree(true);
+                break;
+            }
         }
         showMessage(ctx.t("msgUndone", {action: action.label}), 2500);
         invalidateInactiveTabs(ctx);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (msg === "NO_DELETE_HISTORY") {
@@ -1031,7 +1292,7 @@ export async function performUndo(ctx: ExplorerContext): Promise<void> {
         }
         // 批量撤销中途失败时刷新界面，避免已部分回滚的条目与视图状态脱节
         ctx.invalidateNavTree(true);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } finally {
         ctx.undoing = false;
         ctx.renderCommandBar();

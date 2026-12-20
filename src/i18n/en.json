@@ -111,6 +111,7 @@
   "viewMenu": "View",
   "moreMenu": "See more",
   "undo": "Undo",
+  "redo": "Redo",
   "undoWithAction": "Undo: ${action}",
   "undoActionRename": "Rename \"${name}\"",
   "undoActionMove": "Move ${count} document(s)",
@@ -362,5 +363,14 @@
   "msgEncryptedNotebookNoExport": "Not supported for encrypted notebooks",
   "addressGo": "Go",
   "colResizeTooltip": "Drag to resize column; double-click to fit",
-  "msgNativeWindowFallback": "Independent native window is unavailable here; opened in a workspace tab instead"
+  "msgNativeWindowFallback": "Independent native window is unavailable here; opened in a workspace tab instead",
+  "dragTipMoveBefore": "Move before \"${name}\"",
+  "dragTipMoveAfter": "Move after \"${name}\"",
+  "dragTipMoveChild": "Move into \"${name}\"",
+  "reorderSwitchCustomSortTitle": "Switch to custom sort",
+  "reorderSwitchCustomSortMessage": "This location is not using custom sort in SiYuan's document tree. Switch to custom sort and apply the dragged order?",
+  "reorderSwitchCustomSortConfirm": "Switch & Sort",
+  "msgNotebookReorderNeedsCustomSort": "Notebook custom order saved. Switch SiYuan's document tree sort to Custom to see it in the sidebar.",
+  "undoActionReorder": "Reorder items",
+  "undoMenuReorder": "Undo reorder"
 }

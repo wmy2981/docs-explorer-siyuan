@@ -2,6 +2,7 @@ import {Dialog, openInputDialog, showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry} from "../../types";
 import {copyPlainText, createSvgIcon, escapeHtml} from "../../utils/format";
+import {bindInputContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {HELP_NOTEBOOK_IDS} from "./types";
 
@@ -103,13 +104,16 @@ export function openSafeInputDialog(
     };
 
     if (typeof openInputDialog === "function") {
-        openInputDialog({
+        const nativeDialog = openInputDialog({
             title: options.title,
             value: options.value,
             onConfirm: (value, dialog) => {
                 runConfirm(value, dialog);
             },
-        });
+        }) as unknown as {element?: HTMLElement} | undefined;
+        if (nativeDialog?.element) {
+            bindInputContextMenu(nativeDialog.element, {t: (key) => ctx.t(key)});
+        }
         return;
     }
 
@@ -124,6 +128,7 @@ export function openSafeInputDialog(
 <button type="button" class="b3-button b3-button--text b3-button--focus-visible" id="deFallbackInputOk"></button>
 </div>`,
     });
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
 
     const inputEl = dialog.element.querySelector<HTMLInputElement>("#deFallbackInput");
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deFallbackInputCancel");
@@ -208,7 +213,7 @@ export async function openClosedNotebooks(ctx: ExplorerContext, entries: Explore
                 notebookName: opened[0].notebookName,
             });
         } else {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     }
     if (firstError) {
@@ -340,10 +345,10 @@ export function deleteNotebooksWithConfirm(ctx: ExplorerContext, entries: Explor
                 }
                 if (activeAffected) {
                     ctx.emitStateChange();
-                    await ctx.loadTabContent(activeTab);
+                    await ctx.loadTabContent(activeTab, {silent: true});
                 } else {
                     ctx.renderTabBar();
-                    await ctx.loadTabContent(activeTab);
+                    await ctx.loadTabContent(activeTab, {silent: true});
                 }
                 if (!firstError) {
                     showMessage(ctx.t("msgNotebookDeleted", {count: deletedIds.size}), 2500);
@@ -519,6 +524,7 @@ export async function openNotebookConfigDialog(ctx: ExplorerContext, entry: Expl
 <button type="button" class="b3-button b3-button--text" id="deCfgSave"></button>
 </div>`,
     });
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
 
     const labelMap: Record<string, string> = {
         docCreateSavePath: ctx.t("nbConfigDocCreateSavePath"),

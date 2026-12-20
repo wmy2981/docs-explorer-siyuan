@@ -144,6 +144,9 @@
                 height: 14px;
                 border-radius: 2px;
                 background-color: var(--b3-theme-primary);
+            }
+
+            &-enter::before {
                 animation: deActiveBarIn var(--de-dur-fast) var(--de-ease-out);
             }
         }

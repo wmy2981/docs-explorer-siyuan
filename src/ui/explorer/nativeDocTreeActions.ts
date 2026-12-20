@@ -3,6 +3,7 @@ import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {escapeHtml, formatTimestamp, normalizeDocPath} from "../../utils/format";
 import {logger} from "../../utils/logger";
+import {bindInputContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog} from "./notebookOperations";
 
@@ -135,7 +136,7 @@ export async function setDocSortModeAction(
         await api.setDocSortMode(entry.id, sortMode);
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgDocSortUpdated"), 2000);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
     }
@@ -161,7 +162,7 @@ export async function setNotebooksSortModeAction(
         await ctx.reloadNotebooks();
         ctx.invalidateNavTree(true);
         showMessage(ctx.t("msgNotebookSortUpdated"), 2000);
-        await ctx.loadTabContent(ctx.getActiveTab());
+        await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
     } catch (error) {
         showMessage(ctx.t("msgOperationFailed", {error: String(error)}), 4500, "error");
     }
@@ -198,6 +199,7 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
     });
 
     const inputEl = dialog.element.querySelector<HTMLInputElement>("#deDbSearchInput");
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
     const listEl = dialog.element.querySelector<HTMLElement>("#deDbList");
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deDbCancelBtn");
     const confirmBtn = dialog.element.querySelector<HTMLButtonElement>("#deDbConfirmBtn");
@@ -383,7 +385,7 @@ export async function openDocHistoryDialog(ctx: ExplorerContext, entry: Explorer
                     dialog.destroy();
                     showMessage(ctx.t("msgDocHistoryRolledBack"), 2500);
                     ctx.invalidateNavTree(true);
-                    await ctx.loadTabContent(ctx.getActiveTab());
+                    await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
                 },
             });
         });
@@ -520,7 +522,7 @@ export async function pinEntriesBatch(ctx: ExplorerContext, entries: ExplorerEnt
         ctx.renderCommandBar();
         ctx.renderNavPane();
         if (ctx.getActiveTab().location.kind === "home") {
-            await ctx.loadTabContent(ctx.getActiveTab());
+            await ctx.loadTabContent(ctx.getActiveTab(), {silent: true});
         }
     } catch {
         // 写盘失败已在 SettingsStore 提示

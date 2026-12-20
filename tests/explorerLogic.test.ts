@@ -5,6 +5,7 @@ import {
     canGoBack,
     canGoForward,
     computeRangeSelection,
+    computeReorderedIds,
     filterEntriesLocal,
     getLocationIcon,
     getLocationLabel,
@@ -14,6 +15,7 @@ import {
     isSameLocation,
     parseAddressInput,
     pushTabHistory,
+    resolveDropPlacement,
     sortEntries,
 } from "../src/state/explorerLogic";
 import type {ExplorerEntry, ExplorerLocation} from "../src/types";
@@ -412,5 +414,19 @@ describe("explorerLogic selection & move validation", () => {
         const fromElsewhere = makeEntry({id: "d2", notebookId: "nb1", path: "/other/d2.sy"});
         expect(isInvalidMoveTarget([alreadyInTarget], "nb1", "/folder.sy")).toBe(true);
         expect(isInvalidMoveTarget([alreadyInTarget, fromElsewhere], "nb1", "/folder.sy")).toBe(false);
+    });
+
+    it("resolves drop placement zones and computes reordered ID sequences", () => {
+        expect(resolveDropPlacement({pointerCoord: 102, rectStart: 100, rectSize: 40, allowInside: true})).toBe("before");
+        expect(resolveDropPlacement({pointerCoord: 120, rectStart: 100, rectSize: 40, allowInside: true})).toBe("inside");
+        expect(resolveDropPlacement({pointerCoord: 138, rectStart: 100, rectSize: 40, allowInside: true})).toBe("after");
+
+        expect(resolveDropPlacement({pointerCoord: 115, rectStart: 100, rectSize: 40, allowInside: false})).toBe("before");
+        expect(resolveDropPlacement({pointerCoord: 125, rectStart: 100, rectSize: 40, allowInside: false})).toBe("after");
+
+        expect(computeReorderedIds(["a", "b", "c", "d"], ["c"], "a", "before")).toEqual(["c", "a", "b", "d"]);
+        expect(computeReorderedIds(["a", "b", "c", "d"], ["a", "c"], "d", "after")).toEqual(["b", "d", "a", "c"]);
+        expect(computeReorderedIds(["a", "b", "c"], ["a"], "b", "before")).toBeNull();
+        expect(computeReorderedIds(["a", "b", "c"], ["b"], "b", "after")).toBeNull();
     });
 });

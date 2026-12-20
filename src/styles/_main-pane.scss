@@ -35,12 +35,17 @@
     }
 
     &__icon {
-        display: block;
-        width: 14px;
-        height: 14px;
-        fill: currentColor;
+        width: 16px;
+        height: 16px;
+        font-size: 14px;
+        line-height: 16px;
         color: var(--b3-theme-on-surface);
         flex-shrink: 0;
+
+        .de-item-icon__svg {
+            width: 14px;
+            height: 14px;
+        }
     }
 
     &__actions {
@@ -126,6 +131,7 @@
 }
 
 .de-selectable {
+    position: relative;
     border-radius: var(--b3-border-radius);
     transition:
         background-color var(--de-dur-fast) var(--de-ease-out),
@@ -154,9 +160,55 @@
         opacity: 0.48;
     }
 
+    &.is-dragging {
+        opacity: 0.45;
+    }
+
     &.is-drop-target {
         box-shadow: inset 0 0 0 1.5px var(--b3-theme-primary-light);
         background-color: var(--b3-theme-primary-lightest);
+    }
+
+    &.is-drop-before::after,
+    &.is-drop-after::after {
+        content: "";
+        position: absolute;
+        left: 4px;
+        right: 4px;
+        height: 3px;
+        border-radius: 2px;
+        background-color: var(--b3-theme-primary);
+        z-index: 4;
+        pointer-events: none;
+    }
+
+    &.is-drop-before::after {
+        top: -2px;
+    }
+
+    &.is-drop-after::after {
+        bottom: -2px;
+    }
+
+    &.is-drop-before-x::after,
+    &.is-drop-after-x::after {
+        content: "";
+        position: absolute;
+        top: 4px;
+        bottom: 4px;
+        width: 3px;
+        border-radius: 2px;
+        background-color: var(--b3-theme-primary);
+        z-index: 4;
+        pointer-events: none;
+    }
+
+    &.is-drop-before-x::after {
+        left: -5px;
+    }
+
+    &.is-drop-after-x::after {
+        right: -5px;
     }
 
     &.is-touch-armed {
@@ -164,6 +216,25 @@
         box-shadow: inset 0 0 0 1.5px var(--b3-theme-primary);
         transform: scale(0.992);
     }
+}
+
+/* 拖拽排序/移动悬浮操作提示（对标思源原生文档树） */
+.de-drag-tip {
+    position: fixed;
+    z-index: 99999;
+    max-width: 280px;
+    padding: 4px 10px;
+    border-radius: var(--b3-border-radius);
+    background-color: var(--b3-theme-surface);
+    color: var(--b3-theme-on-background);
+    border: 1px solid var(--b3-border-color);
+    box-shadow: var(--b3-dialog-shadow);
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
 }
 
 /* 触控长按拖拽跟随浮层 */

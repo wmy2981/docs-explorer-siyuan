@@ -2,7 +2,13 @@ import {showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
-import {copyPlainText, createSvgIcon, escapeHtml, renderFileTreeIconElement} from "../../utils/format";
+import {
+    copyPlainText,
+    createSvgIcon,
+    escapeHtml,
+    renderFileTreeIconElement,
+    type FileTreeDefaultIconKind,
+} from "../../utils/format";
 import {closeAllTrackedMenus, createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
 
@@ -15,8 +21,6 @@ interface TabRectSnapshot {
     rect: DOMRect;
     clone: HTMLElement;
 }
-
-const activeEnteringTabs = new WeakMap<HTMLElement, {tabId: string; startedAt: number}>();
 
 function prefersReducedMotion(doc: Document): boolean {
     try {
@@ -334,7 +338,7 @@ function openTabListMenu(ctx: ExplorerContext, anchor: HTMLElement): void {
         let iconHTML: string | undefined;
         let icon: string | undefined;
         if (isNodeLoc) {
-            const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
+            const iconEl = getTabIconDescriptor(ctx, tab, missingDocIds).build();
             iconHTML = `<span class="b3-menu__icon de-tabbar__menu-icon">${iconEl.outerHTML}</span>`;
         } else {
             icon = getLocationIcon(tab.location);
@@ -368,7 +372,7 @@ function openTabListMenu(ctx: ExplorerContext, anchor: HTMLElement): void {
         });
     }
 
-    hydrateMissingTabDocIcons(ctx, missingDocIds);
+    hydrateMissingDocIcons(ctx, missingDocIds);
     const rect = anchor.getBoundingClientRect();
     menu.open({
         x: rect.left,
@@ -378,36 +382,154 @@ function openTabListMenu(ctx: ExplorerContext, anchor: HTMLElement): void {
     });
 }
 
-function buildTabIconElement(ctx: ExplorerContext, tab: ExplorerTabState, missingDocIds: string[]): HTMLElement | SVGSVGElement {
+function getTabIconDescriptor(
+    ctx: ExplorerContext,
+    tab: ExplorerTabState,
+    missingDocIds: string[],
+): {key: string; build: () => HTMLElement | SVGSVGElement} {
     const loc = tab.location;
     if (loc.kind === "notebook") {
         const nb = ctx.notebooks.find((item) => item.id === loc.notebookId);
-        return renderFileTreeIconElement(
-            ctx.doc,
-            nb?.icon,
-            nb?.closed && nb?.encrypted ? "lock" : "notebook",
-            "de-tabbar__node-icon",
-            loc.notebookId,
-        );
+        const defaultKind: FileTreeDefaultIconKind = nb?.closed && nb?.encrypted ? "lock" : "notebook";
+        const iconVal = nb?.icon ?? "";
+        return {
+            key: `nb:${loc.notebookId}:${iconVal}:${defaultKind}`,
+            build: () =>
+                renderFileTreeIconElement(
+                    ctx.doc,
+                    nb?.icon,
+                    defaultKind,
+                    "de-tabbar__node-icon",
+                    loc.notebookId,
+                ),
+        };
     }
     if (loc.kind === "doc") {
         if (!ctx.docIconCache.has(loc.docId) && !ctx.pendingDocIconIds.has(loc.docId)) {
             missingDocIds.push(loc.docId);
         }
         const icon = ctx.docIconCache.get(loc.docId);
-        const defaultKind = tab.loaded && tab.entries.length === 0 ? "file" : "folder";
-        return renderFileTreeIconElement(
-            ctx.doc,
-            icon,
-            defaultKind,
-            "de-tabbar__node-icon",
-            loc.docId,
-        );
+        const defaultKind: FileTreeDefaultIconKind = tab.loaded && tab.entries.length === 0 ? "file" : "folder";
+        return {
+            key: `doc:${loc.docId}:${icon ?? ""}:${defaultKind}`,
+            build: () =>
+                renderFileTreeIconElement(
+                    ctx.doc,
+                    icon,
+                    defaultKind,
+                    "de-tabbar__node-icon",
+                    loc.docId,
+                ),
+        };
     }
-    return createSvgIcon(ctx.doc, getLocationIcon(loc), "de-tabbar__icon");
+    const svgId = getLocationIcon(loc);
+    return {
+        key: `loc:${svgId}`,
+        build: () => createSvgIcon(ctx.doc, svgId, "de-tabbar__icon"),
+    };
 }
 
-function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void {
+function scrollTabIntoStrip(tabsStrip: HTMLElement, activeTabEl: HTMLElement | null): void {
+    if (!activeTabEl || tabsStrip.clientWidth <= 0) {
+        return;
+    }
+    const tabLeft = activeTabEl.offsetLeft;
+    const tabRight = tabLeft + activeTabEl.offsetWidth;
+    const viewLeft = tabsStrip.scrollLeft;
+    const viewRight = viewLeft + tabsStrip.clientWidth;
+    if (tabLeft < viewLeft) {
+        tabsStrip.scrollLeft = tabLeft;
+    } else if (tabRight > viewRight) {
+        tabsStrip.scrollLeft = Math.max(0, tabRight - tabsStrip.clientWidth);
+    }
+}
+
+function patchTabBarInPlace(
+    ctx: ExplorerContext,
+    showTabs: boolean,
+    isNativeWindow: boolean,
+    renderCustomWindowButtons: boolean,
+): boolean {
+    const tabsStrip = ctx.tabbarEl.querySelector<HTMLElement>(":scope > .de-tabbar__strip");
+    if (!tabsStrip) {
+        return false;
+    }
+    if (showTabs) {
+        const existingTabs = Array.from(tabsStrip.querySelectorAll<HTMLElement>(":scope > .de-tabbar__tab[data-tab-id]"));
+        if (existingTabs.length !== ctx.tabs.length) {
+            return false;
+        }
+        const missingDocIds: string[] = [];
+        let activeTabEl: HTMLElement | null = null;
+        for (let i = 0; i < ctx.tabs.length; i++) {
+            const tab = ctx.tabs[i];
+            const tabEl = existingTabs[i];
+            if (tabEl.dataset.tabId !== tab.id) {
+                return false;
+            }
+            const isActive = tab.id === ctx.activeTabId;
+            tabEl.classList.toggle("de-tabbar__tab--active", isActive);
+            tabEl.setAttribute("aria-selected", String(isActive));
+            const nextTitle = ctx.getTabTitle(tab);
+            if (tabEl.title !== nextTitle) {
+                tabEl.title = nextTitle;
+            }
+            const titleEl = tabEl.querySelector<HTMLElement>(".de-tabbar__title");
+            if (titleEl && titleEl.textContent !== nextTitle) {
+                titleEl.textContent = nextTitle;
+            }
+            const iconDesc = getTabIconDescriptor(ctx, tab, missingDocIds);
+            if (tabEl.dataset.iconKey !== iconDesc.key) {
+                const oldIcon = tabEl.firstElementChild;
+                const nextIcon = iconDesc.build();
+                if (oldIcon && oldIcon !== titleEl) {
+                    oldIcon.replaceWith(nextIcon);
+                } else {
+                    tabEl.prepend(nextIcon);
+                }
+                tabEl.dataset.iconKey = iconDesc.key;
+            }
+            if (isActive) {
+                activeTabEl = tabEl;
+            }
+        }
+        hydrateMissingDocIcons(ctx, missingDocIds);
+        scrollTabIntoStrip(tabsStrip, activeTabEl);
+    }
+
+    if (isNativeWindow && ctx.onToggleAlwaysOnTop) {
+        const pinBtn = ctx.tabbarEl.querySelector<HTMLButtonElement>(".de-tabbar__win-btn--pin");
+        if (pinBtn) {
+            const pinned = ctx.isAlwaysOnTop?.() ?? false;
+            const pinLabel = ctx.t(pinned ? "unpinWindow" : "pinWindow");
+            pinBtn.classList.toggle("de-tabbar__win-btn--active", pinned);
+            pinBtn.title = pinLabel;
+            pinBtn.setAttribute("aria-label", pinLabel);
+            pinBtn.replaceChildren(createSvgIcon(ctx.doc, pinned ? "iconUnpin" : "iconPin", "de-tabbar__win-icon"));
+        }
+    }
+
+    if (renderCustomWindowButtons) {
+        const maxBtn = ctx.tabbarEl.querySelector<HTMLButtonElement>(".de-tabbar__win-btn--max");
+        if (maxBtn) {
+            const maximized = ctx.isMaximized?.() ?? false;
+            const maxLabel = ctx.t(maximized ? "restoreWindow" : "maximize");
+            maxBtn.title = maxLabel;
+            maxBtn.setAttribute("aria-label", maxLabel);
+            maxBtn.replaceChildren(
+                createSvgIcon(
+                    ctx.doc,
+                    maximized ? "iconFullscreenExit" : "iconMax",
+                    maximized ? "de-tabbar__win-icon" : "de-tabbar__win-icon de-tabbar__win-icon--max",
+                ),
+            );
+        }
+    }
+
+    return true;
+}
+
+export function hydrateMissingDocIcons(ctx: ExplorerContext, docIds: string[]): void {
     const unique = [...new Set(docIds.filter((id) => !ctx.pendingDocIconIds.has(id) && !ctx.docIconCache.has(id)))];
     if (unique.length === 0) {
         return;
@@ -422,6 +544,7 @@ function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void
                 return;
             }
             let updated = false;
+            const updatedIds = new Set<string>();
             for (const id of unique) {
                 ctx.pendingDocIconIds.delete(id);
                 const nextIcon = icons.get(id) ?? "";
@@ -429,11 +552,32 @@ function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void
                     ctx.docIconCache.set(id, nextIcon);
                     if (nextIcon) {
                         updated = true;
+                        updatedIds.add(id);
                     }
                 }
             }
             if (updated) {
                 ctx.renderTabBar();
+                const activeTab = ctx.getActiveTab();
+                if (activeTab.location.kind === "doc" && updatedIds.has(activeTab.location.docId)) {
+                    const parentBar = ctx.mainEl.querySelector<HTMLElement>(".de-parent-bar");
+                    if (parentBar && parentBar.dataset.docId === activeTab.location.docId) {
+                        const existingIcon = parentBar.querySelector<HTMLElement>(".de-parent-bar__icon");
+                        if (existingIcon) {
+                            const defaultKind: FileTreeDefaultIconKind =
+                                activeTab.loaded && activeTab.entries.length === 0 ? "file" : "folder";
+                            existingIcon.replaceWith(
+                                renderFileTreeIconElement(
+                                    ctx.doc,
+                                    ctx.docIconCache.get(activeTab.location.docId),
+                                    defaultKind,
+                                    "de-parent-bar__icon",
+                                    activeTab.location.docId,
+                                ),
+                            );
+                        }
+                    }
+                }
             }
         })
         .catch(() => {
@@ -453,6 +597,7 @@ export function getTabTitle(ctx: ExplorerContext, tab: ExplorerTabState): string
 
 export function renderTabBar(ctx: ExplorerContext): void {
     if (ctx.mode === "tab") {
+        delete ctx.tabbarEl.dataset.structureKey;
         ctx.tabbarEl.classList.add("fn__none");
         ctx.tabbarEl.classList.remove(
             "de-tabbar--native",
@@ -466,6 +611,27 @@ export function renderTabBar(ctx: ExplorerContext): void {
     const isNativeWindow = ctx.mode === "window";
     const nativeMode = isNativeWindow ? ctx.nativeTitleBarMode : "none";
     const showTabs = ctx.settings.showTabBar;
+    const renderCustomWindowButtons = !isNativeWindow || nativeMode === "custom";
+    const structureKey = JSON.stringify({
+        mode: ctx.mode,
+        nativeMode,
+        showTabs,
+        tabIds: showTabs ? ctx.tabs.map((t) => t.id) : [],
+        hasPin: Boolean(isNativeWindow && ctx.onToggleAlwaysOnTop),
+        renderCustomWindowButtons,
+        hasMin: Boolean(isNativeWindow && ctx.onMinimizeWindow),
+    });
+
+    // 标签结构未变化时原位增量更新，避免新建/加载过程中重建 DOM 打断入场与 FLIP 动画导致标签栏跳动
+    if (
+        !ctx.lastAddedTabId
+        && ctx.tabbarEl.dataset.structureKey === structureKey
+        && patchTabBarInPlace(ctx, showTabs, isNativeWindow, renderCustomWindowButtons)
+    ) {
+        return;
+    }
+    ctx.tabbarEl.dataset.structureKey = structureKey;
+
     ctx.tabbarEl.classList.remove(
         "fn__none",
         "de-tabbar--native",
@@ -526,28 +692,19 @@ export function renderTabBar(ctx: ExplorerContext): void {
     const nextTabElements = new Map<string, HTMLElement>();
 
     if (showTabs) {
-        const now = Date.now();
-        if (ctx.lastAddedTabId) {
-            activeEnteringTabs.set(ctx.tabbarEl, {tabId: ctx.lastAddedTabId, startedAt: now});
-            ctx.lastAddedTabId = null;
-        }
-        let enteringInfo = activeEnteringTabs.get(ctx.tabbarEl);
-        if (enteringInfo && now - enteringInfo.startedAt >= TAB_FLIP_DURATION_MS) {
-            activeEnteringTabs.delete(ctx.tabbarEl);
-            enteringInfo = undefined;
-        }
+        const enteringTabId = ctx.lastAddedTabId;
+        ctx.lastAddedTabId = null;
 
         const missingDocIds: string[] = [];
         for (const tab of ctx.tabs) {
             const isActive = tab.id === ctx.activeTabId;
-            const isEntering = enteringInfo?.tabId === tab.id;
+            const isEntering = enteringTabId === tab.id;
             const tabEl = ctx.doc.createElement("div");
             tabEl.className = `de-tabbar__tab${isActive ? " de-tabbar__tab--active" : ""}${isEntering ? " de-tabbar__tab--enter" : ""}`;
-            if (isEntering && enteringInfo) {
-                const elapsed = Math.max(0, now - enteringInfo.startedAt);
-                if (elapsed > 0) {
-                    tabEl.style.animationDelay = `-${elapsed}ms`;
-                }
+            if (isEntering) {
+                tabEl.addEventListener("animationend", () => {
+                    tabEl.classList.remove("de-tabbar__tab--enter");
+                }, {once: true});
             }
             tabEl.setAttribute("role", "tab");
             tabEl.setAttribute("aria-selected", String(isActive));
@@ -558,7 +715,9 @@ export function renderTabBar(ctx: ExplorerContext): void {
             }
             nextTabElements.set(tab.id, tabEl);
 
-            const iconEl = buildTabIconElement(ctx, tab, missingDocIds);
+            const iconDesc = getTabIconDescriptor(ctx, tab, missingDocIds);
+            tabEl.dataset.iconKey = iconDesc.key;
+            const iconEl = iconDesc.build();
             const titleEl = ctx.doc.createElement("span");
             titleEl.className = "de-tabbar__title";
             titleEl.textContent = ctx.getTabTitle(tab);
@@ -632,7 +791,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
             },
             {passive: false},
         );
-        hydrateMissingTabDocIcons(ctx, missingDocIds);
+        hydrateMissingDocIcons(ctx, missingDocIds);
     } else {
         const titleLabel = ctx.doc.createElement("div");
         titleLabel.className = "de-tabbar__window-title";
@@ -697,7 +856,6 @@ export function renderTabBar(ctx: ExplorerContext): void {
         controls.appendChild(pinBtn);
     }
 
-    const renderCustomWindowButtons = !isNativeWindow || nativeMode === "custom";
     if (renderCustomWindowButtons) {
         if (isNativeWindow && ctx.onMinimizeWindow) {
             const minBtn = ctx.doc.createElement("button");
@@ -714,7 +872,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
 
         const maxBtn = ctx.doc.createElement("button");
         maxBtn.type = "button";
-        maxBtn.className = "de-tabbar__win-btn";
+        maxBtn.className = "de-tabbar__win-btn de-tabbar__win-btn--max";
         const maximized = ctx.isMaximized?.() ?? false;
         const maxLabel = ctx.t(maximized ? "restoreWindow" : "maximize");
         maxBtn.title = maxLabel;
@@ -754,7 +912,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
         ctx.tabbarEl.appendChild(overlaySpacer);
     }
 
-    activeTabEl?.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    scrollTabIntoStrip(tabsStrip, activeTabEl);
 
     if (animateTabs && prevTabSnapshots.size > 0) {
         for (const ghost of preservedGhosts) {

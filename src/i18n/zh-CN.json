@@ -111,6 +111,7 @@
   "viewMenu": "查看",
   "moreMenu": "更多",
   "undo": "撤销",
+  "redo": "重做",
   "undoWithAction": "撤销：${action}",
   "undoActionRename": "重命名“${name}”",
   "undoActionMove": "移动 ${count} 个文档",
@@ -362,5 +363,14 @@
   "msgEncryptedNotebookNoExport": "当前操作不支持加密笔记本",
   "addressGo": "前往",
   "colResizeTooltip": "拖动调整列宽，双击自适应或重置",
-  "msgNativeWindowFallback": "当前环境不支持独立原生窗口，已改为在工作区页签中打开"
+  "msgNativeWindowFallback": "当前环境不支持独立原生窗口，已改为在工作区页签中打开",
+  "dragTipMoveBefore": "移至“${name}”之前",
+  "dragTipMoveAfter": "移至“${name}”之后",
+  "dragTipMoveChild": "移入“${name}”下",
+  "reorderSwitchCustomSortTitle": "切换为自定义排序",
+  "reorderSwitchCustomSortMessage": "当前目录在思源文档树中未使用自定义排序，是否切换为自定义排序并应用拖动顺序？",
+  "reorderSwitchCustomSortConfirm": "切换并排序",
+  "msgNotebookReorderNeedsCustomSort": "已保存笔记本自定义顺序；如需在思源文档树侧生效，请将文档树排序方式设为自定义排序",
+  "undoActionReorder": "拖动排序",
+  "undoMenuReorder": "撤销排序"
 }

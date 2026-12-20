@@ -1,7 +1,12 @@
 import * as api from "../../api/siyuanApi";
 import {isSameLocation} from "../../state/explorerLogic";
 import type {ExpandedDocNodeRef, ExplorerEntry, ExplorerLocation, NotebookSummary} from "../../types";
-import {createSvgIcon, renderFileTreeIconElement, type FileTreeDefaultIconKind} from "../../utils/format";
+import {
+    createSvgIcon,
+    getSiYuanIconConfigSig,
+    renderFileTreeIconElement,
+    type FileTreeDefaultIconKind,
+} from "../../utils/format";
 import {logger} from "../../utils/logger";
 import {showEntryContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
@@ -9,6 +14,7 @@ import type {NavTreeNodeState} from "./types";
 
 export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<void> {
     const epoch = ctx.navTreeEpoch;
+    const nextState = new Map<string, NavTreeNodeState>();
     const nbTasks = [...ctx.expandedNotebookIds].map(async (nbId) => {
         const nb = ctx.notebooks.find((n) => n.id === nbId);
         if (!nb || nb.closed) {
@@ -20,7 +26,7 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
             if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
                 return;
             }
-            ctx.navTreeState.set(`nb:${nb.id}`, {
+            nextState.set(`nb:${nb.id}`, {
                 expanded: true,
                 loading: false,
                 children: res.entries,
@@ -49,7 +55,7 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
             if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
                 return;
             }
-            ctx.navTreeState.set(`doc:${node.id}`, {
+            nextState.set(`doc:${node.id}`, {
                 expanded: true,
                 loading: false,
                 children: res.entries,
@@ -66,10 +72,55 @@ export async function restoreExpandedNavNodes(ctx: ExplorerContext): Promise<voi
     });
 
     await Promise.allSettled([...nbTasks, ...docTasks]);
+    if (ctx.destroyed || epoch !== ctx.navTreeEpoch) {
+        return;
+    }
+    ctx.navTreeState = nextState;
+}
+
+function buildNavPaneRenderSig(ctx: ExplorerContext, activeLocKey: string): string {
+    const pinned = ctx.settings.pinnedItems.map((p) => `${p.kind}:${p.id}:${p.name}:${p.icon}:${p.path}`);
+    const notebooks = ctx.notebooks.map(
+        (n) => `${n.id}:${n.name}:${n.icon}:${n.closed ? 1 : 0}:${n.encrypted ? 1 : 0}:${n.sort}`,
+    );
+    const expandedNb = [...ctx.expandedNotebookIds].sort();
+    const treeEntries: string[] = [];
+    for (const [key, state] of ctx.navTreeState.entries()) {
+        if (!state.expanded) {
+            continue;
+        }
+        const childrenSig = (state.children ?? [])
+            .map((c) => `${c.id}:${c.name}:${c.icon}:${c.path}:${c.subFileCount}`)
+            .join(",");
+        treeEntries.push(`${key}:${state.loading ? 1 : 0}:${childrenSig}`);
+    }
+    treeEntries.sort();
+    return JSON.stringify({
+        activeLocKey,
+        workspaceExpanded: ctx.workspaceExpanded,
+        iconSig: getSiYuanIconConfigSig(ctx.doc),
+        pinned,
+        notebooks,
+        expandedNb,
+        treeEntries,
+    });
 }
 
 export function renderNavPane(ctx: ExplorerContext): void {
     const tab = ctx.getActiveTab();
+    const activeLocKey = JSON.stringify(tab.location);
+    const renderSig = buildNavPaneRenderSig(ctx, activeLocKey);
+    if (
+        !ctx.lastExpandedNavKey
+        && ctx.navPaneEl.childElementCount > 0
+        && ctx.navPaneEl.dataset.renderSig === renderSig
+    ) {
+        return;
+    }
+    const animateActive = ctx.navPaneEl.dataset.activeLocKey !== activeLocKey;
+    ctx.navPaneEl.dataset.renderSig = renderSig;
+    ctx.navPaneEl.dataset.activeLocKey = activeLocKey;
+
     const prevScrollTop = ctx.navPaneEl.scrollTop;
     ctx.navPaneEl.setAttribute("role", "tree");
     ctx.navPaneEl.replaceChildren();
@@ -82,6 +133,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
             label: ctx.t("home"),
             icon: "iconStar",
             isActive: tab.location.kind === "home",
+            animateActive,
             depth: 0,
             onClick: () => void ctx.navigateTo({kind: "home"}),
         }),
@@ -144,6 +196,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
                     defaultKind: pin.kind === "notebook" ? (nb?.closed && nb?.encrypted ? "lock" : "notebook") : "folder",
                     icon: pin.kind === "notebook" ? "iconNotebook" : "iconFolder",
                     isActive: isSameLocation(tab.location, loc),
+                    animateActive,
                     depth: 0,
                     dropTarget: pin.kind === "notebook" && nb?.closed
                         ? undefined
@@ -174,6 +227,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
             label: ctx.t("thisWorkspace"),
             icon: "iconWorkspace",
             isActive: tab.location.kind === "workspace",
+            animateActive,
             depth: 0,
             hasExpander: ctx.notebooks.length > 0,
             expanded: ctx.workspaceExpanded,
@@ -216,6 +270,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
                     defaultKind: nb.closed && nb.encrypted ? "lock" : "notebook",
                     icon: "iconNotebook",
                     isActive: isSameLocation(tab.location, nbLoc),
+                    animateActive,
                     depth: 1,
                     muted: nb.closed,
                     hasExpander: !nb.closed,
@@ -239,7 +294,7 @@ export function renderNavPane(ctx: ExplorerContext): void {
             );
 
             if (expanded && !nb.closed && nbState?.children) {
-                appendNavDocChildren(ctx, wsChildren, nbKey, nbState.children, 2);
+                appendNavDocChildren(ctx, wsChildren, nbKey, nbState.children, 2, animateActive);
             }
         }
         wsSection.appendChild(wsChildren);
@@ -255,6 +310,7 @@ function appendNavDocChildren(ctx: ExplorerContext,
     parentKey: string,
     children: ExplorerEntry[],
     depth: number,
+    animateActive: boolean,
 ): void {
     const tab = ctx.getActiveTab();
     const wrap = ctx.doc.createElement("div");
@@ -285,6 +341,7 @@ function appendNavDocChildren(ctx: ExplorerContext,
                 defaultKind: child.subFileCount > 0 ? "folder" : "file",
                 icon: child.subFileCount > 0 ? "iconFileText" : "iconFile",
                 isActive: isSameLocation(tab.location, loc),
+                animateActive,
                 depth,
                 hasExpander: child.subFileCount > 0,
                 expanded,
@@ -310,7 +367,7 @@ function appendNavDocChildren(ctx: ExplorerContext,
         );
 
         if (expanded && state?.children) {
-            appendNavDocChildren(ctx, wrap, nodeKey, state.children, depth + 1);
+            appendNavDocChildren(ctx, wrap, nodeKey, state.children, depth + 1, animateActive);
         }
     }
     parentEl.appendChild(wrap);
@@ -323,6 +380,7 @@ function createNavRow(ctx: ExplorerContext, options: {
     targetId?: string;
     defaultKind?: FileTreeDefaultIconKind;
     isActive: boolean;
+    animateActive?: boolean;
     depth: number;
     muted?: boolean;
     hasExpander?: boolean;
@@ -335,7 +393,10 @@ function createNavRow(ctx: ExplorerContext, options: {
     onContextMenu?: (ev: MouseEvent) => void;
 }): HTMLElement {
     const row = ctx.doc.createElement("div");
-    row.className = `de-nav__row${options.isActive ? " de-nav__row--active" : ""}${options.muted ? " is-muted" : ""}`;
+    const activeCls = options.isActive
+        ? (options.animateActive ? " de-nav__row--active de-nav__row--active-enter" : " de-nav__row--active")
+        : "";
+    row.className = `de-nav__row${activeCls}${options.muted ? " is-muted" : ""}`;
     row.setAttribute("role", "treeitem");
     if (options.hasExpander) {
         row.setAttribute("aria-expanded", String(Boolean(options.expanded)));

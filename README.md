@@ -22,7 +22,8 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 - **Productivity, Touch Support & Context Menus**:
   - Multi-selection via click, `Ctrl+Click`, `Shift+Click`, marquee box selection, and touch multi-select toggle.
   - Full tablet/touch support for pane splitters, floating dialog move/resize, long-press drag-and-drop moving, double-tap navigation, and persistent touch context menus.
-  - Built-in Undo (`Ctrl+Z` or blank-area **Undo**) across rename, move, create, paste, duplicate, delete rollback, icon changes, quick-access pinning, and notebook open/close.
+  - Built-in Undo (`Ctrl+Z` or blank-area **Undo**) across rename, move, reorder, create, paste, duplicate, delete rollback, icon changes, quick-access pinning, and notebook open/close.
+  - Native file-tree drag-and-drop sorting when sorted by **File tree order** (syncs directly to SiYuan's document tree for sibling documents and notebooks), plus native-style right-click context menus (undo, redo, cut, copy, paste, delete, select all) across all explorer inputs.
   - Full native SiYuan file-tree context menu actions: inline `F2` rename, copy-as variants (SiYuan link, block ref/embed, URL, readable path, doc ID, Markdown), duplicate & duplicate tree, target picker move dialog, change icon, flashcard review, scoped search & replace, reveal in SiYuan file tree, import (`.sy.zip` / Markdown `.zip`), export (`.sy.zip`, Markdown, save as template, PDF/HTML/DOCX/LaTeX/RTF/EPUB), notebook configuration & sort order, delete document/notebook with confirmation, and native Properties (`Alt+Enter`).
 
 ## Supported Platforms

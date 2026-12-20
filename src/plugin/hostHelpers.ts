@@ -27,6 +27,9 @@ export const FILETREE_WS_CMDS = new Set([
     "removeBox",
     "createdailynote",
     "li2doc",
+    "filetreeSortChanged",
+    "notebookSortChanged",
+    "docSortModeChanged",
 ]);
 
 export interface SiyuanDockLike {

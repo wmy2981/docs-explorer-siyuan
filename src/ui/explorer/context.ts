@@ -83,6 +83,8 @@ export interface ExplorerContext {
     renamingRendered: boolean;
     tabScrollPositions: Map<string, {locationKey: string; top: number; left: number}>;
     dragSelectionIds: string[];
+    dragEntryKind: "doc" | "notebook" | null;
+    dragTipEl: HTMLElement | null;
     searchDebounceTimer: number | null;
     addressNavSeq: number;
     detailRequestSeq: number;
@@ -125,7 +127,7 @@ export interface ExplorerContext {
     createTabState(location: ExplorerLocation): ExplorerTabState;
     emitStateChange(): void;
     applyPaneWidths(): void;
-    reloadNotebooks(): Promise<boolean>;
+    reloadNotebooks(options?: {render?: boolean}): Promise<boolean>;
     invalidateNavTree(reloadExpanded?: boolean): void;
     cancelSearchDebounce(): void;
     loadTabContent(tab: ExplorerTabState, options?: {silent?: boolean}): Promise<void>;
@@ -180,6 +182,7 @@ export interface ExplorerContext {
     openProperties(target: ExplorerEntry | ExplorerLocation): Promise<void>;
     pasteItems(targetEntry?: ExplorerEntry): Promise<void>;
     moveDocsToTarget(sources: ExplorerEntry[], targetId: string): Promise<void>;
+    reorderEntries(sourceIds: string[], targetId: string, position: "before" | "after"): Promise<void>;
     copyEntriesAs(entries: ExplorerEntry[], format: CopyTextFormat): Promise<void>;
     duplicateEntries(entries: ExplorerEntry[], withSubTree: boolean): Promise<void>;
     openMoveTargetDialog(entries: ExplorerEntry[]): void;

@@ -532,6 +532,78 @@ export function isInvalidMoveTarget(
     return allAlreadyInTarget;
 }
 
+export type DropPlacement = "before" | "inside" | "after";
+
+/** 根据指针在目标元素轴向上的相对位置计算拖放意图（插入前方 / 移入子级 / 插入后方）。 */
+export function resolveDropPlacement(options: {
+    pointerCoord: number;
+    rectStart: number;
+    rectSize: number;
+    allowInside: boolean;
+}): DropPlacement {
+    const {pointerCoord, rectStart, rectSize, allowInside} = options;
+    if (!Number.isFinite(rectSize) || rectSize <= 0) {
+        return allowInside ? "inside" : "after";
+    }
+    if (!allowInside) {
+        return pointerCoord < rectStart + rectSize / 2 ? "before" : "after";
+    }
+    const edgeZone = rectSize * 0.25;
+    if (pointerCoord < rectStart + edgeZone) {
+        return "before";
+    }
+    if (pointerCoord > rectStart + rectSize - edgeZone) {
+        return "after";
+    }
+    return "inside";
+}
+
+/** 计算将指定 ID 集合移动到目标 ID 之前或之后的新序列；若非法或顺序未变化则返回 null。 */
+export function computeReorderedIds(
+    currentIds: readonly string[],
+    sourceIds: readonly string[],
+    targetId: string,
+    position: "before" | "after",
+): string[] | null {
+    if (currentIds.length < 2 || sourceIds.length === 0 || !targetId) {
+        return null;
+    }
+    const sourceSet = new Set(sourceIds);
+    if (sourceSet.has(targetId) || !currentIds.includes(targetId)) {
+        return null;
+    }
+    const moving: string[] = [];
+    const remaining: string[] = [];
+    for (const id of currentIds) {
+        if (sourceSet.has(id)) {
+            moving.push(id);
+        } else {
+            remaining.push(id);
+        }
+    }
+    if (moving.length === 0) {
+        return null;
+    }
+    const targetIdx = remaining.indexOf(targetId);
+    if (targetIdx < 0) {
+        return null;
+    }
+    const insertIdx = position === "before" ? targetIdx : targetIdx + 1;
+    const next = [
+        ...remaining.slice(0, insertIdx),
+        ...moving,
+        ...remaining.slice(insertIdx),
+    ];
+    let changed = false;
+    for (let i = 0; i < currentIds.length; i++) {
+        if (next[i] !== currentIds[i]) {
+            changed = true;
+            break;
+        }
+    }
+    return changed ? next : null;
+}
+
 export type ParsedAddressInput =
     | {kind: "home"}
     | {kind: "workspace"}
