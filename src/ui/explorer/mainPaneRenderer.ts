@@ -722,7 +722,12 @@ function createEntryTitleNode(ctx: ExplorerContext, entry: ExplorerEntry, classN
                 ctx.focusShellSafely();
             }
         });
-        input.addEventListener("blur", () => commit(false));
+        input.addEventListener("blur", () => {
+            if (input.dataset.deInputMenuOpen === "1") {
+                return;
+            }
+            commit(false);
+        });
         queueMicrotask(() => {
             if (!input.isConnected) {
                 return;

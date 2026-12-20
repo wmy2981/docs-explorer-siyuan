@@ -288,12 +288,14 @@ export function createTrackedMenu(
     menuId: string,
     targetDoc?: Document | null,
     anchorEl?: HTMLElement | null,
+    onClosed?: () => void,
 ): Menu {
     closeAllTrackedMenus();
     let cleanupHover: (() => void) | null = null;
     let cleanupDismiss: (() => void) | null = null;
     let releaseMenuOpenClass: (() => void) | null = null;
     let handle: TrackedMenuHandle | null = null;
+    let closedNotified = false;
 
     const detachAll = (): void => {
         cleanupHover?.();
@@ -304,6 +306,10 @@ export function createTrackedMenu(
         releaseMenuOpenClass = null;
         if (handle) {
             activeTrackedMenus.delete(handle);
+        }
+        if (!closedNotified) {
+            closedNotified = true;
+            onClosed?.();
         }
     };
 

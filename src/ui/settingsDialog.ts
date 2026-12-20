@@ -20,6 +20,7 @@ import type {
     ViewMode,
 } from "../types";
 import {isNativeElectronWindowSupported} from "../utils/nativeWindow";
+import {bindInputContextMenu} from "./contextMenu/inputMenu";
 
 export type I18nMap = Record<string, string>;
 
@@ -592,6 +593,7 @@ export function openExplorerSettingsDialog(options: {
             input.step = "4";
             input.className = "b3-text-field de-setting-number";
             input.value = String(store.get().recentLimit);
+            bindInputContextMenu(input, {t});
             input.addEventListener("change", () => {
                 const raw = input.value.trim();
                 if (!raw) {

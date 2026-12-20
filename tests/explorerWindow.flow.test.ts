@@ -1628,4 +1628,121 @@ describe("ExplorerWindow user interaction flows", () => {
         ghost!.dispatchEvent(new Event("animationend"));
         expect(tabbarEl.querySelector(".de-tabbar__tab-ghost")).toBeNull();
     });
+
+    it("provides native-style context menus on search, address, and inline rename inputs", async () => {
+        createFakeBackend();
+        const clipboardStore = {text: "PastedText"};
+        const writeText = vi.fn(async (text: string) => {
+            clipboardStore.text = text;
+        });
+        const readText = vi.fn(async () => clipboardStore.text);
+        const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+        Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {writeText, readText},
+        });
+
+        try {
+            const {container, explorer} = await mountExplorer({mode: "dialog"});
+            activeExplorers.push(explorer);
+
+            const clickMenuItem = (label: string): void => {
+                const item = mockMenus[0].items.find((entry) => entry.label === label);
+                expect(item).toBeDefined();
+                item!.click?.(document.createElement("button"), new MouseEvent("click"));
+            };
+
+            // 1) 搜索框右键菜单：全选、复制、粘贴、剪切、删除
+            const searchInput = container.querySelector<HTMLInputElement>(".de-search__input")!;
+            searchInput.value = "Hello World";
+            searchInput.focus();
+            searchInput.setSelectionRange(0, 5);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            expect(mockMenus).toHaveLength(1);
+            const searchLabels = mockMenus[0].items.map((item) => item.label);
+            expect(searchLabels).toEqual(
+                expect.arrayContaining([en.undo, en.redo, en.cut, en.copy, en.paste, en.delete, en.selectAll]),
+            );
+
+            // 点击复制 -> 写入选中的 "Hello"
+            clickMenuItem(en.copy);
+            await flushAsync(20);
+            expect(writeText).toHaveBeenCalledWith("Hello");
+
+            // 点击剪切 -> 删除选中区并写入剪贴板
+            searchInput.setSelectionRange(0, 5);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            clickMenuItem(en.cut);
+            await flushAsync(20);
+            expect(searchInput.value).toBe(" World");
+
+            // 点击粘贴 -> 插入剪贴板文本
+            clipboardStore.text = "SiYuan";
+            searchInput.setSelectionRange(0, 0);
+            mockMenus.length = 0;
+            searchInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 20, clientY: 20}));
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(searchInput.value).toBe("SiYuan World");
+
+            // 清空搜索框并交还焦点给主容器
+            searchInput.value = "";
+            searchInput.dispatchEvent(new Event("input", {bubbles: true}));
+            searchInput.blur();
+            getShell(container).focus();
+            await flushAsync(40);
+
+            // 2) 地址栏输入框右键：失焦保护且可粘贴
+            dispatchKey(getShell(container), "l", {ctrlKey: true});
+            await flushAsync(10);
+            const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+            expect(addrInput).not.toBeNull();
+            addrInput.setSelectionRange(0, addrInput.value.length);
+            mockMenus.length = 0;
+            addrInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 25, clientY: 25}));
+            expect(mockMenus).toHaveLength(1);
+            expect(mockMenus[0].items.map((item) => item.label)).toContain(en.paste);
+            addrInput.dispatchEvent(new Event("blur"));
+            expect(container.querySelector(".de-address__input")).toBe(addrInput);
+            clipboardStore.text = "/Notes";
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(addrInput.value).toBe("/Notes");
+            dispatchKey(addrInput, "Escape");
+            await flushAsync(10);
+
+            // 3) 原地重命名输入框右键：弹出输入框菜单而非文档右键菜单，且失焦时不提前提交
+            const leafRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-leaf"]')!;
+            leafRow.click();
+            getShell(container).focus();
+            dispatchKey(getShell(container), "F2");
+            await flushAsync(10);
+            const renameInput = container.querySelector<HTMLInputElement>(".de-rename-input")!;
+            expect(renameInput).not.toBeNull();
+            renameInput.setSelectionRange(0, renameInput.value.length);
+            mockMenus.length = 0;
+            renameInput.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 30, clientY: 30}));
+            expect(mockMenus).toHaveLength(1);
+            expect(mockMenus[0].items.map((item) => item.label)).toContain(en.paste);
+            expect(mockMenus[0].items.map((item) => item.label)).not.toContain(en.openDoc);
+
+            // 打开菜单期间模拟 blur，重命名输入框必须保留在 DOM 中
+            renameInput.dispatchEvent(new Event("blur"));
+            expect(container.querySelector(".de-rename-input")).toBe(renameInput);
+
+            // 点击粘贴
+            clipboardStore.text = "RenamedViaMenu";
+            clickMenuItem(en.paste);
+            await flushAsync(20);
+            expect(renameInput.value).toBe("RenamedViaMenu");
+        } finally {
+            if (origClipboard) {
+                Object.defineProperty(navigator, "clipboard", origClipboard);
+            } else {
+                Reflect.deleteProperty(navigator, "clipboard");
+            }
+        }
+    });
 });

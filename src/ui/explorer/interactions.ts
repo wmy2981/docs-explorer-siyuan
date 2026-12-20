@@ -2,7 +2,7 @@ import {showMessage} from "siyuan";
 import {computeRangeSelection, getEntrySelectionKey, isInvalidMoveTarget} from "../../state/explorerLogic";
 import {clampPaneWidth} from "../../state/touchLogic";
 import type {ExplorerEntry, ExplorerTabState} from "../../types";
-import {showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
+import {bindInputContextMenu, isTextEditableInput, showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {reopenClosedExplorerTab} from "./tabBarRenderer";
 
@@ -320,7 +320,13 @@ export function bindGlobalShortcuts(ctx: ExplorerContext): void {
     };
 
     ctx.shellEl.addEventListener("keydown", onKeyDown);
-    ctx.globalListeners.push(() => ctx.shellEl.removeEventListener("keydown", onKeyDown));
+    const unbindInputContextMenu = bindInputContextMenu(ctx.shellEl, {
+        t: (key) => ctx.t(key),
+    });
+    ctx.globalListeners.push(() => {
+        ctx.shellEl.removeEventListener("keydown", onKeyDown);
+        unbindInputContextMenu();
+    });
 }
 
 export function moveSelectionByDelta(ctx: ExplorerContext, delta: number, extend: boolean): void {
@@ -430,6 +436,9 @@ export function bindEntryInteractions(ctx: ExplorerContext, el: HTMLElement, ent
     });
 
     el.addEventListener("contextmenu", (ev) => {
+        if (isTextEditableInput(ev.target)) {
+            return;
+        }
         ev.preventDefault();
         ev.stopPropagation();
         const tab = ctx.getActiveTab();
@@ -576,6 +585,9 @@ export function resolveEntriesByIds(ctx: ExplorerContext, ids: string[]): Explor
 
 export function bindMainAreaInteractions(ctx: ExplorerContext, contentArea: HTMLElement, tab: ExplorerTabState): void {
     contentArea.addEventListener("contextmenu", (ev) => {
+        if (isTextEditableInput(ev.target)) {
+            return;
+        }
         ev.preventDefault();
         showBlankContextMenu(
             {x: ev.clientX, y: ev.clientY},

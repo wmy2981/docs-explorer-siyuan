@@ -3,6 +3,7 @@ import * as api from "../../api/siyuanApi";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {escapeHtml, formatTimestamp, normalizeDocPath} from "../../utils/format";
 import {logger} from "../../utils/logger";
+import {bindInputContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog} from "./notebookOperations";
 
@@ -198,6 +199,7 @@ export function openAddToDatabaseDialog(ctx: ExplorerContext, entries: ExplorerE
     });
 
     const inputEl = dialog.element.querySelector<HTMLInputElement>("#deDbSearchInput");
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
     const listEl = dialog.element.querySelector<HTMLElement>("#deDbList");
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deDbCancelBtn");
     const confirmBtn = dialog.element.querySelector<HTMLButtonElement>("#deDbConfirmBtn");

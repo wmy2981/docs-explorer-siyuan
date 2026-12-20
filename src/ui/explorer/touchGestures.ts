@@ -7,7 +7,7 @@ import {
     type TapRecord,
 } from "../../state/touchLogic";
 import type {ExplorerEntry} from "../../types";
-import {showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
+import {isTextEditableInput, showBlankContextMenu, showEntryContextMenu} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 
 export function bindTouchGestures(ctx: ExplorerContext): void {
@@ -165,6 +165,9 @@ export function bindTouchGestures(ctx: ExplorerContext): void {
     const onContextMenuCapture = (ev: MouseEvent): void => {
         const pointerType = (ev as MouseEvent & {pointerType?: string}).pointerType;
         if (pointerType === "mouse") {
+            return;
+        }
+        if (session === null && isTextEditableInput(ev.target)) {
             return;
         }
         if (

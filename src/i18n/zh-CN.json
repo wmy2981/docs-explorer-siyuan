@@ -111,6 +111,7 @@
   "viewMenu": "查看",
   "moreMenu": "更多",
   "undo": "撤销",
+  "redo": "重做",
   "undoWithAction": "撤销：${action}",
   "undoActionRename": "重命名“${name}”",
   "undoActionMove": "移动 ${count} 个文档",

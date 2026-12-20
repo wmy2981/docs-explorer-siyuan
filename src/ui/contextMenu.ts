@@ -20,4 +20,9 @@ export {
     showBlankContextMenu,
     showEntryContextMenu,
 } from "./contextMenu/menus";
+export {
+    bindInputContextMenu,
+    isTextEditableInput,
+    showInputContextMenu,
+} from "./contextMenu/inputMenu";
 export type {I18nMap} from "./settingsDialog";

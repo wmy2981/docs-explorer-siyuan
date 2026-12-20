@@ -483,6 +483,9 @@ export function renderNavBar(ctx: ExplorerContext): void {
             commitNavigation(input.value);
         });
         input.addEventListener("blur", () => {
+            if (input.dataset.deInputMenuOpen === "1") {
+                return;
+            }
             if (!canceled && !submitted && ctx.editingAddress) {
                 hideSuggestions();
                 ctx.editingAddress = false;

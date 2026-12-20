@@ -4,7 +4,7 @@ import {getEntrySelectionKey, isInvalidMoveTarget, pruneDescendantEntries} from 
 import {extractParentTargetId} from "../../state/undoManager";
 import type {ExplorerEntry, PinnedItem} from "../../types";
 import {formatFullHPath, normalizeDocPath, renderFileTreeIconElement} from "../../utils/format";
-import {closeAllTrackedMenus} from "../contextMenu";
+import {bindInputContextMenu, closeAllTrackedMenus} from "../contextMenu";
 import type {ExplorerContext} from "./context";
 import {openConfirmDialog, openSafeInputDialog} from "./notebookOperations";
 
@@ -587,6 +587,7 @@ export function openMoveTargetDialog(ctx: ExplorerContext, entries: ExplorerEntr
     });
 
     const filterInput = dialog.element.querySelector<HTMLInputElement>("#deMoveFilterInput");
+    bindInputContextMenu(dialog.element, {t: (key) => ctx.t(key)});
     const listEl = dialog.element.querySelector<HTMLElement>("#deMoveList");
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveCancelBtn");
     const confirmBtn = dialog.element.querySelector<HTMLButtonElement>("#deMoveConfirmBtn");

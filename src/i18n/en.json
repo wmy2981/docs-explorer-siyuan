@@ -111,6 +111,7 @@
   "viewMenu": "View",
   "moreMenu": "See more",
   "undo": "Undo",
+  "redo": "Redo",
   "undoWithAction": "Undo: ${action}",
   "undoActionRename": "Rename \"${name}\"",
   "undoActionMove": "Move ${count} document(s)",
