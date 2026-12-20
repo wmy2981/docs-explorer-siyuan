@@ -35,12 +35,17 @@
     }
 
     &__icon {
-        display: block;
-        width: 14px;
-        height: 14px;
-        fill: currentColor;
+        width: 16px;
+        height: 16px;
+        font-size: 14px;
+        line-height: 16px;
         color: var(--b3-theme-on-surface);
         flex-shrink: 0;
+
+        .de-item-icon__svg {
+            width: 14px;
+            height: 14px;
+        }
     }
 
     &__actions {

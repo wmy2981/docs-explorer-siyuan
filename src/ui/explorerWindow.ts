@@ -803,6 +803,11 @@ export class ExplorerWindow implements ExplorerContext {
                         return;
                     }
                     tab.entries = res.entries;
+                    for (const item of res.entries) {
+                        if (item.kind === "doc") {
+                            this.docIconCache.set(item.id, item.icon || "");
+                        }
+                    }
                 }
             } else if (loc.kind === "doc") {
                 tab.homeData = null;

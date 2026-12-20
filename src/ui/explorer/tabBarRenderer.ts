@@ -2,7 +2,13 @@ import {showMessage} from "siyuan";
 import * as api from "../../api/siyuanApi";
 import {getLocationIcon, getLocationLabel} from "../../state/explorerLogic";
 import type {ExplorerLocation, ExplorerTabState} from "../../types";
-import {copyPlainText, createSvgIcon, escapeHtml, renderFileTreeIconElement} from "../../utils/format";
+import {
+    copyPlainText,
+    createSvgIcon,
+    escapeHtml,
+    renderFileTreeIconElement,
+    type FileTreeDefaultIconKind,
+} from "../../utils/format";
 import {closeAllTrackedMenus, createTrackedMenu, SafeMenuBuilder} from "../contextMenu/helpers";
 import type {ExplorerContext} from "./context";
 
@@ -368,7 +374,7 @@ function openTabListMenu(ctx: ExplorerContext, anchor: HTMLElement): void {
         });
     }
 
-    hydrateMissingTabDocIcons(ctx, missingDocIds);
+    hydrateMissingDocIcons(ctx, missingDocIds);
     const rect = anchor.getBoundingClientRect();
     menu.open({
         x: rect.left,
@@ -407,7 +413,7 @@ function buildTabIconElement(ctx: ExplorerContext, tab: ExplorerTabState, missin
     return createSvgIcon(ctx.doc, getLocationIcon(loc), "de-tabbar__icon");
 }
 
-function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void {
+export function hydrateMissingDocIcons(ctx: ExplorerContext, docIds: string[]): void {
     const unique = [...new Set(docIds.filter((id) => !ctx.pendingDocIconIds.has(id) && !ctx.docIconCache.has(id)))];
     if (unique.length === 0) {
         return;
@@ -422,6 +428,7 @@ function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void
                 return;
             }
             let updated = false;
+            const updatedIds = new Set<string>();
             for (const id of unique) {
                 ctx.pendingDocIconIds.delete(id);
                 const nextIcon = icons.get(id) ?? "";
@@ -429,11 +436,32 @@ function hydrateMissingTabDocIcons(ctx: ExplorerContext, docIds: string[]): void
                     ctx.docIconCache.set(id, nextIcon);
                     if (nextIcon) {
                         updated = true;
+                        updatedIds.add(id);
                     }
                 }
             }
             if (updated) {
                 ctx.renderTabBar();
+                const activeTab = ctx.getActiveTab();
+                if (activeTab.location.kind === "doc" && updatedIds.has(activeTab.location.docId)) {
+                    const parentBar = ctx.mainEl.querySelector<HTMLElement>(".de-parent-bar");
+                    if (parentBar && parentBar.dataset.docId === activeTab.location.docId) {
+                        const existingIcon = parentBar.querySelector<HTMLElement>(".de-parent-bar__icon");
+                        if (existingIcon) {
+                            const defaultKind: FileTreeDefaultIconKind =
+                                activeTab.loaded && activeTab.entries.length === 0 ? "file" : "folder";
+                            existingIcon.replaceWith(
+                                renderFileTreeIconElement(
+                                    ctx.doc,
+                                    ctx.docIconCache.get(activeTab.location.docId),
+                                    defaultKind,
+                                    "de-parent-bar__icon",
+                                    activeTab.location.docId,
+                                ),
+                            );
+                        }
+                    }
+                }
             }
         })
         .catch(() => {
@@ -632,7 +660,7 @@ export function renderTabBar(ctx: ExplorerContext): void {
             },
             {passive: false},
         );
-        hydrateMissingTabDocIcons(ctx, missingDocIds);
+        hydrateMissingDocIcons(ctx, missingDocIds);
     } else {
         const titleLabel = ctx.doc.createElement("div");
         titleLabel.className = "de-tabbar__window-title";

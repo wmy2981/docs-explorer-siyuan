@@ -680,6 +680,51 @@ describe("ExplorerWindow user interaction flows", () => {
         }
     });
 
+    it("renders parent bar with real document icon and respects SiYuan default icon setting", async () => {
+        const win = window as unknown as {siyuan?: unknown};
+        const previousSiyuan = win.siyuan;
+        win.siyuan = {
+            config: {fileTree: {useSVGDefaultIcon: true}},
+            storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+        };
+        try {
+            createFakeBackend();
+            const {container, explorer} = await mountExplorer({mode: "dialog"});
+            activeExplorers.push(explorer);
+
+            // 1) 无自定义图标的父文档：开启 SVG 默认图标时回退到 #iconFileText
+            const folderRow = container.querySelector<HTMLElement>('.de-selectable[data-entry-id="d-folder"]')!;
+            folderRow.dispatchEvent(new MouseEvent("dblclick", {bubbles: true}));
+            await flushAsync(40);
+            const folderIconSvg = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(folderIconSvg).not.toBeNull();
+            expect(folderIconSvg!.innerHTML).toContain("#iconFileText");
+
+            // 2) 关闭「默认图标使用 SVG」：同位置回退到思源配置的 folder Emoji
+            win.siyuan = {
+                config: {fileTree: {useSVGDefaultIcon: false}},
+                storage: {"local-images": {file: "1f4c4", folder: "1f4c1", note: "1f4d4"}},
+            };
+            explorer.renderMainPane();
+            const folderIconEmoji = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(folderIconEmoji!.textContent).toContain("📁");
+            expect(folderIconEmoji!.innerHTML).not.toContain("#iconFileText");
+
+            // 3) 进入带有真实自定义图标的文档：优先展示真实图标
+            const shell = getShell(container);
+            dispatchKey(shell, "l", {ctrlKey: true});
+            const addrInput = container.querySelector<HTMLInputElement>(".de-address__input")!;
+            addrInput.value = "/Notes/Folder/ChildNote";
+            dispatchKey(addrInput, "Enter");
+            await flushAsync(40);
+            const childIcon = container.querySelector<HTMLElement>(".de-parent-bar__icon");
+            expect(childIcon).not.toBeNull();
+            expect(childIcon!.textContent).toContain("📝");
+        } finally {
+            win.siyuan = previousSiyuan;
+        }
+    });
+
     it("expands the collapsed doc tree dock before revealing and closes the dialog afterwards", async () => {
         const win = window as unknown as {siyuan?: unknown};
         const previousSiyuan = win.siyuan;

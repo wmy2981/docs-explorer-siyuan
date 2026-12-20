@@ -21,6 +21,7 @@ import {
     type FileTreeDefaultIconKind,
 } from "../../utils/format";
 import type {ExplorerContext} from "./context";
+import {hydrateMissingDocIcons} from "./tabBarRenderer";
 import {DEFAULT_DETAIL_COL_ORDER} from "./types";
 
 export function renderMainPane(ctx: ExplorerContext): void {
@@ -50,10 +51,18 @@ export function renderMainPane(ctx: ExplorerContext): void {
         ctx.lastParentBarDocId = loc.docId;
         const parentBar = ctx.doc.createElement("div");
         parentBar.className = `de-parent-bar${parentEntering ? " de-parent-bar--enter" : ""}`;
+        parentBar.dataset.docId = loc.docId;
 
         const info = ctx.doc.createElement("div");
         info.className = "de-parent-bar__info";
-        info.appendChild(createSvgIcon(ctx.doc, "iconFileText", "de-parent-bar__icon"));
+        if (!ctx.docIconCache.has(loc.docId) && !ctx.pendingDocIconIds.has(loc.docId)) {
+            hydrateMissingDocIcons(ctx, [loc.docId]);
+        }
+        const parentIcon = ctx.docIconCache.get(loc.docId);
+        const defaultKind: FileTreeDefaultIconKind = tab.loaded && tab.entries.length === 0 ? "file" : "folder";
+        info.appendChild(
+            renderFileTreeIconElement(ctx.doc, parentIcon, defaultKind, "de-parent-bar__icon", loc.docId),
+        );
         const title = ctx.doc.createElement("span");
         title.textContent = loc.docName;
         info.appendChild(title);
