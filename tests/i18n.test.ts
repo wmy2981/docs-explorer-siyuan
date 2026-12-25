@@ -2,8 +2,14 @@ import {readdirSync, readFileSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {describe, expect, it} from "vitest";
 
-const en = JSON.parse(readFileSync(resolve("src/i18n/en.json"), "utf8")) as Record<string, string>;
-const zhCN = JSON.parse(readFileSync(resolve("src/i18n/zh-CN.json"), "utf8")) as Record<string, string>;
+const loadLocale = (name: string): Record<string, string> =>
+    JSON.parse(readFileSync(resolve(`src/i18n/${name}.json`), "utf8")) as Record<string, string>;
+
+const en = loadLocale("en");
+const locales: Record<string, Record<string, string>> = {
+    "zh-CN": loadLocale("zh-CN"),
+    "zh-TW": loadLocale("zh-TW"),
+};
 
 function extractPlaceholders(value: string): string[] {
     const matches = value.match(/\$\{([a-zA-Z0-9_]+)\}/g) ?? [];
@@ -11,22 +17,23 @@ function extractPlaceholders(value: string): string[] {
 }
 
 describe("i18n locale parity", () => {
-    it("keeps identical sorted key sets between en.json and zh-CN.json", () => {
+    it.each(Object.keys(locales))("keeps identical sorted key sets between en.json and %s.json", (name) => {
         const enKeys = Object.keys(en).sort();
-        const zhKeys = Object.keys(zhCN).sort();
-        expect(enKeys).toEqual(zhKeys);
+        const localeKeys = Object.keys(locales[name]).sort();
+        expect(enKeys).toEqual(localeKeys);
         expect(enKeys.length).toBeGreaterThan(200);
     });
 
-    it("ensures every translation entry is non-empty and preserves matching placeholders", () => {
+    it.each(Object.keys(locales))("ensures every %s translation is non-empty and preserves matching placeholders", (name) => {
+        const locale = locales[name];
         for (const [key, enValue] of Object.entries(en)) {
-            const zhValue = zhCN[key];
+            const localeValue = locale[key];
             expect(typeof enValue).toBe("string");
-            expect(typeof zhValue).toBe("string");
+            expect(typeof localeValue).toBe("string");
             expect(enValue.trim().length, `empty en key: ${key}`).toBeGreaterThan(0);
-            expect(zhValue.trim().length, `empty zh-CN key: ${key}`).toBeGreaterThan(0);
+            expect(localeValue.trim().length, `empty ${name} key: ${key}`).toBeGreaterThan(0);
             expect(
-                extractPlaceholders(zhValue),
+                extractPlaceholders(localeValue),
                 `placeholder mismatch on key: ${key}`,
             ).toEqual(extractPlaceholders(enValue));
         }

@@ -15,15 +15,18 @@
   "disabledInPublish": true,
   "displayName": {
     "default": "Docs Explorer",
-    "zh-CN": "文档资源管理器"
+    "zh-CN": "文档资源管理器",
+    "zh-TW": "文件資源管理器"
   },
   "description": {
     "default": "Manage SiYuan notebooks and documents in a Windows 11 Explorer-style window with native SiYuan UI.",
-    "zh-CN": "以 Windows 11 资源管理器布局管理思源笔记本与文档，支持多标签、多种视图、详情预览与快捷文件操作。"
+    "zh-CN": "以 Windows 11 资源管理器布局管理思源笔记本与文档，支持多标签、多种视图、详情预览与快捷文件操作。",
+    "zh-TW": "以 Windows 11 檔案總管版面管理思源筆記本與文件，支援多頁籤、多種檢視、詳細資料預覽與快速檔案操作。"
   },
   "readme": {
     "default": "README.md",
-    "zh-CN": "README.zh-CN.md"
+    "zh-CN": "README.zh-CN.md",
+    "zh-TW": "README.zh-TW.md"
   },
   "icon": "icon.png",
   "preview": "preview.png",
@@ -40,6 +43,9 @@
     "资源管理器",
     "文档管理",
     "文档树",
-    "文件管理器"
+    "文件管理器",
+    "檔案總管",
+    "文件資源管理器",
+    "文件管理"
   ]
 }
