@@ -220,8 +220,7 @@
 }
 
 .de-shell .b3-button,
-.de-dialog-action .b3-button,
-.de-setting-btn {
+.de-dialog-action .b3-button {
     box-shadow: none;
 
     &:focus:not(:focus-visible):not(:hover) {

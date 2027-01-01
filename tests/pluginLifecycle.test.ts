@@ -145,10 +145,11 @@ describe("DocsExplorerPlugin lifecycle & host integration", () => {
         const lsCalls = vi.mocked(fetchSyncPost).mock.calls.filter(([ep]) => ep === "/api/notebook/lsNotebooks");
         expect(lsCalls).toHaveLength(1);
 
-        // openSetting mounts Setting dialog
+        // openSetting mounts SettingsPanel inside Setting dialog
         plugin.openSetting();
         expect(mockSettings).toHaveLength(1);
-        expect(mockSettings[0].items.length).toBeGreaterThanOrEqual(20);
+        expect(mockSettings[0].dialog?.element.querySelector(".siyuan-settings-panel")).not.toBeNull();
+        expect(mockSettings[0].dialog?.element.querySelectorAll("[data-psp-tab]").length).toBe(5);
 
         // uninstall preserves user settings on disk
         await plugin.onunload();

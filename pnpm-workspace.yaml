@@ -2,3 +2,5 @@ allowBuilds:
   "@parcel/watcher": true
   esbuild: true
   sharp: true
+minimumReleaseAgeExclude:
+  - "@wmy2981/plugin-settings-panel-siyuan@0.2.0"
