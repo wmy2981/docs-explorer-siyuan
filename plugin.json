@@ -13,6 +13,7 @@
     "browser-desktop"
   ],
   "disabledInPublish": true,
+  "settingsWindow": true,
   "displayName": {
     "default": "Docs Explorer",
     "zh-CN": "文档资源管理器",

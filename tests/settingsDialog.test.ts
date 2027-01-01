@@ -1,21 +1,31 @@
 // @vitest-environment happy-dom
-import {beforeEach, describe, expect, it, vi} from "vitest";
-import {Plugin} from "siyuan";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
+import {Plugin, confirm} from "siyuan";
 import en from "../src/i18n/en.json";
-import {DEFAULT_DOC_OPEN_MODES, SettingsStore, type SettingsHost} from "../src/state/settings";
-import {formatI18n, openDocOpenModesDialog, openExplorerSettingsDialog} from "../src/ui/settingsDialog";
+import zhCN from "../src/i18n/zh-CN.json";
+import {
+    DEFAULT_DOC_OPEN_MODES,
+    SETTINGS_STORAGE_KEY,
+    SettingsStore,
+    type SettingsHost,
+} from "../src/state/settings";
+import {
+    createExplorerSettingsPanel,
+    formatI18n,
+    type SettingsPanelHandle,
+} from "../src/ui/settingsDialog";
 import {mockDialogs, mockSettings, resetAllSiyuanMocks} from "./mocks/siyuan";
 
-async function flushMicrotasks(): Promise<void> {
+async function flushMicrotasks(ms = 20): Promise<void> {
     await Promise.resolve();
     await Promise.resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function createMemorySettingsStore(options?: {
     failSave?: boolean;
     onSaveFailed?: (err: Error) => void;
-}): SettingsStore {
+}): {store: SettingsStore; disk: Map<string, unknown>} {
     const disk = new Map<string, unknown>();
     const host: SettingsHost = {
         data: {},
@@ -29,15 +39,43 @@ function createMemorySettingsStore(options?: {
             disk.set(key, content);
             return {code: 0};
         },
+        async removeData(key) {
+            disk.delete(key);
+            return {code: 0};
+        },
         onSaveFailed: options?.onSaveFailed,
     };
-    return new SettingsStore(host);
+    return {store: new SettingsStore(host), disk};
 }
 
-describe("settingsDialog", () => {
+function createTestPlugin(locale: Record<string, string> = en): Plugin {
+    const plugin = new (class extends Plugin {})({} as never);
+    const auxDisk = new Map<string, unknown>();
+    plugin.i18n = {...locale};
+    plugin.loadData = vi.fn(async (key: string) => auxDisk.get(key) ?? null);
+    plugin.saveData = vi.fn(async (key: string, value: unknown) => {
+        auxDisk.set(key, value);
+        return {code: 0, msg: "", data: null};
+    });
+    plugin.removeData = vi.fn(async (key: string) => {
+        auxDisk.delete(key);
+        return {code: 0, msg: "", data: null};
+    });
+    return plugin;
+}
+
+describe("settingsDialog (SettingsPanel integration)", () => {
+    const handles: SettingsPanelHandle[] = [];
+
     beforeEach(() => {
         document.body.innerHTML = "";
         resetAllSiyuanMocks();
+    });
+
+    afterEach(() => {
+        while (handles.length > 0) {
+            handles.pop()?.dispose();
+        }
     });
 
     it("formats i18n templates with variable substitution and safe empty fallbacks", () => {
@@ -46,8 +84,8 @@ describe("settingsDialog", () => {
         expect(formatI18n("Plain template")).toBe("Plain template");
     });
 
-    it("persists select, checkbox, and clamped recentLimit updates and guards reset button while pending", async () => {
-        const store = createMemorySettingsStore();
+    it("renders 5 categorized tabs, persists select/switch/number updates, and runs reset session action", async () => {
+        const {store} = createMemorySettingsStore();
         await store.load();
         const onChanged = vi.fn();
 
@@ -59,99 +97,109 @@ describe("settingsDialog", () => {
                 }),
         );
 
-        const plugin = new (class extends Plugin {})({} as never);
-        openExplorerSettingsDialog({
+        const plugin = createTestPlugin(en);
+        const handle = createExplorerSettingsPanel({
             plugin,
             store,
             i18n: en,
             onChanged,
             onResetSession,
+            nativeWindowSupported: true,
+            openWindowSupported: true,
         });
+        handles.push(handle);
+        handle.open();
 
         expect(mockSettings).toHaveLength(1);
-        const setting = mockSettings[0];
-        expect(setting.open).toHaveBeenCalledWith(plugin.displayName);
-        expect(setting.items).toHaveLength(22);
+        const dialogEl = mockSettings[0].dialog!.element;
+        const panelRoot = dialogEl.querySelector(".siyuan-settings-panel");
+        expect(panelRoot?.classList.contains("siyuan-settings-panel--no-select")).toBe(true);
+        const tabButtons = dialogEl.querySelectorAll<HTMLElement>("[data-psp-tab]");
+        expect(tabButtons).toHaveLength(5);
 
-        const containerSelect = setting.items.find((i) => i.title === en.settingDefaultContainerTitle)
-            ?.actionElement as HTMLSelectElement;
+        // Select update in general tab
+        const containerSelect = dialogEl.querySelector<HTMLSelectElement>(
+            '[data-psp-row="entry::defaultContainer"] select',
+        )!;
         expect(containerSelect).toBeInstanceOf(HTMLSelectElement);
         containerSelect.value = "dialog";
-        containerSelect.dispatchEvent(new Event("change"));
+        containerSelect.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
         expect(store.get().defaultContainer).toBe("dialog");
         expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({defaultContainer: "dialog"}));
 
-        const compactToggle = setting.items.find((i) => i.title === en.settingCompactModeTitle)
-            ?.actionElement as HTMLInputElement;
+        // Switch update in view tab
+        const compactToggle = dialogEl.querySelector<HTMLInputElement>(
+            'input[data-psp-switch="view-appearance::compactMode"]',
+        )!;
         expect(compactToggle).toBeInstanceOf(HTMLInputElement);
         compactToggle.checked = true;
-        compactToggle.dispatchEvent(new Event("change"));
+        compactToggle.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
         expect(store.get().compactMode).toBe(true);
 
-        const recentInput = setting.items.find((i) => i.title === en.settingRecentLimitTitle)
-            ?.actionElement as HTMLInputElement;
+        // Number update (clamped to [8, 100])
+        const recentInput = dialogEl.querySelector<HTMLInputElement>(
+            'input[data-psp-number="view-appearance::recentLimit"]',
+        )!;
         expect(recentInput).toBeInstanceOf(HTMLInputElement);
         recentInput.value = "500";
-        recentInput.dispatchEvent(new Event("change"));
+        recentInput.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
         expect(store.get().recentLimit).toBe(100);
-        expect(recentInput.value).toBe("100");
 
         recentInput.value = "2";
-        recentInput.dispatchEvent(new Event("change"));
+        recentInput.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
         expect(store.get().recentLimit).toBe(8);
-        expect(recentInput.value).toBe("8");
 
-        const resetBtn = setting.items.find((i) => i.title === en.settingResetSessionTitle)
-            ?.actionElement as HTMLButtonElement;
+        // Reset session button guards concurrent clicks
+        const resetBtn = dialogEl.querySelector<HTMLButtonElement>(
+            'button[data-psp-button="session::resetSession"]',
+        )!;
         expect(resetBtn).toBeInstanceOf(HTMLButtonElement);
         resetBtn.click();
         expect(resetBtn.disabled).toBe(true);
-        // Second click while pending must be ignored
         resetBtn.click();
         expect(onResetSession).toHaveBeenCalledTimes(1);
 
         resolveReset();
         await flushMicrotasks();
         expect(resetBtn.disabled).toBe(false);
-        expect(onResetSession).toHaveBeenCalledTimes(1);
     });
 
-    it("rolls back store state and calls onChanged and onSaveFailed when persistence fails", async () => {
-        const onSaveFailed = vi.fn();
-        const store = createMemorySettingsStore({failSave: true, onSaveFailed});
+    it("rolls back controls and store state when persistence fails", async () => {
+        const {store} = createMemorySettingsStore({failSave: true});
         const onChanged = vi.fn();
 
-        openExplorerSettingsDialog({
-            plugin: new (class extends Plugin {})({} as never),
+        const handle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
             store,
             i18n: en,
             onChanged,
         });
+        handles.push(handle);
+        handle.open();
 
-        const setting = mockSettings[0];
-        expect(setting.items).toHaveLength(21);
-
-        const containerSelect = setting.items.find((i) => i.title === en.settingDefaultContainerTitle)
-            ?.actionElement as HTMLSelectElement;
+        const dialogEl = mockSettings[0].dialog!.element;
+        const containerSelect = dialogEl.querySelector<HTMLSelectElement>(
+            '[data-psp-row="entry::defaultContainer"] select',
+        )!;
         const previousContainer = store.get().defaultContainer;
         containerSelect.value = "dialog";
-        containerSelect.dispatchEvent(new Event("change"));
+        containerSelect.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
 
         expect(store.get().defaultContainer).toBe(previousContainer);
         expect(containerSelect.value).toBe(previousContainer);
-        expect(onSaveFailed).toHaveBeenCalledTimes(1);
-        expect(onChanged).toHaveBeenLastCalledWith(expect.objectContaining({defaultContainer: previousContainer}));
+        expect(onChanged).not.toHaveBeenCalled();
 
-        const showHiddenToggle = setting.items.find((i) => i.title === en.settingShowHiddenTitle)
-            ?.actionElement as HTMLInputElement;
+        const showHiddenToggle = dialogEl.querySelector<HTMLInputElement>(
+            'input[data-psp-switch="view-appearance::showHiddenDocs"]',
+        )!;
         const previousHidden = store.get().showHiddenDocs;
         showHiddenToggle.checked = !previousHidden;
-        showHiddenToggle.dispatchEvent(new Event("change"));
+        showHiddenToggle.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
 
         expect(store.get().showHiddenDocs).toBe(previousHidden);
@@ -159,141 +207,166 @@ describe("settingsDialog", () => {
     });
 
     it("shows the independent window option only when supported or already selected", async () => {
-        const store = createMemorySettingsStore();
+        const {store} = createMemorySettingsStore();
         await store.load();
-        const plugin = new (class extends Plugin {})({} as never);
 
-        openExplorerSettingsDialog({
-            plugin,
+        const browserHandle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
             store,
             i18n: en,
-            onChanged: vi.fn(),
             nativeWindowSupported: false,
         });
-        const hiddenSelect = mockSettings[0].items.find((i) => i.title === en.settingDefaultContainerTitle)
-            ?.actionElement as HTMLSelectElement;
+        handles.push(browserHandle);
+        browserHandle.open();
+        const hiddenSelect = mockSettings[0].dialog!.element.querySelector<HTMLSelectElement>(
+            '[data-psp-row="entry::defaultContainer"] select',
+        )!;
         expect(Array.from(hiddenSelect.options).map((o) => o.value)).toEqual(["tab", "dialog"]);
+        browserHandle.close();
 
-        openExplorerSettingsDialog({
-            plugin,
+        const desktopHandle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
             store,
             i18n: en,
-            onChanged: vi.fn(),
             nativeWindowSupported: true,
         });
-        const fullSelect = mockSettings[1].items.find((i) => i.title === en.settingDefaultContainerTitle)
-            ?.actionElement as HTMLSelectElement;
+        handles.push(desktopHandle);
+        desktopHandle.open();
+        const fullSelect = mockSettings[1].dialog!.element.querySelector<HTMLSelectElement>(
+            '[data-psp-row="entry::defaultContainer"] select',
+        )!;
         expect(Array.from(fullSelect.options).map((o) => o.value)).toEqual(["tab", "dialog", "window"]);
         fullSelect.value = "window";
-        fullSelect.dispatchEvent(new Event("change"));
+        fullSelect.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
         expect(store.get().defaultContainer).toBe("window");
     });
 
-    it("opens doc open modes sub-dialog, supports reset/cancel/save, and preserves desktop new-window in browser", async () => {
-        const store = createMemorySettingsStore();
+    it("renders custom document open modes cards matching legacy layout, supports reset, and preserves desktop new-window in browser", async () => {
+        const {store} = createMemorySettingsStore();
         await store.load();
         const onChanged = vi.fn();
-        const plugin = new (class extends Plugin {})({} as never);
 
-        openExplorerSettingsDialog({
-            plugin,
+        const desktopHandle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
             store,
             i18n: en,
             onChanged,
             openWindowSupported: true,
         });
+        handles.push(desktopHandle);
+        desktopHandle.open();
 
-        const configBtn = mockSettings[0].items.find((i) => i.title === en.settingDocOpenModesTitle)
-            ?.actionElement as HTMLButtonElement;
-        expect(configBtn).toBeInstanceOf(HTMLButtonElement);
-        expect(configBtn.textContent).toBe(en.settingDocOpenModesBtn);
-
-        // 点击主设置页配置按钮打开子设置窗口
-        configBtn.click();
-        expect(mockDialogs).toHaveLength(1);
-        const dialog = mockDialogs[0];
-        expect(dialog.options.title).toBe(en.settingDocOpenModesDialogTitle);
-
-        const tabPrimary = dialog.element.querySelector<HTMLSelectElement>(
+        const dialogEl = mockSettings[0].dialog!.element;
+        expect(dialogEl.querySelectorAll(".de-open-modes-group")).toHaveLength(3);
+        const tabPrimary = dialogEl.querySelector<HTMLSelectElement>(
             'select[data-container="tab"][data-slot="primary"]',
         )!;
-        const tabSecondary = dialog.element.querySelector<HTMLSelectElement>(
+        const tabSecondary = dialogEl.querySelector<HTMLSelectElement>(
             'select[data-container="tab"][data-slot="secondary"]',
         )!;
-        const dialogPrimary = dialog.element.querySelector<HTMLSelectElement>(
-            'select[data-container="dialog"][data-slot="primary"]',
-        )!;
-        expect(tabPrimary.value).toBe("new-tab");
-        expect(tabSecondary.value).toBe("split-right");
-        expect(Array.from(tabPrimary.options).map((o) => o.value)).toEqual([
-            "new-tab",
-            "current-tab",
-            "split-right",
-            "split-bottom",
-            "new-window",
-            "preview",
-        ]);
-
-        // 修改为相同项后点恢复默认，不应立即保存
-        tabPrimary.value = "current-tab";
-        tabSecondary.value = "current-tab";
-        dialogPrimary.value = "preview";
-        const resetBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="reset"]')!;
-        resetBtn.click();
         expect(tabPrimary.value).toBe(DEFAULT_DOC_OPEN_MODES.tab.primary);
         expect(tabSecondary.value).toBe(DEFAULT_DOC_OPEN_MODES.tab.secondary);
-        expect(dialogPrimary.value).toBe(DEFAULT_DOC_OPEN_MODES.dialog.primary);
-        expect(onChanged).not.toHaveBeenCalled();
 
-        // 修改后点取消不落盘
         tabPrimary.value = "current-tab";
-        dialog.element.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
-        expect(dialog.destroy).toHaveBeenCalledTimes(1);
-        expect(store.get().docOpenModes.tab.primary).toBe("new-tab");
-
-        // 重新打开并保存
-        configBtn.click();
-        const secondDialog = mockDialogs[1];
-        const tabPrimary2 = secondDialog.element.querySelector<HTMLSelectElement>(
-            'select[data-container="tab"][data-slot="primary"]',
-        )!;
-        const tabSecondary2 = secondDialog.element.querySelector<HTMLSelectElement>(
-            'select[data-container="tab"][data-slot="secondary"]',
-        )!;
-        tabPrimary2.value = "current-tab";
-        tabSecondary2.value = "current-tab";
-        secondDialog.element.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
+        tabPrimary.dispatchEvent(new Event("change", {bubbles: true}));
         await flushMicrotasks();
+        expect(store.get().docOpenModes.tab.primary).toBe("current-tab");
 
-        expect(store.get().docOpenModes.tab).toEqual({primary: "current-tab", secondary: "current-tab"});
-        expect(onChanged).toHaveBeenCalledWith(
-            expect.objectContaining({
-                docOpenModes: expect.objectContaining({
-                    tab: {primary: "current-tab", secondary: "current-tab"},
-                }),
-            }),
-        );
-        expect(secondDialog.destroy).toHaveBeenCalledTimes(1);
+        // Inline reset restores defaults
+        const resetModesBtn = dialogEl.querySelector<HTMLButtonElement>(
+            '.de-open-modes-panel button[data-action="reset"]',
+        )!;
+        resetModesBtn.click();
+        await flushMicrotasks();
+        expect(store.get().docOpenModes).toEqual(DEFAULT_DOC_OPEN_MODES);
+        expect(tabPrimary.value).toBe(DEFAULT_DOC_OPEN_MODES.tab.primary);
+        desktopHandle.close();
 
-        // 浏览器端打开子设置窗口：显示提示且保留桌面端已保存的 new-window 值
-        const browserDialog = openDocOpenModesDialog({
+        // Browser mode shows fallback note & option label while preserving saved new-window value
+        const browserHandle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
             store,
             i18n: en,
-            onChanged,
             openWindowSupported: false,
         });
-        expect(browserDialog.element.querySelector(".de-open-modes-dialog__hint")?.textContent).toBe(
+        handles.push(browserHandle);
+        browserHandle.open();
+
+        const browserEl = mockSettings[1].dialog!.element;
+        expect(browserEl.querySelector(".de-open-modes-panel__hint")?.textContent).toBe(
             en.settingOpenWindowUnsupportedHint,
         );
-        const winPrimary = browserDialog.element.querySelector<HTMLSelectElement>(
+        const winPrimary = browserEl.querySelector<HTMLSelectElement>(
             'select[data-container="window"][data-slot="primary"]',
         )!;
         expect(winPrimary.value).toBe("new-window");
         const newWinOpt = Array.from(winPrimary.options).find((o) => o.value === "new-window")!;
         expect(newWinOpt.textContent).toContain(en.openInNewWindow);
-        browserDialog.element.querySelector<HTMLButtonElement>('[data-action="save"]')!.click();
-        await flushMicrotasks();
         expect(store.get().docOpenModes.window.primary).toBe("new-window");
+    });
+
+    it("supports cross-language search, JSON import (including legacy flat format), and reset all settings while keeping pinned items", async () => {
+        const {store, disk} = createMemorySettingsStore();
+        await store.load();
+        await store.update({
+            pinnedItems: [
+                {kind: "doc", id: "pin-1", notebookId: "nb1", notebookName: "NB", name: "Pin", path: "/pin-1.sy", hPath: "/Pin", icon: ""},
+            ],
+        });
+
+        const handle = createExplorerSettingsPanel({
+            plugin: createTestPlugin(en),
+            store,
+            i18n: en,
+        });
+        handles.push(handle);
+        handle.open();
+
+        const dialogEl = mockSettings[0].dialog!.element;
+
+        // Cross-language search: type Chinese keyword under English UI
+        const searchInput = dialogEl.querySelector<HTMLInputElement>("[data-psp-search]")!;
+        expect(searchInput).toBeInstanceOf(HTMLInputElement);
+        searchInput.value = zhCN.settingCompactModeTitle;
+        searchInput.dispatchEvent(new Event("input", {bubbles: true}));
+        await flushMicrotasks();
+        expect(dialogEl.querySelector(".siyuan-settings-panel")?.classList.contains("siyuan-settings-panel--search")).toBe(true);
+        searchInput.value = "";
+        searchInput.dispatchEvent(new Event("input", {bubbles: true}));
+
+        // Import legacy flat JSON via import dialog
+        const importBtn = dialogEl.querySelector<HTMLButtonElement>(
+            'button[data-psp-button="config-management::importSettings"]',
+        )!;
+        importBtn.click();
+        const importDialog = mockDialogs[mockDialogs.length - 1];
+        const textarea = importDialog.element.querySelector<HTMLTextAreaElement>(".de-settings-import__textarea")!;
+        textarea.value = JSON.stringify({
+            defaultContainer: "dialog",
+            compactMode: true,
+            recentLimit: 40,
+        });
+        importDialog.element.querySelector<HTMLButtonElement>('[data-action="confirm"]')!.click();
+        await flushMicrotasks();
+
+        expect(store.get().defaultContainer).toBe("dialog");
+        expect(store.get().compactMode).toBe(true);
+        expect(store.get().recentLimit).toBe(40);
+        expect(disk.has(SETTINGS_STORAGE_KEY)).toBe(true);
+
+        // Reset all settings via confirm dialog: clears user settings, keeps pinnedItems
+        vi.mocked(confirm).mockImplementation((_title, _text, cb) => {
+            cb?.({} as never);
+        });
+        const resetAllBtn = dialogEl.querySelector<HTMLButtonElement>(
+            'button[data-psp-button="config-management::resetAllSettings"]',
+        )!;
+        resetAllBtn.click();
+        await flushMicrotasks();
+
+        expect(store.get().defaultContainer).toBe("tab");
+        expect(store.get().compactMode).toBe(false);
+        expect(store.get().pinnedItems.map((p) => p.id)).toEqual(["pin-1"]);
     });
 });

@@ -1,5 +1,9 @@
 import "./index.scss";
 import {
+    registerSettingsWindowBridge,
+    unregisterSettingsWindowBridge,
+} from "@wmy2981/plugin-settings-panel-siyuan";
+import {
     Dialog,
     Plugin,
     getFrontend,
@@ -34,7 +38,11 @@ import type {
 } from "./types";
 import {bindMenuHoverCleanup, cleanupAllMenuHoverListeners} from "./ui/contextMenu";
 import {ExplorerWindow} from "./ui/explorerWindow";
-import {openExplorerSettingsDialog, type I18nMap, type SettingsDialogHandle} from "./ui/settingsDialog";
+import {
+    createExplorerSettingsPanel,
+    type I18nMap,
+    type SettingsPanelHandle,
+} from "./ui/settingsDialog";
 import {resolveAvailableIconId} from "./utils/format";
 import {logger} from "./utils/logger";
 import {
@@ -51,7 +59,8 @@ export default class DocsExplorerPlugin extends Plugin {
     private activeWindows = new Set<ExplorerWindow>();
     private tabWindows = new WeakMap<Custom, ExplorerWindow>();
     private activeDialog: Dialog | null = null;
-    private activeSettingsHandle: SettingsDialogHandle | null = null;
+    private settingsPanelHandle: SettingsPanelHandle | null = null;
+    private storeUnsubscribe: (() => void) | null = null;
     private currentTopBarPosition: TopBarPosition | null = null;
     private topBarEl: HTMLElement | null = null;
     private refreshTimer: number | null = null;
@@ -82,14 +91,21 @@ export default class DocsExplorerPlugin extends Plugin {
         this.initialDataReady = false;
         this.standaloneMounted = false;
 
+        registerSettingsWindowBridge();
         const i18n = this.i18n as I18nMap;
         this.store = new SettingsStore({
+            name: this.name,
             data: this.data as Record<string, unknown>,
             loadData: (storageName) => this.loadData(storageName),
             saveData: (storageName, content) => this.saveData(storageName, content),
+            removeData: (storageName) => this.removeData(storageName),
             onSaveFailed: () => {
                 showMessage(i18n.msgSaveSettingsFailed || "Failed to save settings", 4000, "error");
             },
+        });
+        this.storeUnsubscribe = this.store.subscribe((next) => {
+            this.applyGlobalSettings(next);
+            this.windowBridge?.post({type: "settings-updated"});
         });
         this.sessionStore = new SessionStore({
             data: this.data as Record<string, unknown>,
@@ -209,32 +225,23 @@ export default class DocsExplorerPlugin extends Plugin {
     }
 
     public openSetting(): void {
-        const i18n = this.i18n as I18nMap;
-        const openWindowSupported = this.isStandaloneHost || isOpenWindowSupported();
-        if (this.activeSettingsHandle) {
-            this.activeSettingsHandle.close();
-            this.activeSettingsHandle = null;
+        if (!this.settingsPanelHandle) {
+            const i18n = this.i18n as I18nMap;
+            const openWindowSupported = this.isStandaloneHost || isOpenWindowSupported();
+            this.settingsPanelHandle = createExplorerSettingsPanel({
+                plugin: this,
+                store: this.store,
+                i18n,
+                nativeWindowSupported: this.isStandaloneHost || Boolean(this.nativeWindowManager?.isSupported()),
+                openWindowSupported,
+                onResetSession: async () => {
+                    this.lastNativeWindowBounds = null;
+                    await this.sessionStore.clear();
+                    this.windowBridge?.post({type: "session-reset"});
+                },
+            });
         }
-        this.activeSettingsHandle = openExplorerSettingsDialog({
-            plugin: this,
-            store: this.store,
-            i18n,
-            nativeWindowSupported: this.isStandaloneHost || Boolean(this.nativeWindowManager?.isSupported()),
-            openWindowSupported,
-            onChanged: (next) => {
-                this.applyGlobalSettings(next);
-                this.windowBridge?.post({type: "settings-updated"});
-            },
-            onResetSession: async () => {
-                this.lastNativeWindowBounds = null;
-                await this.sessionStore.clear();
-                this.windowBridge?.post({type: "session-reset"});
-                showMessage(i18n.msgSessionReset || "Saved explorer state cleared", 2500);
-            },
-            onClosed: () => {
-                this.activeSettingsHandle = null;
-            },
-        });
+        this.settingsPanelHandle.open();
     }
 
     public async onDataChanged(): Promise<void> {
@@ -247,6 +254,7 @@ export default class DocsExplorerPlugin extends Plugin {
                 return;
             }
             this.applyGlobalSettings(next);
+            this.settingsPanelHandle?.sync();
         } catch (error) {
             logger.warn("onDataChanged reload failed:", error);
         }
@@ -254,6 +262,11 @@ export default class DocsExplorerPlugin extends Plugin {
 
     public async onunload(): Promise<void> {
         this.unloaded = true;
+        unregisterSettingsWindowBridge();
+        if (this.storeUnsubscribe) {
+            this.storeUnsubscribe();
+            this.storeUnsubscribe = null;
+        }
         if (this.refreshTimer !== null) {
             window.clearTimeout(this.refreshTimer);
             this.refreshTimer = null;
@@ -294,10 +307,11 @@ export default class DocsExplorerPlugin extends Plugin {
             this.nativeWindowManager.dispose();
             this.nativeWindowManager = null;
         }
-        if (this.activeSettingsHandle) {
-            this.activeSettingsHandle.close();
-            this.activeSettingsHandle = null;
+        if (this.settingsPanelHandle) {
+            this.settingsPanelHandle.dispose();
+            this.settingsPanelHandle = null;
         }
+        this.store?.dispose();
         if (this.activeDialog) {
             this.activeDialog.destroy();
             this.activeDialog = null;
@@ -721,7 +735,6 @@ export default class DocsExplorerPlugin extends Plugin {
         if (!this.isStandaloneHost) {
             this.registerTopBar(next.topBarPosition);
         }
-        this.activeSettingsHandle?.sync(next);
         for (const win of this.activeWindows) {
             win.applySettings(next);
         }

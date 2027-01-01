@@ -16,7 +16,7 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
   - **Command Bar**: New document / child document / daily note / notebook, cut, copy, paste, rename, open, copy SiYuan link, undo (`Ctrl+Z`), delete, sort & group menu, view layout switcher, more actions, and details pane toggle.
   - **Resizable Navigation Pane**: Home, Quick Access (user-pinned notebooks/docs), and This Workspace (all notebooks with lazy-loaded expandable document trees and drag-and-drop targets).
   - **8 View Modes, Grouping & Resizable Columns**: Extra large / Large / Medium / Small icons, List, Details (with clickable column sorting plus draggable and double-click auto-fit/reset column widths persisted across sessions), Tiles, and Content views, plus compact spacing and grouping by type or modified date (also supported on Home along with inline rename).
-  - **Customizable Document Opening**: Supports 6 open modes (New tab, Replace current tab, Split right, Split bottom, New window on desktop, and Preview). Configure primary and secondary open modes independently for Workspace Tab, Floating Window, and Independent Native Window modes via the dedicated settings sub-dialog (on browser-desktop, `New window` automatically falls back to `New tab` at runtime without overwriting saved desktop settings). Double-clicking a document with child documents enters its child list by default (configurable in settings).
+  - **Customizable Document Opening**: Supports 6 open modes (New tab, Replace current tab, Split right, Split bottom, New window on desktop, and Preview). Configure primary and secondary open modes independently for Workspace Tab, Floating Window, and Independent Native Window modes inside the collapsible settings group (on browser-desktop, `New window` automatically falls back to `New tab` at runtime without overwriting saved desktop settings). Double-clicking a document with child documents enters its child list by default (configurable in settings).
   - **Details & Preview Pane**: Collapsible and resizable right pane displaying document properties, tags, reference count, and a read-only Markdown summary preview.
   - **Home View**: Three collapsible sections — Quick Access (pinned items), Favorites (synced from SiYuan bookmarks), and Recent Documents.
 - **Productivity, Touch Support & Context Menus**:
@@ -52,10 +52,13 @@ A Windows 11 Explorer-style document manager plugin for [SiYuan Note](https://b3
 
 ## Settings
 
-- **Container & Top Bar**: Default window mode (Workspace Tab / Floating Window / Independent Window on Desktop), Top bar icon position (Left default / Right plugins area), Default start location (Home / This Workspace).
-- **Session & Panes**: Remember last full state (with one-click reset), Show built-in Win11 tab bar, Show navigation pane, Show details pane by default, Show bottom status bar, Show inline row quick actions.
-- **Interaction & Search**: Double-click behavior on parent documents, Document open modes (dedicated sub-dialog for primary/secondary modes per window container), Close floating window after opening doc, Default search scope (recursive or local filter).
-- **Default Listing**: Default view layout, Compact view, Default sort field & direction, Default grouping, Show parent docs before leaf docs, Show hidden documents, and Home recent items limit (8–100).
+Organized into categorized tabs with cross-language search (`en`, `zh-CN`, `zh-TW`), collapsible groups, and support for SiYuan's standalone settings window (SiYuan 3.8.7+):
+
+- **General & Startup**: Default window mode (Workspace Tab / Floating Window / Independent Window on Desktop), Top bar icon position (Left default / Right plugins area), Default start location (Home / This Workspace), and Remember last full state (with one-click reset).
+- **Layout**: Show built-in Win11 tab bar, Show navigation pane, Show details pane by default, Show bottom status bar, Show inline row quick actions.
+- **Interaction & Open**: Double-click behavior on parent documents, Close floating window after opening doc, Default search scope (recursive or local filter), and inline collapsible Document open modes (primary/secondary per window container with one-click reset).
+- **View & Sorting**: Default view layout, Compact view, Show hidden documents, Home recent items limit (8–100), Default sort field & direction, Default grouping, and Show parent docs before leaf docs.
+- **Data & Management**: Export settings JSON, Import settings JSON (compatible with legacy flat `settings.json`), and Reset all settings to defaults (without affecting pinned items, pane/column widths, or saved sessions).
 
 ## Limitations
 

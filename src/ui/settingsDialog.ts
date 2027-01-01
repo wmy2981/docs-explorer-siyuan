@@ -1,24 +1,28 @@
-import {Dialog, Setting, type Plugin} from "siyuan";
+import {
+    SettingsPanel,
+    type CustomFieldHandle,
+    type CustomFieldRenderContext,
+    type PanelActionContext,
+} from "@wmy2981/plugin-settings-panel-siyuan";
+import type {Plugin} from "siyuan";
+import enLocale from "../i18n/en.json";
+import zhCNLocale from "../i18n/zh-CN.json";
+import zhTWLocale from "../i18n/zh-TW.json";
 import {isOpenWindowSupported} from "../plugin/hostHelpers";
 import {
     DEFAULT_DOC_OPEN_MODES,
     DOC_OPEN_MODES,
+    SETTINGS_CATEGORIES,
+    buildSettingsItems,
+    cloneDocOpenModes,
     getDocOpenModeMeta,
+    normalizeDocOpenModes,
+    normalizeImportedSettingsPayload,
+    settingsPanelLogger,
     type SettingsStore,
 } from "../state/settings";
-import type {
-    DocOpenMode,
-    DocOpenModesByContainer,
-    DoubleClickMode,
-    GroupBy,
-    OpenContainerMode,
-    PluginSettings,
-    SortField,
-    SortOrder,
-    StartLocationMode,
-    TopBarPosition,
-    ViewMode,
-} from "../types";
+import type {DocOpenMode, DocOpenModesByContainer, OpenContainerMode, PluginSettings} from "../types";
+import {copyPlainText} from "../utils/format";
 import {isNativeElectronWindowSupported} from "../utils/nativeWindow";
 import {bindInputContextMenu} from "./contextMenu/inputMenu";
 
@@ -34,611 +38,563 @@ export function formatI18n(template: string, vars?: Record<string, string | numb
     });
 }
 
-function detectOpenWindowSupported(): boolean {
-    return isOpenWindowSupported();
-}
-
 const CONTAINER_GROUPS: ReadonlyArray<{mode: OpenContainerMode; titleKey: string}> = [
     {mode: "tab", titleKey: "settingContainerTab"},
     {mode: "dialog", titleKey: "settingContainerDialog"},
     {mode: "window", titleKey: "settingContainerWindow"},
 ];
 
-/** 打开按插件窗口形态配置第一/第二文档打开方式的独立子设置窗口。 */
-export function openDocOpenModesDialog(options: {
+const PANEL_CUSTOM_CSS = `
+.de-open-modes-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+}
+.de-open-modes-panel__hint {
+    padding: 8px 12px;
+    border-radius: var(--b3-border-radius);
+    background-color: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.de-open-modes-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    background-color: var(--b3-theme-surface);
+}
+.de-open-modes-group__title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--b3-theme-on-background);
+}
+.de-open-modes-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+}
+.de-open-modes-row__label {
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+    flex-shrink: 0;
+}
+.b3-select.de-open-modes-select {
+    width: 240px;
+    max-width: 100%;
+    padding-right: 28px;
+}
+.de-open-modes-panel__footer {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 2px;
+}
+.de-settings-import {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.de-settings-import__hint {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+.de-settings-import__textarea {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+}
+.de-settings-import__action {
+    align-items: center;
+}
+.de-settings-import__file {
+    display: none;
+}
+`;
+
+/** 汇集三语中与文档打开方式自绘卡片相关的检索关键词，支持跨语言搜索。 */
+function buildDocOpenModesSearchText(): string {
+    const keys = [
+        "settingContainerTab",
+        "settingContainerDialog",
+        "settingContainerWindow",
+        "settingPrimaryOpenMode",
+        "settingSecondaryOpenMode",
+        "settingDocOpenModesReset",
+        ...DOC_OPEN_MODES.map((mode) => getDocOpenModeMeta(mode).labelKey),
+    ];
+    const locales: readonly Record<string, string>[] = [enLocale, zhCNLocale, zhTWLocale];
+    const terms = new Set<string>();
+    for (const locale of locales) {
+        for (const key of keys) {
+            const value = locale[key];
+            if (value) {
+                terms.add(value);
+            }
+        }
+    }
+    return [...terms].join(" ");
+}
+
+/** 自绘「文档打开方式」三卡片分组布局，风格与旧版独立子弹窗保持一致。 */
+function renderDocOpenModesCustomField(
+    initialCtx: CustomFieldRenderContext,
+    options: {
+        openWindowSupported: boolean;
+        t: (key: string) => string;
+    },
+): CustomFieldHandle {
+    const {openWindowSupported, t} = options;
+    const doc = initialCtx.ownerDocument;
+    let latestCtx = initialCtx;
+
+    const root = doc.createElement("div");
+    root.className = "de-open-modes-panel";
+
+    if (!openWindowSupported) {
+        const hint = doc.createElement("div");
+        hint.className = "de-open-modes-panel__hint";
+        hint.textContent = t("settingOpenWindowUnsupportedHint");
+        root.appendChild(hint);
+    }
+
+    const selects: Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}> =
+        {} as Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}>;
+    const cleanups: Array<() => void> = [];
+
+    const readModesFromSelects = (): DocOpenModesByContainer => ({
+        tab: {
+            primary: (selects.tab.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.primary,
+            secondary: (selects.tab.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.secondary,
+        },
+        dialog: {
+            primary: (selects.dialog.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.primary,
+            secondary: (selects.dialog.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.secondary,
+        },
+        window: {
+            primary: (selects.window.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.primary,
+            secondary: (selects.window.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.secondary,
+        },
+    });
+
+    const syncSelects = (modes: DocOpenModesByContainer, disabled: boolean): void => {
+        for (const group of CONTAINER_GROUPS) {
+            const pair = selects[group.mode];
+            pair.primary.value = modes[group.mode].primary;
+            pair.secondary.value = modes[group.mode].secondary;
+            pair.primary.disabled = disabled;
+            pair.secondary.disabled = disabled;
+        }
+    };
+
+    const persistModes = (nextModes: DocOpenModesByContainer, onSuccess?: () => void): void => {
+        if (latestCtx.disabled) {
+            return;
+        }
+        void latestCtx
+            .setValue(nextModes)
+            .then(() => {
+                onSuccess?.();
+            })
+            .catch(() => {
+                const reverted = normalizeDocOpenModes(latestCtx.actionContext.configOf(latestCtx.itemId).modes);
+                syncSelects(reverted, latestCtx.disabled);
+                latestCtx.actionContext.showMessage(t("msgSaveSettingsFailed"), 4000, "error");
+            });
+    };
+
+    const createModeSelect = (
+        containerMode: OpenContainerMode,
+        slot: "primary" | "secondary",
+        selectedValue: DocOpenMode,
+    ): HTMLSelectElement => {
+        const select = doc.createElement("select");
+        select.className = "b3-select de-open-modes-select";
+        select.dataset.container = containerMode;
+        select.dataset.slot = slot;
+        select.disabled = initialCtx.disabled;
+        for (const openMode of DOC_OPEN_MODES) {
+            const meta = getDocOpenModeMeta(openMode);
+            const opt = doc.createElement("option");
+            opt.value = openMode;
+            const baseLabel = t(meta.labelKey);
+            opt.textContent = !openWindowSupported && openMode === "new-window"
+                ? formatI18n(t("settingOpenWindowFallbackOption"), {label: baseLabel})
+                : baseLabel;
+            select.appendChild(opt);
+        }
+        select.value = selectedValue;
+        const onChange = (): void => {
+            persistModes(readModesFromSelects());
+        };
+        select.addEventListener("change", onChange);
+        cleanups.push(() => select.removeEventListener("change", onChange));
+        return select;
+    };
+
+    const initialModes = normalizeDocOpenModes(initialCtx.value);
+
+    for (const group of CONTAINER_GROUPS) {
+        const section = doc.createElement("section");
+        section.className = "de-open-modes-group";
+        section.dataset.containerMode = group.mode;
+
+        const title = doc.createElement("div");
+        title.className = "de-open-modes-group__title";
+        title.textContent = t(group.titleKey);
+        section.appendChild(title);
+
+        const primarySelect = createModeSelect(group.mode, "primary", initialModes[group.mode].primary);
+        const secondarySelect = createModeSelect(group.mode, "secondary", initialModes[group.mode].secondary);
+        selects[group.mode] = {primary: primarySelect, secondary: secondarySelect};
+
+        const buildRow = (labelText: string, selectEl: HTMLSelectElement): HTMLElement => {
+            const row = doc.createElement("label");
+            row.className = "de-open-modes-row";
+            const label = doc.createElement("span");
+            label.className = "de-open-modes-row__label";
+            label.textContent = labelText;
+            row.append(label, selectEl);
+            return row;
+        };
+
+        section.append(
+            buildRow(t("settingPrimaryOpenMode"), primarySelect),
+            buildRow(t("settingSecondaryOpenMode"), secondarySelect),
+        );
+        root.appendChild(section);
+    }
+
+    const footer = doc.createElement("div");
+    footer.className = "de-open-modes-panel__footer";
+    const resetBtn = doc.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "b3-button b3-button--outline";
+    resetBtn.dataset.action = "reset";
+    resetBtn.textContent = t("settingDocOpenModesReset");
+    resetBtn.disabled = initialCtx.disabled;
+    const onReset = (): void => {
+        if (resetBtn.disabled || latestCtx.disabled) {
+            return;
+        }
+        resetBtn.disabled = true;
+        const defaults = cloneDocOpenModes(DEFAULT_DOC_OPEN_MODES);
+        void latestCtx
+            .setValue(defaults)
+            .then(() => {
+                syncSelects(defaults, latestCtx.disabled);
+                latestCtx.actionContext.showMessage(t("msgDocOpenModesReset"), 2500);
+            })
+            .catch(() => {
+                const reverted = normalizeDocOpenModes(latestCtx.actionContext.configOf(latestCtx.itemId).modes);
+                syncSelects(reverted, latestCtx.disabled);
+                latestCtx.actionContext.showMessage(t("msgSaveSettingsFailed"), 4000, "error");
+            })
+            .finally(() => {
+                if (resetBtn.isConnected) {
+                    resetBtn.disabled = latestCtx.disabled;
+                }
+            });
+    };
+    resetBtn.addEventListener("click", onReset);
+    cleanups.push(() => resetBtn.removeEventListener("click", onReset));
+    footer.appendChild(resetBtn);
+    root.appendChild(footer);
+
+    initialCtx.container.replaceChildren(root);
+
+    return {
+        update: (nextCtx) => {
+            latestCtx = nextCtx;
+            const nextModes = normalizeDocOpenModes(nextCtx.value);
+            syncSelects(nextModes, nextCtx.disabled);
+            resetBtn.disabled = nextCtx.disabled;
+        },
+        destroy: () => {
+            while (cleanups.length > 0) {
+                cleanups.pop()?.();
+            }
+        },
+    };
+}
+
+export interface SettingsPanelHandle {
+    panel: SettingsPanel;
+    open: () => void;
+    sync: () => void;
+    close: () => void;
+    dispose: () => void;
+}
+
+export interface ExplorerSettingsPanelOptions {
+    plugin: Plugin;
     store: SettingsStore;
     i18n: I18nMap;
-    onChanged: (next: PluginSettings) => void;
-    openWindowSupported?: boolean;
+    onChanged?: (next: PluginSettings) => void;
+    onResetSession?: () => Promise<void> | void;
     onClosed?: () => void;
-}): Dialog {
-    const {store, i18n, onChanged, onClosed} = options;
-    const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
-    const t = (key: string): string => i18n[key] || key;
+    nativeWindowSupported?: boolean;
+    openWindowSupported?: boolean;
+}
 
-    const dialog = new Dialog({
-        title: t("settingDocOpenModesDialogTitle"),
-        width: "560px",
+async function handleExportSettings(ctx: PanelActionContext): Promise<void> {
+    const exported = await ctx.exportConfigs();
+    const jsonText = JSON.stringify(exported, null, 2);
+    const doc = ctx.ownerDocument ?? document;
+    const win = doc.defaultView ?? window;
+
+    let downloaded = false;
+    try {
+        if (typeof Blob !== "undefined" && typeof win.URL?.createObjectURL === "function") {
+            const blob = new Blob([jsonText], {type: "application/json;charset=utf-8"});
+            const url = win.URL.createObjectURL(blob);
+            const anchor = doc.createElement("a");
+            anchor.href = url;
+            anchor.download = "docs-explorer-settings.json";
+            anchor.style.display = "none";
+            doc.body?.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            win.URL.revokeObjectURL(url);
+            downloaded = true;
+        }
+    } catch {
+        downloaded = false;
+    }
+
+    if (!downloaded) {
+        const copied = await copyPlainText(doc, jsonText);
+        if (copied) {
+            ctx.showMessage(ctx.i18n("msgSettingsExportedClipboard"), 2500);
+            return;
+        }
+    }
+    ctx.showMessage(ctx.i18n("msgSettingsExported"), 2500);
+}
+
+function handleImportSettings(ctx: PanelActionContext, t: (key: string) => string): void {
+    let removeUnload: (() => void) | null = null;
+    const dialog = ctx.openDialog({
+        title: t("settingImportDialogTitle"),
+        width: "520px",
         destroyCallback: () => {
-            onClosed?.();
+            removeUnload?.();
+            removeUnload = null;
         },
-        content: `<div class="b3-dialog__content de-open-modes-dialog"></div>
-<div class="b3-dialog__action de-open-modes-dialog__action">
-    <button type="button" class="b3-button b3-button--outline" data-action="reset"></button>
+        content: `<div class="b3-dialog__content de-settings-import">
+    <div class="de-settings-import__hint"></div>
+    <textarea class="b3-text-field de-settings-import__textarea" rows="8" spellcheck="false"></textarea>
+    <input type="file" class="de-settings-import__file" accept=".json,application/json" />
+</div>
+<div class="b3-dialog__action de-settings-import__action">
+    <button type="button" class="b3-button b3-button--outline" data-action="choose-file"></button>
     <div class="fn__flex-1"></div>
     <button type="button" class="b3-button b3-button--cancel" data-action="cancel"></button>
     <div class="fn__space"></div>
-    <button type="button" class="b3-button b3-button--text" data-action="save"></button>
+    <button type="button" class="b3-button b3-button--text" data-action="confirm"></button>
 </div>`,
     });
+    removeUnload = ctx.onUnload(() => dialog.destroy());
 
-    const dlgDoc = dialog.element.ownerDocument;
-    const contentEl = dialog.element.querySelector<HTMLElement>(".de-open-modes-dialog");
-    const resetBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="reset"]');
+    const hintEl = dialog.element.querySelector<HTMLElement>(".de-settings-import__hint");
+    const textarea = dialog.element.querySelector<HTMLTextAreaElement>(".de-settings-import__textarea");
+    const fileInput = dialog.element.querySelector<HTMLInputElement>(".de-settings-import__file");
+    const chooseBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="choose-file"]');
     const cancelBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="cancel"]');
-    const saveBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="save"]');
+    const confirmBtn = dialog.element.querySelector<HTMLButtonElement>('[data-action="confirm"]');
 
-    if (resetBtn) {
-        resetBtn.textContent = t("settingDocOpenModesReset");
+    if (hintEl) {
+        hintEl.textContent = t("settingImportDialogHint");
+    }
+    if (textarea) {
+        textarea.placeholder = t("settingImportDialogPlaceholder");
+        bindInputContextMenu(textarea, {t});
+    }
+    if (chooseBtn) {
+        chooseBtn.textContent = t("settingImportChooseFile");
     }
     if (cancelBtn) {
         cancelBtn.textContent = t("cancel");
     }
-    if (saveBtn) {
-        saveBtn.textContent = t("save");
+    if (confirmBtn) {
+        confirmBtn.textContent = t("settingImportConfirm");
     }
 
-    const currentModes = store.get().docOpenModes;
-    const selects: Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}> =
-        {} as Record<OpenContainerMode, {primary: HTMLSelectElement; secondary: HTMLSelectElement}>;
+    chooseBtn?.addEventListener("click", () => {
+        fileInput?.click();
+    });
 
-    if (contentEl) {
-        if (!openWindowSupported) {
-            const hint = dlgDoc.createElement("div");
-            hint.className = "de-open-modes-dialog__hint";
-            hint.textContent = t("settingOpenWindowUnsupportedHint");
-            contentEl.appendChild(hint);
+    fileInput?.addEventListener("change", () => {
+        const file = fileInput.files?.[0];
+        if (!file || !textarea) {
+            return;
         }
-
-        const createModeSelect = (
-            containerMode: OpenContainerMode,
-            slot: "primary" | "secondary",
-            selectedValue: DocOpenMode,
-        ): HTMLSelectElement => {
-            const select = dlgDoc.createElement("select");
-            select.className = "b3-select de-open-modes-select";
-            select.dataset.container = containerMode;
-            select.dataset.slot = slot;
-            for (const openMode of DOC_OPEN_MODES) {
-                const meta = getDocOpenModeMeta(openMode);
-                const opt = dlgDoc.createElement("option");
-                opt.value = openMode;
-                const baseLabel = t(meta.labelKey);
-                opt.textContent = !openWindowSupported && openMode === "new-window"
-                    ? formatI18n(t("settingOpenWindowFallbackOption"), {label: baseLabel})
-                    : baseLabel;
-                select.appendChild(opt);
-            }
-            select.value = selectedValue;
-            return select;
-        };
-
-        for (const group of CONTAINER_GROUPS) {
-            const section = dlgDoc.createElement("section");
-            section.className = "de-open-modes-group";
-            section.dataset.containerMode = group.mode;
-
-            const title = dlgDoc.createElement("div");
-            title.className = "de-open-modes-group__title";
-            title.textContent = t(group.titleKey);
-            section.appendChild(title);
-
-            const primarySelect = createModeSelect(group.mode, "primary", currentModes[group.mode].primary);
-            const secondarySelect = createModeSelect(group.mode, "secondary", currentModes[group.mode].secondary);
-            selects[group.mode] = {primary: primarySelect, secondary: secondarySelect};
-
-            const buildRow = (labelText: string, selectEl: HTMLSelectElement): HTMLElement => {
-                const row = dlgDoc.createElement("label");
-                row.className = "de-open-modes-row";
-                const label = dlgDoc.createElement("span");
-                label.className = "de-open-modes-row__label";
-                label.textContent = labelText;
-                row.append(label, selectEl);
-                return row;
-            };
-
-            section.append(
-                buildRow(t("settingPrimaryOpenMode"), primarySelect),
-                buildRow(t("settingSecondaryOpenMode"), secondarySelect),
-            );
-            contentEl.appendChild(section);
-        }
-    }
-
-    resetBtn?.addEventListener("click", () => {
-        for (const group of CONTAINER_GROUPS) {
-            const pair = selects[group.mode];
-            if (!pair) {
-                continue;
-            }
-            pair.primary.value = DEFAULT_DOC_OPEN_MODES[group.mode].primary;
-            pair.secondary.value = DEFAULT_DOC_OPEN_MODES[group.mode].secondary;
-        }
+        void file.text().then(
+            (text) => {
+                textarea.value = text;
+            },
+            () => {
+                ctx.showMessage(t("msgSettingsImportInvalid"), 3500, "error");
+            },
+        );
     });
 
     cancelBtn?.addEventListener("click", () => {
         dialog.destroy();
     });
 
-    saveBtn?.addEventListener("click", () => {
-        if (saveBtn.disabled) {
+    confirmBtn?.addEventListener("click", () => {
+        if (!textarea || confirmBtn.disabled) {
             return;
         }
-        const nextModes: DocOpenModesByContainer = {
-            tab: {
-                primary: (selects.tab?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.primary,
-                secondary: (selects.tab?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.tab.secondary,
-            },
-            dialog: {
-                primary: (selects.dialog?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.primary,
-                secondary: (selects.dialog?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.dialog.secondary,
-            },
-            window: {
-                primary: (selects.window?.primary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.primary,
-                secondary: (selects.window?.secondary.value as DocOpenMode) || DEFAULT_DOC_OPEN_MODES.window.secondary,
-            },
-        };
-        saveBtn.disabled = true;
-        if (resetBtn) {
-            resetBtn.disabled = true;
+        const rawText = textarea.value.trim();
+        if (!rawText) {
+            ctx.showMessage(t("msgSettingsImportInvalid"), 3500, "error");
+            return;
         }
-        void store
-            .update({docOpenModes: nextModes})
-            .then((next) => {
-                onChanged(next);
+        let payload: Record<string, Record<string, unknown>>;
+        try {
+            const parsed: unknown = JSON.parse(rawText);
+            payload = normalizeImportedSettingsPayload(parsed);
+        } catch {
+            ctx.showMessage(t("msgSettingsImportInvalid"), 3500, "error");
+            return;
+        }
+
+        confirmBtn.disabled = true;
+        if (chooseBtn) {
+            chooseBtn.disabled = true;
+        }
+        void ctx
+            .importConfigs(payload)
+            .then((result) => {
+                ctx.showMessage(
+                    formatI18n(t("msgSettingsImported"), {count: result.applied.length}),
+                    2500,
+                );
                 dialog.destroy();
             })
             .catch(() => {
-                onChanged(store.get());
-                if (saveBtn.isConnected) {
-                    saveBtn.disabled = false;
+                ctx.showMessage(t("msgSaveSettingsFailed"), 4000, "error");
+                if (confirmBtn.isConnected) {
+                    confirmBtn.disabled = false;
                 }
-                if (resetBtn?.isConnected) {
-                    resetBtn.disabled = false;
+                if (chooseBtn?.isConnected) {
+                    chooseBtn.disabled = false;
                 }
             });
     });
-
-    return dialog;
 }
 
-export interface SettingsDialogHandle {
-    setting: Setting;
-    sync: (next: PluginSettings) => void;
-    close: () => void;
+function handleResetAllSettings(ctx: PanelActionContext, t: (key: string) => string): void {
+    ctx.confirm(
+        t("settingResetAllConfirmTitle"),
+        t("settingResetAllConfirmMessage"),
+        () => {
+            void ctx
+                .clearAllConfigs()
+                .then(() => {
+                    ctx.showMessage(t("msgSettingsResetAll"), 2500);
+                })
+                .catch(() => {
+                    ctx.showMessage(t("msgSaveSettingsFailed"), 4000, "error");
+                });
+        },
+    );
 }
 
-/** 创建并打开思源原生 Setting 配置对话框。 */
-export function openExplorerSettingsDialog(options: {
-    plugin: Plugin;
-    store: SettingsStore;
-    i18n: I18nMap;
-    onChanged: (next: PluginSettings) => void;
-    onResetSession?: () => Promise<void> | void;
-    onClosed?: () => void;
-    nativeWindowSupported?: boolean;
-    openWindowSupported?: boolean;
-}): SettingsDialogHandle {
+/** 创建基于 `@wmy2981/plugin-settings-panel-siyuan` 的插件设置面板控制器。 */
+export function createExplorerSettingsPanel(options: ExplorerSettingsPanelOptions): SettingsPanelHandle {
     const {plugin, store, i18n, onChanged, onResetSession, onClosed} = options;
     const nativeWindowSupported = options.nativeWindowSupported ?? isNativeElectronWindowSupported();
-    const openWindowSupported = options.openWindowSupported ?? detectOpenWindowSupported();
+    const openWindowSupported = options.openWindowSupported ?? isOpenWindowSupported();
     const t = (key: string): string => i18n[key] || key;
-    const doc = document;
+    const docOpenModesSearchText = buildDocOpenModesSearchText();
 
-    let activeOpenModesDialog: Dialog | null = null;
-    const syncControlCallbacks: Array<(settings: PluginSettings) => void> = [];
-    let closedNotified = false;
-    const notifyClosed = (): void => {
-        if (closedNotified) {
-            return;
-        }
-        closedNotified = true;
-        if (activeOpenModesDialog) {
-            const sub = activeOpenModesDialog;
-            activeOpenModesDialog = null;
-            sub.destroy();
-        }
-        syncControlCallbacks.length = 0;
-        onClosed?.();
-    };
-    const setting = new Setting({
-        width: "640px",
-        destroyCallback: notifyClosed,
-    });
-    const syncAllControls = (settings: PluginSettings): void => {
-        for (const sync of syncControlCallbacks) {
-            sync(settings);
-        }
-    };
-
-    const savePatch = async (patch: Partial<PluginSettings>): Promise<void> => {
-        try {
-            const next = await store.update(patch);
-            onChanged(next);
-        } catch {
-            // 错误提示已在 SettingsHost 回调内处理，这里同步回滚对话框控件与宿主视图
-            const reverted = store.get();
-            syncAllControls(reverted);
-            onChanged(reverted);
-        }
-    };
-
-    const createSelect = <T extends string>(
-        choices: Array<{value: T; label: string}>,
-        readValue: (settings: PluginSettings) => T,
-        onChange: (value: T) => void,
-    ): HTMLSelectElement => {
-        const select = doc.createElement("select");
-        select.className = "b3-select de-setting-select";
-        const currentValue = readValue(store.get());
-        for (const choice of choices) {
-            const opt = doc.createElement("option");
-            opt.value = choice.value;
-            opt.textContent = choice.label;
-            if (choice.value === currentValue) {
-                opt.selected = true;
-            }
-            select.appendChild(opt);
-        }
-        select.addEventListener("change", () => {
-            onChange(select.value as T);
+    const buildItems = () =>
+        buildSettingsItems({
+            forPanel: true,
+            nativeWindowSupported,
+            getCurrentContainer: () => store.get().defaultContainer,
+            docOpenModesSearchText,
+            renderDocOpenModes: (ctx) => renderDocOpenModesCustomField(ctx, {openWindowSupported, t}),
+            onResetSession: onResetSession
+                ? async (ctx) => {
+                    await onResetSession();
+                    ctx.showMessage(t("msgSessionReset"), 2500);
+                }
+                : undefined,
+            onExportSettings: (ctx) => handleExportSettings(ctx),
+            onImportSettings: (ctx) => handleImportSettings(ctx, t),
+            onResetAllSettings: (ctx) => handleResetAllSettings(ctx, t),
         });
-        syncControlCallbacks.push((settings) => {
-            select.value = readValue(settings);
-        });
-        return select;
-    };
 
-    const createSwitch = (
-        readValue: (settings: PluginSettings) => boolean,
-        onChange: (value: boolean) => void,
-    ): HTMLInputElement => {
-        const input = doc.createElement("input");
-        input.type = "checkbox";
-        input.className = "b3-switch fn__flex-center";
-        input.checked = readValue(store.get());
-        input.addEventListener("change", () => {
-            onChange(input.checked);
-        });
-        syncControlCallbacks.push((settings) => {
-            input.checked = readValue(settings);
-        });
-        return input;
-    };
-
-    const current = store.get();
-
-    setting.addItem({
-        title: t("settingDefaultContainerTitle"),
-        description: t("settingDefaultContainerDesc"),
-        createActionElement: () => {
-            const choices: Array<{value: OpenContainerMode; label: string}> = [
-                {value: "tab", label: t("settingContainerTab")},
-                {value: "dialog", label: t("settingContainerDialog")},
-            ];
-            if (nativeWindowSupported || current.defaultContainer === "window") {
-                choices.push({value: "window", label: t("settingContainerWindow")});
-            }
-            return createSelect<OpenContainerMode>(
-                choices,
-                (s) => s.defaultContainer,
-                (val) => void savePatch({defaultContainer: val}),
-            );
+    const panel = new SettingsPanel({
+        plugin,
+        store: store.panelStore,
+        title: plugin.displayName || t("pluginTitle"),
+        categories: SETTINGS_CATEGORIES,
+        items: buildItems(),
+        layout: "tabs",
+        windowMode: "follow",
+        disableTextSelection: true,
+        search: {
+            enabled: true,
+            locales: [enLocale, zhCNLocale, zhTWLocale],
+        },
+        collapse: {
+            mode: "expanded",
+            animate: true,
+            autoExpandOnEnable: true,
+            persist: true,
+        },
+        rememberTab: {
+            enabled: true,
+        },
+        editing: {
+            debounceMs: 400,
+            readonlyGuard: true,
+            readonlyNotice: true,
+        },
+        i18n: {
+            resolver: (key) => i18n[key],
+        },
+        style: {
+            customCss: PANEL_CUSTOM_CSS,
+        },
+        logger: settingsPanelLogger,
+        onClose: () => {
+            onClosed?.();
         },
     });
 
-    setting.addItem({
-        title: t("settingTopBarPositionTitle"),
-        description: t("settingTopBarPositionDesc"),
-        createActionElement: () =>
-            createSelect<TopBarPosition>(
-                [
-                    {value: "left", label: t("settingTopBarLeft")},
-                    {value: "right", label: t("settingTopBarRight")},
-                ],
-                (s) => s.topBarPosition,
-                (val) => void savePatch({topBarPosition: val}),
-            ),
-    });
+    const unsubscribeStore = onChanged ? store.subscribe(onChanged) : null;
 
-    setting.addItem({
-        title: t("settingDefaultStartTitle"),
-        description: t("settingDefaultStartDesc"),
-        createActionElement: () =>
-            createSelect<StartLocationMode>(
-                [
-                    {value: "home", label: t("home")},
-                    {value: "workspace", label: t("thisWorkspace")},
-                ],
-                (s) => s.defaultStartLocation,
-                (val) => void savePatch({defaultStartLocation: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingRememberSessionTitle"),
-        description: t("settingRememberSessionDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.rememberSession, (val) => void savePatch({rememberSession: val})),
-    });
-
-    if (onResetSession) {
-        setting.addItem({
-            title: t("settingResetSessionTitle"),
-            description: t("settingResetSessionDesc"),
-            createActionElement: () => {
-                const btn = doc.createElement("button");
-                btn.type = "button";
-                btn.className = "b3-button b3-button--outline b3-button--focus-visible de-setting-btn";
-                btn.textContent = t("settingResetSessionBtn");
-                btn.addEventListener("click", () => {
-                    btn.disabled = true;
-                    void Promise.resolve(onResetSession()).finally(() => {
-                        if (btn.isConnected) {
-                            btn.disabled = false;
-                        }
-                    });
-                });
-                return btn;
-            },
-        });
-    }
-
-    setting.addItem({
-        title: t("settingShowTabBarTitle"),
-        description: t("settingShowTabBarDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showTabBar, (val) => void savePatch({showTabBar: val})),
-    });
-
-    setting.addItem({
-        title: t("settingShowNavPaneTitle"),
-        description: t("settingShowNavPaneDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showNavPane, (val) => void savePatch({showNavPane: val})),
-    });
-
-    setting.addItem({
-        title: t("settingShowDetailsPaneTitle"),
-        description: t("settingShowDetailsPaneDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showDetailsPane, (val) => void savePatch({showDetailsPane: val})),
-    });
-
-    setting.addItem({
-        title: t("settingShowStatusBarTitle"),
-        description: t("settingShowStatusBarDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showStatusBar, (val) => void savePatch({showStatusBar: val})),
-    });
-
-    setting.addItem({
-        title: t("settingShowRowActionsTitle"),
-        description: t("settingShowRowActionsDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showRowQuickActions, (val) => void savePatch({showRowQuickActions: val})),
-    });
-
-    setting.addItem({
-        title: t("settingDoubleClickTitle"),
-        description: t("settingDoubleClickDesc"),
-        createActionElement: () =>
-            createSelect<DoubleClickMode>(
-                [
-                    {value: "enter-folder", label: t("settingDoubleClickEnter")},
-                    {value: "open-doc", label: t("settingDoubleClickOpen")},
-                ],
-                (s) => s.doubleClickMode,
-                (val) => void savePatch({doubleClickMode: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingDocOpenModesTitle"),
-        description: t("settingDocOpenModesDesc"),
-        createActionElement: () => {
-            const btn = doc.createElement("button");
-            btn.type = "button";
-            btn.className = "b3-button b3-button--outline b3-button--focus-visible de-setting-btn";
-            btn.textContent = t("settingDocOpenModesBtn");
-            btn.addEventListener("click", () => {
-                if (activeOpenModesDialog) {
-                    activeOpenModesDialog.destroy();
-                    activeOpenModesDialog = null;
-                }
-                const dlg = openDocOpenModesDialog({
-                    store,
-                    i18n,
-                    onChanged,
-                    openWindowSupported,
-                    onClosed: () => {
-                        if (activeOpenModesDialog === dlg) {
-                            activeOpenModesDialog = null;
-                        }
-                    },
-                });
-                activeOpenModesDialog = dlg;
-            });
-            return btn;
-        },
-    });
-
-    setting.addItem({
-        title: t("settingCloseDialogOnOpenTitle"),
-        description: t("settingCloseDialogOnOpenDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.closeDialogOnOpen, (val) => void savePatch({closeDialogOnOpen: val})),
-    });
-
-    setting.addItem({
-        title: t("settingDefaultSearchModeTitle"),
-        description: t("settingDefaultSearchModeDesc"),
-        createActionElement: () =>
-            createSelect<"recursive" | "local">(
-                [
-                    {value: "recursive", label: t("settingSearchModeRecursiveOption")},
-                    {value: "local", label: t("settingSearchModeLocalOption")},
-                ],
-                (s) => (s.defaultSearchRecursive ? "recursive" : "local"),
-                (val) => void savePatch({defaultSearchRecursive: val === "recursive"}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingDefaultViewTitle"),
-        description: t("settingDefaultViewDesc"),
-        createActionElement: () =>
-            createSelect<ViewMode>(
-                [
-                    {value: "details", label: t("viewDetails")},
-                    {value: "extra-large-icons", label: t("viewExtraLargeIcons")},
-                    {value: "large-icons", label: t("viewLargeIcons")},
-                    {value: "medium-icons", label: t("viewMediumIcons")},
-                    {value: "small-icons", label: t("viewSmallIcons")},
-                    {value: "list", label: t("viewList")},
-                    {value: "tiles", label: t("viewTiles")},
-                    {value: "content", label: t("viewContent")},
-                ],
-                (s) => s.defaultViewMode,
-                (val) => void savePatch({defaultViewMode: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingCompactModeTitle"),
-        description: t("settingCompactModeDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.compactMode, (val) => void savePatch({compactMode: val})),
-    });
-
-    setting.addItem({
-        title: t("settingDefaultSortFieldTitle"),
-        description: t("settingDefaultSortFieldDesc"),
-        createActionElement: () =>
-            createSelect<SortField>(
-                [
-                    {value: "sort", label: t("sortFieldSort")},
-                    {value: "name", label: t("sortFieldName")},
-                    {value: "mtime", label: t("sortFieldMtime")},
-                    {value: "ctime", label: t("sortFieldCtime")},
-                    {value: "size", label: t("sortFieldSize")},
-                    {value: "subFileCount", label: t("sortFieldSubFileCount")},
-                ],
-                (s) => s.defaultSortField,
-                (val) => void savePatch({defaultSortField: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingDefaultSortOrderTitle"),
-        description: t("settingDefaultSortOrderDesc"),
-        createActionElement: () =>
-            createSelect<SortOrder>(
-                [
-                    {value: "asc", label: t("sortAsc")},
-                    {value: "desc", label: t("sortDesc")},
-                ],
-                (s) => s.defaultSortOrder,
-                (val) => void savePatch({defaultSortOrder: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingDefaultGroupByTitle"),
-        description: t("settingDefaultGroupByDesc"),
-        createActionElement: () =>
-            createSelect<GroupBy>(
-                [
-                    {value: "none", label: t("groupNone")},
-                    {value: "kind", label: t("groupKind")},
-                    {value: "mtime", label: t("groupMtime")},
-                ],
-                (s) => s.defaultGroupBy,
-                (val) => void savePatch({defaultGroupBy: val}),
-            ),
-    });
-
-    setting.addItem({
-        title: t("settingFoldersFirstTitle"),
-        description: t("settingFoldersFirstDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.foldersFirst, (val) => void savePatch({foldersFirst: val})),
-    });
-
-    setting.addItem({
-        title: t("settingShowHiddenTitle"),
-        description: t("settingShowHiddenDesc"),
-        createActionElement: () =>
-            createSwitch((s) => s.showHiddenDocs, (val) => void savePatch({showHiddenDocs: val})),
-    });
-
-    setting.addItem({
-        title: t("settingRecentLimitTitle"),
-        description: t("settingRecentLimitDesc"),
-        createActionElement: () => {
-            const input = doc.createElement("input");
-            input.type = "number";
-            input.min = "8";
-            input.max = "100";
-            input.step = "4";
-            input.className = "b3-text-field de-setting-number";
-            input.value = String(store.get().recentLimit);
-            bindInputContextMenu(input, {t});
-            input.addEventListener("change", () => {
-                const raw = input.value.trim();
-                if (!raw) {
-                    input.value = String(store.get().recentLimit);
-                    return;
-                }
-                const parsed = Number(raw);
-                if (!Number.isFinite(parsed)) {
-                    input.value = String(store.get().recentLimit);
-                    return;
-                }
-                const clamped = Math.min(100, Math.max(8, Math.round(parsed)));
-                input.value = String(clamped);
-                void savePatch({recentLimit: clamped});
-            });
-            syncControlCallbacks.push((settings) => {
-                input.value = String(settings.recentLimit);
-            });
-            return input;
-        },
-    });
-
-    setting.open(plugin.displayName || t("pluginTitle"));
     return {
-        setting,
-        sync: (next: PluginSettings) => {
-            if (closedNotified) {
-                return;
-            }
-            for (const fn of syncControlCallbacks) {
-                fn(next);
+        panel,
+        open: () => {
+            panel.open();
+        },
+        sync: () => {
+            if (panel.isOpen) {
+                panel.setItems(buildItems());
             }
         },
         close: () => {
-            if (activeOpenModesDialog) {
-                activeOpenModesDialog.destroy();
-                activeOpenModesDialog = null;
-            }
-            const settingWithDialog = setting as Setting & {dialog?: Dialog; close?: () => void};
-            if (typeof settingWithDialog.close === "function") {
-                settingWithDialog.close();
-            } else {
-                settingWithDialog.dialog?.destroy?.();
-            }
-            notifyClosed();
+            panel.close();
+        },
+        dispose: () => {
+            unsubscribeStore?.();
+            panel.dispose();
         },
     };
 }

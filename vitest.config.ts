@@ -14,5 +14,10 @@ export default defineConfig({
         environment: "node",
         include: ["tests/**/*.test.ts"],
         exclude: ["node_modules/**", "dist/**"],
+        server: {
+            deps: {
+                inline: ["@wmy2981/plugin-settings-panel-siyuan"],
+            },
+        },
     },
 });

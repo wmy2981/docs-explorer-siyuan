@@ -1,9 +1,16 @@
+import {
+    SingleFileConfigStore,
+    readStoredFile,
+    writeStoredFile,
+    type ItemConfig,
+    type PanelLogger,
+    type SettingsItemInput,
+} from "@wmy2981/plugin-settings-panel-siyuan";
+import type {Plugin} from "siyuan";
 import type {
-    ContainerDocOpenModes,
     DetailColumnKey,
     DetailColumnWidths,
     DocOpenMode,
-    DocOpenModesByContainer,
     DoubleClickMode,
     GroupBy,
     OpenContainerMode,
@@ -17,8 +24,41 @@ import type {
 } from "../types";
 import {normalizeDocPath, stripSyExt} from "../utils/format";
 import {logger} from "../utils/logger";
+import {
+    DEFAULT_DOC_OPEN_MODES,
+    PERSISTED_SETTING_ITEM_IDS,
+    buildSettingsItems,
+    cloneDocOpenModes,
+    isLegacyFlatSettings,
+    itemConfigsToRawPluginSettings,
+    normalizeDocOpenModes,
+    pluginSettingsToItemConfigs,
+    splitSettingsPatch,
+    type ExplorerUiState,
+} from "./settingsSchema";
+
+export {
+    DEFAULT_DOC_OPEN_MODES,
+    DOC_OPEN_MODES,
+    PERSISTED_SETTING_ITEM_IDS,
+    SETTING_ITEM_IDS,
+    SETTINGS_CATEGORIES,
+    buildSettingsItems,
+    cloneDocOpenModes,
+    docOpenModesToItemConfig,
+    getDocOpenModeMeta,
+    isLegacyFlatSettings,
+    normalizeDocOpenModes,
+    pluginSettingsToItemConfigs,
+    type DocOpenModeMeta,
+    type ExplorerUiState,
+    type SettingItemId,
+    type SettingsSchemaOptions,
+} from "./settingsSchema";
 
 export const SETTINGS_STORAGE_KEY = "settings.json";
+export const UI_STATE_STORAGE_KEY = "ui-state.json";
+
 const STORAGE_IO_TIMEOUT_MS = 10_000;
 
 function withStorageTimeout<T>(promise: Promise<T>, label: string, timeoutMs = STORAGE_IO_TIMEOUT_MS): Promise<T> {
@@ -36,13 +76,8 @@ function withStorageTimeout<T>(promise: Promise<T>, label: string, timeoutMs = S
     });
 }
 
-function assertSaveDataOk(result: unknown): void {
-    if (result && typeof result === "object" && "code" in result) {
-        const res = result as {code?: unknown; msg?: unknown};
-        if (typeof res.code === "number" && res.code !== 0) {
-            throw new Error(typeof res.msg === "string" && res.msg ? res.msg : `saveData failed with code ${res.code}`);
-        }
-    }
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 const VALID_CONTAINER_MODES = new Set<OpenContainerMode>(["tab", "dialog", "window"]);
@@ -63,76 +98,6 @@ const VALID_SORT_FIELDS = new Set<SortField>(["sort", "name", "mtime", "ctime", 
 const VALID_SORT_ORDERS = new Set<SortOrder>(["asc", "desc"]);
 const VALID_GROUP_BY = new Set<GroupBy>(["none", "kind", "mtime"]);
 
-/** 支持的 6 种文档打开方式固定顺序。 */
-export const DOC_OPEN_MODES: readonly DocOpenMode[] = [
-    "new-tab",
-    "current-tab",
-    "split-right",
-    "split-bottom",
-    "new-window",
-    "preview",
-];
-
-const VALID_DOC_OPEN_MODES = new Set<DocOpenMode>(DOC_OPEN_MODES);
-
-/** 三种插件窗口形态下默认的第一/第二文档打开方式。 */
-export const DEFAULT_DOC_OPEN_MODES: DocOpenModesByContainer = {
-    tab: {primary: "new-tab", secondary: "split-right"},
-    dialog: {primary: "new-tab", secondary: "new-window"},
-    window: {primary: "new-window", secondary: "new-tab"},
-};
-
-export interface DocOpenModeMeta {
-    mode: DocOpenMode;
-    icon: string;
-    labelKey: string;
-}
-
-const DOC_OPEN_MODE_META_MAP: Record<DocOpenMode, {icon: string; labelKey: string}> = {
-    "new-tab": {icon: "iconTabItem", labelKey: "openInNewTab"},
-    "current-tab": {icon: "iconFile", labelKey: "openInCurrentTab"},
-    "split-right": {icon: "iconSplitLR", labelKey: "openRightSplit"},
-    "split-bottom": {icon: "iconLayoutBottom", labelKey: "openBottomSplit"},
-    "new-window": {icon: "iconOpenWindow", labelKey: "openInNewWindow"},
-    preview: {icon: "iconPreview", labelKey: "openAsPreview"},
-};
-
-/** 深拷贝按窗口形态分组的文档打开方式配置。 */
-export function cloneDocOpenModes(source: DocOpenModesByContainer): DocOpenModesByContainer {
-    return {
-        tab: {...source.tab},
-        dialog: {...source.dialog},
-        window: {...source.window},
-    };
-}
-
-/** 归一化按窗口形态分组的文档打开方式，非法项回退对应默认值。 */
-export function normalizeDocOpenModes(raw: unknown): DocOpenModesByContainer {
-    const source = raw && typeof raw === "object" && !Array.isArray(raw)
-        ? (raw as Record<string, unknown>)
-        : {};
-    const normalizePair = (
-        rawPair: unknown,
-        fallback: ContainerDocOpenModes,
-    ): ContainerDocOpenModes => {
-        const pair = rawPair && typeof rawPair === "object" && !Array.isArray(rawPair)
-            ? (rawPair as Record<string, unknown>)
-            : {};
-        const primary = VALID_DOC_OPEN_MODES.has(pair.primary as DocOpenMode)
-            ? (pair.primary as DocOpenMode)
-            : fallback.primary;
-        const secondary = VALID_DOC_OPEN_MODES.has(pair.secondary as DocOpenMode)
-            ? (pair.secondary as DocOpenMode)
-            : fallback.secondary;
-        return {primary, secondary};
-    };
-    return {
-        tab: normalizePair(source.tab, DEFAULT_DOC_OPEN_MODES.tab),
-        dialog: normalizePair(source.dialog, DEFAULT_DOC_OPEN_MODES.dialog),
-        window: normalizePair(source.window, DEFAULT_DOC_OPEN_MODES.window),
-    };
-}
-
 /** 运行时解析实际生效的文档打开方式：当环境不支持新窗口时，`new-window` 统一回退为 `new-tab`。 */
 export function resolveEffectiveDocOpenMode(
     mode: DocOpenMode,
@@ -142,12 +107,6 @@ export function resolveEffectiveDocOpenMode(
         return "new-tab";
     }
     return mode;
-}
-
-/** 获取指定文档打开方式的图标与 i18n 文案键。 */
-export function getDocOpenModeMeta(mode: DocOpenMode): DocOpenModeMeta {
-    const info = DOC_OPEN_MODE_META_MAP[mode] ?? DOC_OPEN_MODE_META_MAP["new-tab"];
-    return {mode, ...info};
 }
 
 export const DETAIL_COLUMN_LIMITS: Record<
@@ -169,19 +128,25 @@ export function clampDetailColumnWidth(key: DetailColumnKey, width: number): num
 }
 
 export function normalizeDetailColumnWidths(raw: unknown): DetailColumnWidths {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    if (!isPlainRecord(raw)) {
         return {};
     }
-    const source = raw as Record<string, unknown>;
     const normalized: DetailColumnWidths = {};
     for (const key of Object.keys(DETAIL_COLUMN_LIMITS) as DetailColumnKey[]) {
-        const val = source[key];
+        const val = raw[key];
         if (typeof val === "number" && Number.isFinite(val)) {
             normalized[key] = clampDetailColumnWidth(key, val);
         }
     }
     return normalized;
 }
+
+export const DEFAULT_UI_STATE: ExplorerUiState = {
+    navPaneWidth: 236,
+    detailsPaneWidth: 300,
+    detailColumnWidths: {},
+    pinnedItems: [],
+};
 
 export const DEFAULT_SETTINGS: PluginSettings = {
     defaultContainer: "tab",
@@ -204,8 +169,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
     defaultGroupBy: "none",
     foldersFirst: true,
     showHiddenDocs: false,
-    navPaneWidth: 236,
-    detailsPaneWidth: 300,
+    navPaneWidth: DEFAULT_UI_STATE.navPaneWidth,
+    detailsPaneWidth: DEFAULT_UI_STATE.detailsPaneWidth,
     recentLimit: 24,
     detailColumnWidths: {},
     pinnedItems: [],
@@ -255,9 +220,29 @@ function normalizePinnedItems(raw: unknown): PinnedItem[] {
     return items;
 }
 
+function cloneUiState(state: ExplorerUiState): ExplorerUiState {
+    return {
+        navPaneWidth: state.navPaneWidth,
+        detailsPaneWidth: state.detailsPaneWidth,
+        detailColumnWidths: {...state.detailColumnWidths},
+        pinnedItems: state.pinnedItems.map((item) => ({...item})),
+    };
+}
+
+/** 归一化独立存储的界面交互持久状态（固定项、侧栏与列宽）。 */
+export function normalizeUiState(raw: unknown): ExplorerUiState {
+    const source = isPlainRecord(raw) ? raw : {};
+    return {
+        navPaneWidth: clampInt(source.navPaneWidth, DEFAULT_UI_STATE.navPaneWidth, 160, 480),
+        detailsPaneWidth: clampInt(source.detailsPaneWidth, DEFAULT_UI_STATE.detailsPaneWidth, 220, 560),
+        detailColumnWidths: normalizeDetailColumnWidths(source.detailColumnWidths),
+        pinnedItems: normalizePinnedItems(source.pinnedItems),
+    };
+}
+
 /** 归一化并校验配置对象，非法值回退默认值并剔除未知废弃字段。 */
 export function normalizeSettings(raw: unknown): PluginSettings {
-    const source = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const source = isPlainRecord(raw) ? raw : {};
     const defaultContainer = VALID_CONTAINER_MODES.has(source.defaultContainer as OpenContainerMode)
         ? (source.defaultContainer as OpenContainerMode)
         : DEFAULT_SETTINGS.defaultContainer;
@@ -282,6 +267,7 @@ export function normalizeSettings(raw: unknown): PluginSettings {
     const defaultGroupBy = VALID_GROUP_BY.has(source.defaultGroupBy as GroupBy)
         ? (source.defaultGroupBy as GroupBy)
         : DEFAULT_SETTINGS.defaultGroupBy;
+    const uiState = normalizeUiState(source);
 
     return {
         defaultContainer,
@@ -315,100 +301,287 @@ export function normalizeSettings(raw: unknown): PluginSettings {
         foldersFirst: typeof source.foldersFirst === "boolean" ? source.foldersFirst : DEFAULT_SETTINGS.foldersFirst,
         showHiddenDocs:
             typeof source.showHiddenDocs === "boolean" ? source.showHiddenDocs : DEFAULT_SETTINGS.showHiddenDocs,
-        navPaneWidth: clampInt(source.navPaneWidth, DEFAULT_SETTINGS.navPaneWidth, 160, 480),
-        detailsPaneWidth: clampInt(source.detailsPaneWidth, DEFAULT_SETTINGS.detailsPaneWidth, 220, 560),
+        navPaneWidth: uiState.navPaneWidth,
+        detailsPaneWidth: uiState.detailsPaneWidth,
         recentLimit: clampInt(source.recentLimit, DEFAULT_SETTINGS.recentLimit, 8, 100),
-        detailColumnWidths: normalizeDetailColumnWidths(source.detailColumnWidths),
-        pinnedItems: normalizePinnedItems(source.pinnedItems),
+        detailColumnWidths: uiState.detailColumnWidths,
+        pinnedItems: uiState.pinnedItems,
     };
+}
+
+/**
+ * 归一化导入的配置 JSON：同时支持新版单文件分组格式与旧版扁平 settings.json 格式。
+ * 无效根结构抛出错误。
+ */
+export function normalizeImportedSettingsPayload(raw: unknown): Record<string, ItemConfig> {
+    if (!isPlainRecord(raw)) {
+        throw new Error("invalid settings payload");
+    }
+    if (isLegacyFlatSettings(raw)) {
+        return pluginSettingsToItemConfigs(normalizeSettings(raw));
+    }
+    const validIds = new Set<string>(PERSISTED_SETTING_ITEM_IDS);
+    const out: Record<string, ItemConfig> = {};
+    let matchedCount = 0;
+    for (const [key, value] of Object.entries(raw)) {
+        if (!validIds.has(key) || !isPlainRecord(value)) {
+            continue;
+        }
+        out[key] = {...value};
+        matchedCount += 1;
+    }
+    if (matchedCount === 0) {
+        throw new Error("no recognized settings entries found");
+    }
+    // 借由归一化校验所有枚举与数值范围，避免非法值写入
+    const merged = normalizeSettings(
+        itemConfigsToRawPluginSettings(
+            (id) => out[id] ?? {},
+            DEFAULT_UI_STATE,
+        ),
+    );
+    const normalizedAll = pluginSettingsToItemConfigs(merged);
+    const filtered: Record<string, ItemConfig> = {};
+    for (const key of Object.keys(out)) {
+        if (normalizedAll[key]) {
+            filtered[key] = normalizedAll[key];
+        }
+    }
+    return filtered;
 }
 
 export interface SettingsHost {
+    name?: string;
     data: Record<string, unknown>;
     loadData(storageName: string): Promise<unknown>;
     saveData(storageName: string, content: unknown): Promise<unknown>;
+    removeData?(storageName: string): Promise<unknown>;
     onSaveFailed?(error: Error): void;
 }
 
-/** 串行化持久化插件配置，并在写盘后执行读回校验。 */
+/** 适配到插件集中日志模块的 PanelLogger（仅记录 warn/error）。 */
+export const settingsPanelLogger: PanelLogger = {
+    info: () => {},
+    warn: (message, detail) => {
+        if (detail !== undefined) {
+            logger.warn(message, detail);
+        } else {
+            logger.warn(message);
+        }
+    },
+    error: (message, detail) => {
+        if (detail !== undefined) {
+            logger.error(message, detail);
+        } else {
+            logger.error(message);
+        }
+    },
+};
+
+function createStoragePluginAdapter(host: SettingsHost): Plugin {
+    return {
+        name: host.name || "docs-explorer-siyuan",
+        data: host.data,
+        loadData: async (storageName: string) => {
+            delete host.data[storageName];
+            return withStorageTimeout(host.loadData(storageName), `loadData(${storageName})`);
+        },
+        saveData: async (storageName: string, content: unknown) =>
+            withStorageTimeout(host.saveData(storageName, content), `saveData(${storageName})`),
+        removeData: async (storageName: string) => {
+            delete host.data[storageName];
+            if (typeof host.removeData === "function") {
+                return withStorageTimeout(host.removeData(storageName), `removeData(${storageName})`);
+            }
+            return withStorageTimeout(host.saveData(storageName, {}), `clearData(${storageName})`);
+        },
+    } as unknown as Plugin;
+}
+
+/**
+ * 基于 `@wmy2981/plugin-settings-panel-siyuan` 单文件存储引擎的配置仓库：
+ * - 用户设置由 `SingleFileConfigStore` 统一管理于 `settings.json`（含写后读回校验、回滚、导入导出与重置）；
+ * - 固定项、侧栏宽度与明细列宽独立存储于 `ui-state.json`，重置设置时不会误删；
+ * - 首次加载时自动识别旧版扁平 `settings.json` 并执行无损迁移。
+ */
 export class SettingsStore {
-    private current: PluginSettings = {
-        ...DEFAULT_SETTINGS,
-        docOpenModes: cloneDocOpenModes(DEFAULT_DOC_OPEN_MODES),
-        detailColumnWidths: {},
-        pinnedItems: [],
-    };
-    private writeQueue: Promise<PluginSettings> = Promise.resolve(this.current);
+    public readonly panelStore: SingleFileConfigStore;
+    private readonly storagePlugin: Plugin;
+    private readonly schemaItems: SettingsItemInput[];
     private readonly host: SettingsHost;
+    private readonly listeners = new Set<(next: PluginSettings) => void>();
+    private readonly unsubscribePanelStore: () => void;
+    private uiState: ExplorerUiState = cloneUiState(DEFAULT_UI_STATE);
+    private legacyFallbackItems: Record<string, ItemConfig> | null = null;
+    private hasLoaded = false;
+    private writeQueue: Promise<unknown> = Promise.resolve();
 
     public constructor(host: SettingsHost) {
         this.host = host;
+        this.storagePlugin = createStoragePluginAdapter(host);
+        this.schemaItems = buildSettingsItems({forPanel: false});
+        this.panelStore = new SingleFileConfigStore(this.storagePlugin, {
+            storageName: SETTINGS_STORAGE_KEY,
+            verifyWrite: true,
+            logger: settingsPanelLogger,
+        });
+        for (const item of this.schemaItems) {
+            this.panelStore.register(item);
+        }
+        this.unsubscribePanelStore = this.panelStore.subscribe("*", () => {
+            this.legacyFallbackItems = null;
+            this.notifyListeners();
+        });
     }
 
-    public get(): PluginSettings {
-        return {
-            ...this.current,
-            docOpenModes: cloneDocOpenModes(this.current.docOpenModes),
-            detailColumnWidths: {...this.current.detailColumnWidths},
-            pinnedItems: this.current.pinnedItems.map((item) => ({...item})),
+    /** 订阅配置变化（包含设置面板直接修改、导入、重置与程序化更新）。 */
+    public subscribe(listener: (next: PluginSettings) => void): () => void {
+        this.listeners.add(listener);
+        return () => {
+            this.listeners.delete(listener);
         };
     }
 
+    public get(): PluginSettings {
+        const readItem = (itemId: string): ItemConfig =>
+            this.legacyFallbackItems?.[itemId] ?? this.panelStore.get(itemId);
+        return normalizeSettings(itemConfigsToRawPluginSettings(readItem, this.uiState));
+    }
+
     public async load(options?: {preserveOnEmpty?: boolean}): Promise<PluginSettings> {
-        const nextPromise = this.writeQueue.then(async () => {
-            delete this.host.data[SETTINGS_STORAGE_KEY];
-            const raw = await withStorageTimeout(this.host.loadData(SETTINGS_STORAGE_KEY), "settings loadData");
-            if (
-                options?.preserveOnEmpty
-                && (!raw || typeof raw !== "object" || Array.isArray(raw) || Object.keys(raw as Record<string, unknown>).length === 0)
-            ) {
+        const nextPromise = this.writeQueue.catch(() => undefined).then(async () => {
+            const rawSettings = await readStoredFile(this.storagePlugin, SETTINGS_STORAGE_KEY, settingsPanelLogger);
+            const rawUiState = await readStoredFile(this.storagePlugin, UI_STATE_STORAGE_KEY, settingsPanelLogger);
+
+            if (isLegacyFlatSettings(rawSettings)) {
+                await this.migrateLegacyFlatSettings(rawSettings, rawUiState);
+                this.hasLoaded = true;
                 return this.get();
             }
-            const normalized = normalizeSettings(raw);
-            this.current = normalized;
+
+            const settingsEmpty = !isPlainRecord(rawSettings) || Object.keys(rawSettings).length === 0;
+            const uiStateEmpty = !isPlainRecord(rawUiState) || Object.keys(rawUiState).length === 0;
+
+            if (!(options?.preserveOnEmpty && this.hasLoaded && settingsEmpty)) {
+                this.legacyFallbackItems = null;
+                await this.panelStore.load(this.schemaItems);
+            }
+
+            if (!uiStateEmpty) {
+                this.uiState = normalizeUiState(rawUiState);
+            } else if (!(options?.preserveOnEmpty && this.hasLoaded)) {
+                this.uiState = cloneUiState(DEFAULT_UI_STATE);
+            }
+
+            this.hasLoaded = true;
             return this.get();
         });
-        this.writeQueue = nextPromise.catch(() => this.get());
+        this.writeQueue = nextPromise.catch(() => undefined);
         return nextPromise;
     }
 
     public async update(patch: Partial<PluginSettings>): Promise<PluginSettings> {
-        const nextPromise = this.writeQueue.then(async () => {
-            const snapshot = this.get();
-            const merged = normalizeSettings({
-                ...snapshot,
-                ...patch,
-            });
+        const nextPromise = this.writeQueue.catch(() => undefined).then(async () => {
+            const {itemPatches, uiPatch} = splitSettingsPatch(patch);
+            const itemEntries = Object.entries(itemPatches);
+            const hasUiPatch = Object.keys(uiPatch).length > 0;
+            const prevUi = cloneUiState(this.uiState);
+            const prevItems = new Map<string, ItemConfig>();
+            for (const [itemId] of itemEntries) {
+                prevItems.set(itemId, {...this.panelStore.get(itemId)});
+            }
+
             try {
-                const saveResult = await withStorageTimeout(
-                    this.host.saveData(SETTINGS_STORAGE_KEY, merged),
-                    "settings saveData",
-                );
-                assertSaveDataOk(saveResult);
-                // 清除内存会话缓存后读回并比对归一化内容，确保真正落盘
-                delete this.host.data[SETTINGS_STORAGE_KEY];
-                const readBack = await withStorageTimeout(
-                    this.host.loadData(SETTINGS_STORAGE_KEY),
-                    "settings read-back loadData",
-                );
-                if (!readBack || typeof readBack !== "object") {
-                    throw new Error("settings read-back verification failed");
+                for (const [itemId, itemPatch] of itemEntries) {
+                    await this.panelStore.patch(itemId, itemPatch);
                 }
-                const verified = normalizeSettings(readBack);
-                if (JSON.stringify(verified) !== JSON.stringify(merged)) {
-                    throw new Error("settings read-back verification failed: persisted content mismatch");
+                if (hasUiPatch) {
+                    await this.persistUiState(normalizeUiState({...prevUi, ...uiPatch}));
+                    this.notifyListeners();
                 }
-                this.current = verified;
                 return this.get();
             } catch (error) {
-                this.current = snapshot;
+                this.uiState = prevUi;
                 const err = error instanceof Error ? error : new Error(String(error));
                 logger.error("Failed to save settings:", err);
                 this.host.onSaveFailed?.(err);
                 throw err;
             }
         });
-        this.writeQueue = nextPromise.catch(() => this.get());
+        this.writeQueue = nextPromise.catch(() => undefined);
         return nextPromise;
+    }
+
+    public dispose(): void {
+        this.unsubscribePanelStore();
+        this.listeners.clear();
+        this.panelStore.dispose();
+    }
+
+    private notifyListeners(): void {
+        if (this.listeners.size === 0) {
+            return;
+        }
+        const snapshot = this.get();
+        for (const listener of [...this.listeners]) {
+            listener(snapshot);
+        }
+    }
+
+    private async persistUiState(nextUi: ExplorerUiState): Promise<void> {
+        const status = await writeStoredFile(this.storagePlugin, UI_STATE_STORAGE_KEY, nextUi, settingsPanelLogger);
+        if (!status.ok) {
+            throw new Error(status.detail || "failed to save ui-state.json");
+        }
+        const readBack = await readStoredFile(this.storagePlugin, UI_STATE_STORAGE_KEY, settingsPanelLogger);
+        if (!isPlainRecord(readBack)) {
+            throw new Error("ui-state read-back verification failed");
+        }
+        const verified = normalizeUiState(readBack);
+        if (JSON.stringify(verified) !== JSON.stringify(nextUi)) {
+            throw new Error("ui-state read-back verification failed: persisted content mismatch");
+        }
+        this.uiState = verified;
+    }
+
+    private async migrateLegacyFlatSettings(
+        rawLegacy: Record<string, unknown>,
+        rawExistingUiState: unknown,
+    ): Promise<void> {
+        const normalized = normalizeSettings(rawLegacy);
+        const migratedUi = normalizeUiState(normalized);
+        const migratedDoc = pluginSettingsToItemConfigs(normalized);
+        const hasExistingUi = isPlainRecord(rawExistingUiState) && Object.keys(rawExistingUiState).length > 0;
+
+        try {
+            if (hasExistingUi) {
+                this.uiState = normalizeUiState(rawExistingUiState);
+            } else {
+                await this.persistUiState(migratedUi);
+            }
+
+            const status = await writeStoredFile(
+                this.storagePlugin,
+                SETTINGS_STORAGE_KEY,
+                migratedDoc,
+                settingsPanelLogger,
+            );
+            if (!status.ok) {
+                throw new Error(status.detail || "failed to write migrated settings.json");
+            }
+            const readBack = await readStoredFile(this.storagePlugin, SETTINGS_STORAGE_KEY, settingsPanelLogger);
+            if (!isPlainRecord(readBack) || isLegacyFlatSettings(readBack)) {
+                throw new Error("migrated settings read-back verification failed");
+            }
+
+            this.legacyFallbackItems = null;
+            await this.panelStore.load(this.schemaItems);
+            logger.info("Migrated legacy flat settings.json to structured settings store");
+        } catch (error) {
+            // 只读或写盘异常时不丢失内存配置，保留旧数据供本次会话使用
+            logger.warn("Legacy settings migration could not persist to disk, using in-memory fallback:", error);
+            this.uiState = hasExistingUi ? normalizeUiState(rawExistingUiState) : migratedUi;
+            this.legacyFallbackItems = migratedDoc;
+        }
     }
 }

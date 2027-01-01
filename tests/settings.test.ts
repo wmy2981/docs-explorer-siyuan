@@ -3,8 +3,11 @@ import {
     DEFAULT_DOC_OPEN_MODES,
     DEFAULT_SETTINGS,
     SETTINGS_STORAGE_KEY,
+    UI_STATE_STORAGE_KEY,
     SettingsStore,
+    isLegacyFlatSettings,
     normalizeDocOpenModes,
+    normalizeImportedSettingsPayload,
     normalizeSettings,
     resolveEffectiveDocOpenMode,
     type SettingsHost,
@@ -122,7 +125,7 @@ describe("SettingsStore", () => {
         };
 
         const store = new SettingsStore(host);
-        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow(/verification failed/);
+        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow(/read back/);
         expect(onSaveFailed).toHaveBeenCalledTimes(1);
         expect(store.get().defaultViewMode).toBe(DEFAULT_SETTINGS.defaultViewMode);
     });
@@ -137,8 +140,9 @@ describe("SettingsStore", () => {
             async loadData(key) {
                 return disk.get(key) ?? "";
             },
-            async saveData() {
-                return {code: 403, msg: "readonly"};
+            async saveData(key, value) {
+                disk.set(key, value);
+                return {code: 0};
             },
             onSaveFailed,
         };
@@ -147,12 +151,13 @@ describe("SettingsStore", () => {
         expect(store.get().defaultViewMode).toBe("list");
 
         // saveData 返回非 0 code 时回滚并报错
+        host.saveData = async () => ({code: 403, msg: "readonly"});
         await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow("readonly");
         expect(store.get().defaultViewMode).toBe("list");
 
         // saveData 静默未写盘导致读回旧对象时，比对失败并回滚
         host.saveData = async () => ({code: 0});
-        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow(/mismatch/);
+        await expect(store.update({defaultViewMode: "tiles"})).rejects.toThrow(/wrote .* read back/i);
         expect(store.get().defaultViewMode).toBe("list");
 
         // onDataChanged 遇到瞬态空读取时保留内存态，不清空配置
@@ -313,22 +318,140 @@ describe("SettingsStore", () => {
     });
 
     it("preserves current settings when preserveOnEmpty reload returns an empty object", async () => {
-        let diskValue: unknown = {compactMode: true};
+        const disk = new Map<string, unknown>([
+            [SETTINGS_STORAGE_KEY, {compactMode: true}],
+        ]);
         const store = new SettingsStore({
             data: {},
-            async loadData() {
-                return diskValue;
+            async loadData(key) {
+                return disk.get(key) ?? null;
             },
-            async saveData(_key, content) {
-                diskValue = content;
+            async saveData(key, content) {
+                disk.set(key, content);
                 return {code: 0};
             },
         });
         await store.load();
         expect(store.get().compactMode).toBe(true);
 
-        diskValue = {};
+        disk.set(SETTINGS_STORAGE_KEY, {});
         const reloaded = await store.load({preserveOnEmpty: true});
         expect(reloaded.compactMode).toBe(true);
+    });
+
+    it("migrates legacy flat settings.json losslessly into structured settings and separate ui-state.json", async () => {
+        const disk = new Map<string, unknown>([
+            [
+                SETTINGS_STORAGE_KEY,
+                {
+                    defaultContainer: "dialog",
+                    topBarPosition: "right",
+                    rememberSession: false,
+                    defaultSearchRecursive: false,
+                    docOpenModes: {
+                        tab: {primary: "current-tab", secondary: "preview"},
+                        dialog: {primary: "split-right", secondary: "new-window"},
+                        window: {primary: "new-window", secondary: "split-bottom"},
+                    },
+                    navPaneWidth: 310,
+                    detailsPaneWidth: 420,
+                    detailColumnWidths: {name: 340, mtime: 180},
+                    pinnedItems: [
+                        {kind: "doc", id: "d1", notebookId: "nb1", name: "Pinned Doc", path: "/d1.sy", hPath: "/Pinned Doc"},
+                    ],
+                },
+            ],
+        ]);
+        const store = new SettingsStore({
+            data: {},
+            async loadData(key) {
+                return disk.get(key) ?? null;
+            },
+            async saveData(key, content) {
+                disk.set(key, content);
+                return {code: 0};
+            },
+            async removeData(key) {
+                disk.delete(key);
+                return {code: 0};
+            },
+        });
+
+        const loaded = await store.load();
+        expect(loaded.defaultContainer).toBe("dialog");
+        expect(loaded.topBarPosition).toBe("right");
+        expect(loaded.rememberSession).toBe(false);
+        expect(loaded.defaultSearchRecursive).toBe(false);
+        expect(loaded.docOpenModes.tab).toEqual({primary: "current-tab", secondary: "preview"});
+        expect(loaded.navPaneWidth).toBe(310);
+        expect(loaded.detailsPaneWidth).toBe(420);
+        expect(loaded.detailColumnWidths).toEqual({name: 340, mtime: 180});
+        expect(loaded.pinnedItems).toHaveLength(1);
+        expect(loaded.pinnedItems[0].id).toBe("d1");
+
+        // 磁盘上 settings.json 已迁移为分组结构，不再包含扁平键，ui-state.json 独立落盘
+        const persistedSettings = disk.get(SETTINGS_STORAGE_KEY);
+        expect(isLegacyFlatSettings(persistedSettings)).toBe(false);
+        expect(disk.has(UI_STATE_STORAGE_KEY)).toBe(true);
+
+        // 重置全部用户设置（clearAll）不清除 ui-state.json 中的固定项与窗格/列宽
+        await store.panelStore.clearAll();
+        const afterClear = store.get();
+        expect(afterClear.defaultContainer).toBe(DEFAULT_SETTINGS.defaultContainer);
+        expect(afterClear.topBarPosition).toBe(DEFAULT_SETTINGS.topBarPosition);
+        expect(afterClear.navPaneWidth).toBe(310);
+        expect(afterClear.detailColumnWidths).toEqual({name: 340, mtime: 180});
+        expect(afterClear.pinnedItems.map((p) => p.id)).toEqual(["d1"]);
+    });
+
+    it("falls back to in-memory migrated values when legacy migration cannot persist on readonly disk", async () => {
+        const disk = new Map<string, unknown>([
+            [
+                SETTINGS_STORAGE_KEY,
+                {
+                    defaultContainer: "window",
+                    compactMode: true,
+                    navPaneWidth: 280,
+                },
+            ],
+        ]);
+        const store = new SettingsStore({
+            data: {},
+            async loadData(key) {
+                return disk.get(key) ?? null;
+            },
+            async saveData() {
+                return {code: 403, msg: "readonly"};
+            },
+        });
+        const loaded = await store.load();
+        expect(loaded.defaultContainer).toBe("window");
+        expect(loaded.compactMode).toBe(true);
+        expect(loaded.navPaneWidth).toBe(280);
+    });
+
+    it("normalizes both structured and legacy flat import payloads and rejects invalid JSON", () => {
+        const fromLegacy = normalizeImportedSettingsPayload({
+            defaultContainer: "dialog",
+            defaultSearchRecursive: false,
+            recentLimit: 500,
+        });
+        expect(fromLegacy.entry.defaultContainer).toBe("dialog");
+        expect(fromLegacy.behavior.defaultSearchMode).toBe("local");
+        expect(fromLegacy["view-appearance"].recentLimit).toBe(100);
+
+        const fromStructured = normalizeImportedSettingsPayload({
+            entry: {defaultContainer: "invalid-value", topBarPosition: "right"},
+            unknownGroup: {foo: 1},
+        });
+        expect(fromStructured.entry).toEqual({
+            defaultContainer: "tab",
+            topBarPosition: "right",
+            defaultStartLocation: "home",
+        });
+        expect(fromStructured.unknownGroup).toBeUndefined();
+
+        expect(() => normalizeImportedSettingsPayload(null)).toThrow();
+        expect(() => normalizeImportedSettingsPayload({unrelated: {a: 1}})).toThrow();
     });
 });

@@ -46,6 +46,7 @@ export const saveExportFile = vi.fn(async () => ({status: "success"}));
 export const getFrontend = vi.fn(() => "desktop");
 export const expandDocTree = vi.fn(async () => undefined);
 export const openInputDialog = vi.fn();
+export const openMobileSheetDialog = vi.fn((options?: MockDialogOptions) => new Dialog(options));
 export const openAttributePanel = vi.fn();
 
 export const mockDialogs: Dialog[] = [];
@@ -100,6 +101,7 @@ export function resetAllSiyuanMocks(): void {
     getFrontend.mockReset().mockImplementation(() => "desktop");
     expandDocTree.mockReset().mockImplementation(async () => undefined);
     openInputDialog.mockReset();
+    openMobileSheetDialog.mockReset().mockImplementation((options?: MockDialogOptions) => new Dialog(options));
     openAttributePanel.mockReset();
 }
 
@@ -245,9 +247,16 @@ export class Menu {
 
 export class Setting {
     public items: MockSettingItem[] = [];
+    public dialog: Dialog | null = null;
     public element: HTMLElement | null = null;
     public title = "";
-    private options: {height?: string; width?: string; confirmCallback?: () => void};
+    private options: {
+        height?: string;
+        width?: string;
+        openInWindow?: boolean;
+        confirmCallback?: () => void;
+        destroyCallback?: () => void;
+    };
 
     public addItem = vi.fn((item: MockSettingItem) => {
         if (typeof document !== "undefined" && typeof item.createActionElement === "function") {
@@ -259,34 +268,61 @@ export class Setting {
     public open = vi.fn((name?: string) => {
         this.title = name || "";
         if (typeof document !== "undefined") {
-            const panel = document.createElement("div");
-            panel.className = "b3-dialog--open de-mock-setting-dialog";
-            panel.dataset.settingTitle = this.title;
-            for (const item of this.items) {
-                const row = document.createElement("div");
-                row.className = "b3-label";
-                const titleEl = document.createElement("div");
-                titleEl.className = "de-mock-setting__title";
-                titleEl.textContent = item.title;
-                row.appendChild(titleEl);
-                if (item.actionElement) {
-                    row.appendChild(item.actionElement);
+            const dlg = new Dialog({
+                title: this.title,
+                width: this.options.width,
+                height: this.options.height,
+                content: `<div class="b3-dialog__content"></div><div class="b3-dialog__action"></div>`,
+                destroyCallback: () => {
+                    this.dialog = null;
+                    this.element = null;
+                    this.options.destroyCallback?.();
+                },
+            });
+            dlg.element.dataset.settingTitle = this.title;
+            const contentEl = dlg.element.querySelector(".b3-dialog__content");
+            if (contentEl) {
+                for (const item of this.items) {
+                    const row = document.createElement("div");
+                    row.className = "b3-label";
+                    const titleEl = document.createElement("div");
+                    titleEl.className = "de-mock-setting__title";
+                    titleEl.textContent = item.title;
+                    row.appendChild(titleEl);
+                    if (item.actionElement) {
+                        row.appendChild(item.actionElement);
+                    }
+                    contentEl.appendChild(row);
                 }
-                panel.appendChild(row);
             }
-            document.body.appendChild(panel);
-            this.element = panel;
+            this.dialog = dlg;
+            this.element = dlg.element;
         }
     });
 
     public close = vi.fn(() => {
-        if (typeof this.element?.remove === "function") {
+        if (this.dialog) {
+            const dlg = this.dialog;
+            this.dialog = null;
+            this.element = null;
+            dlg.destroy();
+        } else if (typeof this.element?.remove === "function") {
             this.element.remove();
+            this.element = null;
+            this.options.destroyCallback?.();
         }
         this.options.confirmCallback?.();
     });
 
-    constructor(options: {height?: string; width?: string; confirmCallback?: () => void} = {}) {
+    constructor(
+        options: {
+            height?: string;
+            width?: string;
+            openInWindow?: boolean;
+            confirmCallback?: () => void;
+            destroyCallback?: () => void;
+        } = {},
+    ) {
         this.options = options;
         mockSettings.push(this);
     }
@@ -305,6 +341,7 @@ export class Plugin {
     };
     public loadData = vi.fn(async () => ({}));
     public saveData = vi.fn(async () => ({code: 0, msg: "", data: null}));
+    public removeData = vi.fn(async () => ({code: 0, msg: "", data: null}));
     public addTab = vi.fn();
     public addTopBar = vi.fn();
     public addCommand = vi.fn();
